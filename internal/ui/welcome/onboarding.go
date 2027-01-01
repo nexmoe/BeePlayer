@@ -21,11 +21,12 @@ func (w *WelcomeWindow) renderEmptyHomeOnboarding(colors func() studio.Colors, f
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Dynamic(func() s.Attr {
+				padL := homePagePadLeft()
+				padR := homePagePadRight()
 				if isCompactLayout() {
-					px := currentPagePadX()
-					return s.Padding(16, px)
+					return s.Padding(16, padR, 16, padL)
 				}
-				return s.Padding(24, PagePadX)
+				return s.Padding(24, padR, 24, padL)
 			}),
 		)
 	if fillHeight {
@@ -39,7 +40,7 @@ func (w *WelcomeWindow) renderEmptyHomeOnboarding(colors func() studio.Colors, f
 			Colors:       studio.EmptyStatePalette(colors),
 			Actions: []emptystate.Action{
 				{Label: i18n.T("welcome.quickOpen.openFile"), Primary: true, OnClick: w.triggerOpenFile},
-				{Label: i18n.T("welcome.quickOpen.connectSources"), OnClick: func() { w.openAddSourceModal() }},
+				{Label: i18n.T("welcome.quickOpen.connectSources"), OnClick: w.showSourceChoices},
 			},
 		})
 

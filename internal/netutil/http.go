@@ -42,6 +42,21 @@ type proxyTransport struct {
 	client  *http.Transport
 }
 
+// Route describes the selected transport without exposing proxy credentials.
+type Route struct {
+	ProxyMode    string
+	Proxy        string
+	IPv4Fallback bool
+}
+
+type routeObserverKey struct{}
+
+// WithRouteObserver reports the route before each RoundTrip dials or reuses a
+// connection, and again immediately before an IPv4 fallback.
+func WithRouteObserver(ctx context.Context, observe func(Route)) context.Context {
+	return context.WithValue(ctx, routeObserverKey{}, observe)
+}
+
 var defaultTransport = http.DefaultTransport.(*http.Transport)
 
 // DirectTransport creates an HTTP transport that bypasses proxy settings.
@@ -91,7 +106,17 @@ func (t *transport) forProxy(scheme string, proxy *url.URL) *http.Transport {
 }
 
 func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
-	proxy, err := proxyForURL(req.URL)
+	proxy, mode, err := proxyRoute(req.URL)
+	observe, _ := req.Context().Value(routeObserverKey{}).(func(Route))
+	if observe != nil {
+		route := Route{ProxyMode: mode}
+		if err != nil {
+			route.ProxyMode = "error"
+		} else if proxy != nil {
+			route.Proxy = proxy.Scheme + "://" + proxy.Host
+		}
+		observe(route)
+	}
 	if err != nil {
 		if req.Body != nil {
 			_ = req.Body.Close()
@@ -128,6 +153,9 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	var networkErr net.Error
 	if !errors.As(err, &networkErr) && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 		return resp, err
+	}
+	if observe != nil {
+		observe(Route{ProxyMode: mode, IPv4Fallback: true})
 	}
 	retry, retryErr := t.ipv4.RoundTrip(req)
 	if retryErr != nil {

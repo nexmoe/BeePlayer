@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/mpv"
 	"github.com/nexmoe/BeePlayer/internal/platform"
@@ -248,6 +249,45 @@ func TestSeekPreviewIgnoresLegacySettings(t *testing.T) {
 	}
 	if frame.W != 320 || chapter.Y+chapter.H > frame.Y || frame.Y+frame.H > timestamp.Y {
 		t.Fatalf("preview layout: chapter=%+v frame=%+v time=%+v", chapter, frame, timestamp)
+	}
+}
+
+func TestSeekPreviewUpdatesWithStationaryPointer(t *testing.T) {
+	mw, core, _, _ := newTestMainWindow(t)
+	core.Info.Update(func(snap *player.Snapshot) {
+		snap.VideoWidth, snap.VideoHeight = 1080, 1920
+	})
+	tt := ui.NewTester(mw.View, 960, 540)
+	t.Cleanup(tt.Close)
+
+	slider, ok := tt.Find("Playback Position")
+	if !ok {
+		t.Fatal("missing seek bar")
+	}
+	tt.MoveTo(ui.Point{X: slider.X + slider.W/2, Y: slider.Y + slider.H/2})
+	tt.Advance(250 * time.Millisecond)
+	loading, ok := tt.Find("Thumbnail Preview Frame")
+	if !ok || !tt.HasText("Loading preview…") || loading.W >= loading.H {
+		t.Fatalf("expected a portrait loading preview, frame=%+v texts=%q", loading, tt.Texts())
+	}
+
+	core.Info.SetThumbnails(nil, 1)
+	tt.Frame()
+	if !tt.HasText("Preview unavailable") || !tt.HasText("01:00") {
+		t.Fatalf("expected a terminal preview status and timestamp, texts=%q", tt.Texts())
+	}
+
+	core.Info.SetThumbnails([]model.Thumbnail{{RealTime: 60, Width: 9, Height: 16, RGBA: make([]byte, 9*16*4)}}, 1)
+	tt.Frame()
+	ready, ok := tt.Find("Thumbnail Preview Frame")
+	if !ok || ready != loading || tt.HasText("Preview unavailable") || mw.peekStateSig.Peek().Thumbnail == nil {
+		t.Fatalf("expected a frame update in place, loading=%+v ready=%+v texts=%q", loading, ready, tt.Texts())
+	}
+
+	core.Info.Update(func(snap *player.Snapshot) { snap.PlaybackGeneration++ })
+	tt.Frame()
+	if mw.peekStateSig.Peek().Visible {
+		t.Fatal("expected changing the media generation to dismiss the preview")
 	}
 }
 
@@ -2360,7 +2400,7 @@ func TestQuickSettingsGearPopoverMutualExclusionNavigationAndToggles(t *testing.
 	if err := tt.Click("Quick Settings"); err != nil {
 		t.Fatalf("reopen Quick Settings before video-panel: %v", err)
 	}
-	if !core.HandleIINACommand("video-panel") {
+	if !core.HandleBindingCommand("video-panel") {
 		t.Fatal("expected video-panel command handled")
 	}
 	if mw.settingsPopoverOpen.Peek() || ctrl.IsAnyShowing() {
@@ -3471,15 +3511,88 @@ func TestScreenshotOSDPositionedTopRightWithAndWithoutSidebar(t *testing.T) {
 	tt.Advance(300 * time.Millisecond)
 	assertScreenshotTopRight("sidebar_open_card")
 
-	// 3. Regular playback OSD (Pause) stays at top-left of Video Stage.
+	// 3. Regular playback OSD (Pause) is unified at top-center of Video Stage.
 	mw.ShowOSD(model.OSDMessage{Type: model.OSDPause})
 	tt.Advance(300 * time.Millisecond)
 	pauseRect, ok := tt.Find("OSD Toast")
 	if !ok {
 		t.Fatal("expected Pause OSD Toast visible")
 	}
-	if math.Abs(float64(pauseRect.X-16)) > 1.5 {
-		t.Fatalf("expected regular Pause OSD at top-left X=16, got %+v", pauseRect)
+	stageRect, okStage := tt.Find("Video Stage")
+	if !okStage {
+		t.Fatal("expected Video Stage visible")
+	}
+	wantCenterX := stageRect.X + stageRect.W/2
+	gotCenterX := pauseRect.X + pauseRect.W/2
+	if math.Abs(float64(gotCenterX-wantCenterX)) > 2.0 {
+		t.Fatalf("expected regular Pause OSD horizontally centered in Video Stage (center=%.1f), got center=%.1f rect=%+v",
+			wantCenterX, gotCenterX, pauseRect)
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned writes: %v", ow)
+	}
+}
+
+func TestUnifiedTopCenterHUDStackNoOverlap(t *testing.T) {
+	const (
+		winW = 960
+		winH = 540
+	)
+	mw, core, cfg, _ := newTestMainWindow(t)
+	mw.goos = "darwin"
+	_ = cfg.Set(config.KeyEnableOSD, true)
+	_ = cfg.Set(config.KeyShowHdrBadge, true)
+
+	tt := ui.NewTester(mw.View, winW, winH)
+	t.Cleanup(tt.Close)
+	tt.SetTitleBar(ui.TitleBar{Height: 38, Left: 78})
+	tt.Frame()
+
+	// Trigger HDR badge, regular OSD, and Studio suggest banner simultaneously.
+	core.Info.Update(func(s *player.Snapshot) {
+		s.State = model.StatePlaying
+		s.CurrentURL = "/movies/sample_dv.mkv"
+		s.DoviProfile = 8
+		s.HDRFormat = "Dolby Vision"
+	})
+	mw.ShowOSD(model.OSDMessage{Type: model.OSDPause})
+	mw.SetStudioSuggestBanner("ProRes 422 HQ", nil, nil)
+	tt.Advance(300 * time.Millisecond)
+
+	stageRect, okStage := tt.Find("Video Stage")
+	osdRect, okOSD := tt.Find("OSD Toast")
+	hdrRect, okHDR := tt.Find("HDR Format Badge")
+	studioRect, okStudio := tt.Find("Studio Suggest Banner")
+	if !okStage || !okOSD || !okHDR || !okStudio {
+		t.Fatalf("expected all top-center HUD pills visible: stage=%v osd=%v hdr=%v studio=%v",
+			okStage, okOSD, okHDR, okStudio)
+	}
+
+	wantCenterX := stageRect.X + stageRect.W/2
+	for _, item := range []struct {
+		name string
+		r    ui.Rect
+	}{
+		{"OSD Toast", osdRect},
+		{"HDR Format Badge", hdrRect},
+		{"Studio Suggest Banner", studioRect},
+	} {
+		cx := item.r.X + item.r.W/2
+		if math.Abs(float64(cx-wantCenterX)) > 2.0 {
+			t.Errorf("%s centerX=%.1f, want top-center %.1f (rect=%+v)", item.name, cx, wantCenterX, item.r)
+		}
+	}
+
+	// Stacked cleanly top-to-bottom with positive vertical gaps (zero overlap).
+	if osdRect.Y+osdRect.H > hdrRect.Y+0.5 {
+		t.Errorf("OSD Toast overlaps HDR Format Badge: osd=%+v hdr=%+v", osdRect, hdrRect)
+	}
+	if hdrRect.Y+hdrRect.H > studioRect.Y+0.5 {
+		t.Errorf("HDR Format Badge overlaps Studio Suggest Banner: hdr=%+v studio=%+v", hdrRect, studioRect)
 	}
 
 	if u := tt.Untracked(); len(u) > 0 {
@@ -3951,6 +4064,149 @@ func TestMainWindowWindowsCustomWindowControls(t *testing.T) {
 	tt.Frame()
 	if _, ok := tt.Find("Close Window"); ok {
 		t.Fatal("did not expect custom Close Window button in fullscreen")
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned writes: %v", ow)
+	}
+}
+
+func TestMainWindowMobileFullBleedViewportAndAutoHideWithSidebar(t *testing.T) {
+	mw, core, cfg, ctrl := newRealSidebarTestMainWindow(t)
+	mw.goos = "ios"
+	_ = cfg.Set(config.KeyDisableAnimations, true)
+	_ = cfg.Set(config.KeyEnableControlBarAutoHide, true)
+	_ = cfg.Set(config.KeyControlBarAutoHideTimeout, 1.5)
+	mw.SetEmbeddedHost(nil, nil, nil)
+	core.Info.Update(func(s *player.Snapshot) {
+		s.State = model.StatePlaying
+		s.Duration = 600
+		s.Position = 120
+	})
+
+	tt := ui.NewTester(mw.EmbeddedView(), 874, 402)
+	t.Cleanup(tt.Close)
+	tt.SetInsets(0, 59, 21, 59)
+	tt.Frame()
+
+	// 1. Mobile Video Stage always fills 100% of full-bleed viewport (0, 0, winW, winH) with zero docked header.
+	stageRect, okStage := tt.Find("Video Stage")
+	if !okStage {
+		t.Fatal("Video Stage not found")
+	}
+	if stageRect.X != 0 || stageRect.Y != 0 || math.Abs(float64(stageRect.W-874)) > 0.5 || math.Abs(float64(stageRect.H-402)) > 0.5 {
+		t.Fatalf("mobile stage rect = %+v, want full-bleed (0, 0, 874, 402)", stageRect)
+	}
+
+	// 2. Opening sidebar drawer on mobile prevents controls auto-hide even after 6s; closing resumes 4.5s auto-hide.
+	ctrl.Show(appuib.SidebarPlaylist)
+	tt.Frame()
+	tt.Advance(6000 * time.Millisecond)
+	tt.Frame()
+	if !mw.controlsVisible.Peek() {
+		t.Fatal("expected mobile controls not to auto-hide while sidebar drawer is open")
+	}
+
+	ctrl.HideAll()
+	tt.Frame()
+	tt.Advance(3500 * time.Millisecond)
+	tt.Frame()
+	if !mw.controlsVisible.Peek() {
+		t.Fatal("expected mobile controls still visible 3.5s after closing sidebar")
+	}
+	tt.Advance(1200 * time.Millisecond)
+	tt.Frame()
+	if mw.controlsVisible.Peek() {
+		t.Fatal("expected mobile controls to auto-hide 4.5s after closing sidebar while playing")
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned writes: %v", ow)
+	}
+}
+
+func TestMobileOSCHidesDesktopSidebarToggleAndZeroBitrateNetworkBadge(t *testing.T) {
+	mw, core, cfg, _ := newRealSidebarTestMainWindow(t)
+	mw.goos = "ios"
+	_ = cfg.Set(config.KeyDisableAnimations, true)
+	_ = cfg.Set(config.KeyEnableControlBarAutoHide, false)
+	mw.SetEmbeddedHost(nil, nil, nil)
+	core.Info.Update(func(s *player.Snapshot) {
+		s.State = model.StatePlaying
+		s.Duration = 600
+		s.Position = 120
+		s.IsNetworkResource = true
+		s.CacheSpeed = 0
+		s.Buffering = false
+		s.PausedForCache = false
+	})
+
+	tt := ui.NewTester(mw.EmbeddedView(), 951, 669)
+	t.Cleanup(tt.Close)
+	tt.SetInsets(0, 88, 21, 0)
+	tt.Frame()
+
+	// 1. Desktop sidebar toggle [|] is hidden on mobile, while network rate pill stays steadily
+	// visible on network streams even when CacheSpeed momentarily drops to 0 between bursts.
+	if _, hasSidebar := tt.Find(i18n.T("osc.toggleSidebar")); hasSidebar {
+		t.Fatal("expected desktop Toggle Sidebar button hidden on mobile OSC")
+	}
+	if _, hasNet := tt.Find(i18n.T("osc.network.label")); !hasNet || !tt.HasText("0 B/s") {
+		t.Fatalf("expected steady network badge on active network stream (no disappear/reappear flicker), texts=%v", tt.Texts())
+	}
+
+	// 2. When actively transferring (CacheSpeed > 0), network speed pill updates live throughput
+	// and opens inside the unified mobile right-side floating glass drawer.
+	core.Info.Update(func(s *player.Snapshot) {
+		s.CurrentURL = "https://cdn.example.com/movie.m3u8"
+		s.CacheSpeed = 2 * 1024 * 1024
+	})
+	tt.Frame()
+	if _, hasNet := tt.Find(i18n.T("osc.network.label")); !hasNet || !tt.HasText("2.00 MiB/s") {
+		t.Fatalf("expected active network throughput pill on mobile OSC, texts=%v", tt.Texts())
+	}
+	if err := tt.Click(i18n.T("osc.network.label")); err != nil {
+		t.Fatalf("click network pill: %v", err)
+	}
+	tt.Frame()
+	if _, hasDrawer := tt.Find("Mobile Sheet Surface"); !hasDrawer {
+		t.Fatal("expected mobile right-side drawer when clicking network rate pill")
+	}
+	if _, hasNetPanel := tt.Find("Network Info Popover"); !hasNetPanel || !tt.HasText("cdn.example.com") {
+		t.Fatalf("expected shared Network Info Popover inside mobile right drawer, texts=%v", tt.Texts())
+	}
+
+	// 3. Dropping back to 0 B/s between bursts must NOT dismiss the open network drawer or hide the pill.
+	core.Info.Update(func(s *player.Snapshot) {
+		s.CacheSpeed = 0
+		s.Buffering = false
+		s.PausedForCache = false
+	})
+	tt.Frame()
+	if _, hasNet := tt.Find(i18n.T("osc.network.label")); !hasNet {
+		t.Fatal("expected network pill to remain steadily visible when CacheSpeed drops to 0 between bursts")
+	}
+	if !mw.networkPopoverOpen.Peek() {
+		t.Fatal("expected open network drawer to remain open when CacheSpeed briefly drops to 0")
+	}
+
+	// 4. Switching to local file hides the network pill and closes the drawer cleanly.
+	core.Info.Update(func(s *player.Snapshot) {
+		s.IsNetworkResource = false
+		s.CurrentURL = "/tmp/local.mp4"
+	})
+	tt.Frame()
+	if _, hasNet := tt.Find(i18n.T("osc.network.label")); hasNet {
+		t.Fatal("expected network pill hidden on local file playback")
+	}
+	if mw.networkPopoverOpen.Peek() {
+		t.Fatal("expected network drawer closed on local file playback")
 	}
 
 	if u := tt.Untracked(); len(u) > 0 {

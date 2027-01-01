@@ -57,6 +57,24 @@ func HeaderChromeInsets(tb ui.TitleBar, customControls bool, baseTop, baseRight 
 	return DesktopHeaderInsets(tb, baseTop, baseRight)
 }
 
+// EmbeddedRailHeaderMetrics returns the shared (topPad, rowH) for headers and
+// embedded secondary sidebars aligned vertically with the 48x48 primary rail tile.
+// On Windows with custom window controls it aligns at CenterY=40 (20 + 40/2);
+// on macOS and native right-caption Windows/Linux it aligns at CenterY=60 (36 + 48/2);
+// on fullscreen/fallback it centers at CenterY=52 (28 + 48/2).
+func EmbeddedRailHeaderMetrics(tb ui.TitleBar, customControls bool) (topPad, rowH float32) {
+	if customControls {
+		return CustomHeaderTopPad, 40
+	}
+	if tb.Left > 0 {
+		return max(float32(36), tb.Bottom+6), 48
+	}
+	if tb.Right > 0 && tb.Bottom > 0 {
+		return max(float32(36), tb.Bottom+4), 48
+	}
+	return ContentPadX, 48
+}
+
 // WindowControlsVariant selects the visual treatment for custom window controls.
 type WindowControlsVariant uint8
 
@@ -447,16 +465,18 @@ func WindowControls(opts WindowControlsOptions) {
 								if actions.IsMaximized != nil {
 									currentlyMax = actions.IsMaximized()
 								}
+								toggle := actions.Maximize
 								if currentlyMax {
-									if actions.Unmaximize != nil {
-										actions.Unmaximize()
-									}
-									maximized.Set(false)
+									toggle = actions.Unmaximize
+								}
+								if toggle == nil {
+									return
+								}
+								toggle()
+								if actions.IsMaximized != nil {
+									maximized.Set(actions.IsMaximized())
 								} else {
-									if actions.Maximize != nil {
-										actions.Maximize()
-									}
-									maximized.Set(true)
+									maximized.Set(!currentlyMax)
 								}
 							}).
 							Style(buttonStyle(false)).

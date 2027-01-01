@@ -8,6 +8,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -40,7 +41,7 @@ type historyKey struct {
 }
 
 func (item *historyItem) index(location *url.URL) {
-	item.searchText = strings.ToLower(item.Name + " " + item.URL)
+	item.searchText = strings.ToLower(item.Name + " " + item.SourceName + " " + item.URL)
 	item.location = historyLocationKey(location)
 }
 
@@ -80,9 +81,9 @@ func (h *HistoryStore) Entries() []model.HistoryEntry {
 	return result
 }
 
-// Add inserts or replaces the entry for the same media location. The caller
-// supplies mpv's watch-later identifier when the playback engine provides it.
-func (h *HistoryStore) Add(entry model.HistoryEntry) error {
+// Add inserts or replaces an entry for the same media location, including
+// older locations that the caller can associate with this media.
+func (h *HistoryStore) Add(entry model.HistoryEntry, aliases ...string) error {
 	if strings.TrimSpace(entry.URL) == "" {
 		return errors.New("history entry requires a URL or path")
 	}
@@ -91,7 +92,9 @@ func (h *HistoryStore) Add(entry model.HistoryEntry) error {
 	}
 	location := historyLocation(entry.URL)
 	if entry.Name == "" {
-		if location.Scheme == "" {
+		if remotePath := location.Query().Get("path"); location.Scheme == "beeplayer-vfs" && remotePath != "" {
+			entry.Name = path.Base(remotePath)
+		} else if location.Scheme == "" {
 			entry.Name = filepath.Base(location.Path)
 		} else {
 			entry.Name = path.Base(location.Path)
@@ -103,6 +106,10 @@ func (h *HistoryStore) Add(entry model.HistoryEntry) error {
 	item := historyItem{HistoryEntry: entry}
 	item.index(location)
 	identity := item.location.identity()
+	aliasKeys := make([]historyKey, 0, len(aliases))
+	for _, alias := range aliases {
+		aliasKeys = append(aliasKeys, historyLocationKey(historyLocation(alias)))
+	}
 	return h.change(true, func(entries []historyItem) ([]historyItem, func()) {
 		if h.disabled {
 			return nil, nil
@@ -111,8 +118,7 @@ func (h *HistoryStore) Add(entry model.HistoryEntry) error {
 		next[0] = item
 		for i := range entries {
 			old := &entries[i]
-			if old.location.local != item.location.local ||
-				(old.location != item.location && old.location.identity() != identity) {
+			if !old.matchesLocation(item.location, identity, aliasKeys) {
 				next = append(next, *old)
 			} else if !old.AutomaticPlaylistItem {
 				next[0].AutomaticPlaylistItem = false
@@ -120,6 +126,11 @@ func (h *HistoryStore) Add(entry model.HistoryEntry) error {
 		}
 		return next, nil
 	})
+}
+
+func (item *historyItem) matchesLocation(location historyKey, identity string, aliases []historyKey) bool {
+	return item.location == location || slices.Contains(aliases, item.location) ||
+		(item.location.local == location.local && item.location.identity() == identity)
 }
 
 // UpdateProgress updates the same playback session without changing recency.
@@ -353,7 +364,7 @@ func (key historyKey) identity() string {
 }
 
 func historyLocation(input string) *url.URL {
-	if strings.Contains(input, "://") {
+	if strings.Contains(input, "://") || strings.HasPrefix(input, "beeplayer-vfs:") || strings.HasPrefix(input, "beeplayer-file:") {
 		if u, err := url.Parse(input); err == nil && u.Scheme != "" {
 			if u.Scheme != "file" {
 				return u

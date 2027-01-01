@@ -4,11 +4,13 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
+	"github.com/nexmoe/BeePlayer/internal/ui/components"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
@@ -30,10 +32,12 @@ type TitlebarLayout struct {
 }
 
 const (
-	titlebarButtonSize    float32 = 28
-	titlebarItemGap       float32 = 8
-	titlebarActionGap     float32 = 4
-	titlebarEdgePad       float32 = 12
+	titlebarButtonSize       float32 = 28
+	titlebarMobileButtonSize float32 = 44
+	titlebarMobileNarrowBtn  float32 = 40
+	titlebarItemGap          float32 = 8
+	titlebarActionGap        float32 = 4
+	titlebarEdgePad          float32 = 12
 	titlebarTrailingSlots    float32 = 3
 	titlebarTrailingWidth    float32 = titlebarTrailingSlots*titlebarButtonSize + (titlebarTrailingSlots-1)*titlebarActionGap
 	titlebarCustomWinCtrlW   float32 = 3*titlebarButtonSize + 2*titlebarActionGap + 1 + 12 + titlebarActionGap
@@ -83,7 +87,7 @@ func ComputeTitlebarLayoutWithSafeArea(tb ui.TitleBar, safe ui.Insets, fullScree
 }
 
 // TruncateMiddle shortens long filenames in the middle with an ellipsis ("…"),
-// matching macOS/IINA's NSLineBreakMode.byTruncatingMiddle titlebar behavior.
+// using macOS middle truncation for the title bar.
 func TruncateMiddle(str string, maxRunes int) string {
 	if maxRunes < 7 {
 		return str
@@ -159,14 +163,18 @@ func isWideTitleRune(r rune) bool {
 // cinemaTitlebarButton renders a uniform dark-cinema titlebar icon button using
 // kubai Line icons in crisp white (even in macOS Light Mode) and Brand Blue when active.
 func cinemaTitlebarButton(iconName, label, tooltip string, activeFn func() bool, onClick func()) ui.Element {
+	return cinemaTitlebarButtonSized(theme.Icon(iconName), label, tooltip, titlebarButtonSize, 16, 4, 7, activeFn, onClick)
+}
+
+func cinemaTitlebarButtonSized(icon *ui.SVG, label, tooltip string, btnSize, iconSize, hitSlop, radius float32, activeFn func() bool, onClick func()) ui.Element {
 	btn := ui.ButtonBase().
 		Label(label).
 		Tooltip(tooltip).
 		Style(s.Of(
-			s.Width(titlebarButtonSize),
-			s.Height(titlebarButtonSize),
-			s.Radius(7),
-			s.HitSlop(4),
+			s.Width(btnSize),
+			s.Height(btnSize),
+			s.Radius(radius),
+			s.HitSlop(hitSlop),
 			s.NoShrink(true),
 			s.Align(s.Center),
 			s.Justify(s.Center),
@@ -176,11 +184,10 @@ func cinemaTitlebarButton(iconName, label, tooltip string, activeFn func() bool,
 		)).
 		Style(s.Dynamic(func() s.Attr {
 			if activeFn != nil && activeFn() {
-				accent := theme.BrandBlue // #5393FF Kubai Brand Blue
 				return s.Of(
-					s.Background(accent.Alpha(0.18)),
-					s.TextColor(accent),
-					s.Hover(s.Background(accent.Alpha(0.26)), s.TextColor(accent)),
+					s.Background(s.RGBA(255, 255, 255, 0.18)),
+					s.TextColor(s.RGB(255, 255, 255)),
+					s.Hover(s.Background(s.RGBA(255, 255, 255, 0.25)), s.TextColor(s.RGB(255, 255, 255))),
 				)
 			}
 			return s.Of(
@@ -194,38 +201,136 @@ func cinemaTitlebarButton(iconName, label, tooltip string, activeFn func() bool,
 		btn.OnClick(onClick)
 	}
 	btn.Children(func() {
-		ui.Icon(theme.Icon(iconName)).Style(s.Of(
-			s.Width(16),
-			s.Height(16),
+		if icon != nil {
+			ui.Icon(icon).Style(s.Of(
+				s.Width(iconSize),
+				s.Height(iconSize),
+				s.NoShrink(true),
+			))
+		}
+	})
+	return btn
+}
+
+// mobileTitlebarPlainButton renders a minimal borderless icon-only button
+// (no Liquid Glass capsule or background fill) with a full 44x44 touch hit target.
+func (w *MainWindow) mobileTitlebarPlainButton(iconFn func() *ui.SVG, label, tooltip string, winSize ui.Reader[ui.Size], onClick func()) ui.Element {
+	btn := ui.ButtonBase().
+		FocusRing(false).
+		Label(label).
+		Tooltip(tooltip).
+		Style(s.Of(
+			s.NoShrink(true),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Background(s.Transparent),
+			s.TextColor(s.RGBA(255, 255, 255, 0.96)),
+			s.Cursor(s.CursorPointer),
+			s.Hover(s.Background(s.RGBA(255, 255, 255, 0.12)), s.TextColor(s.RGB(255, 255, 255))),
+			s.Pressed(s.Scale(0.90), s.Opacity(0.72)),
+			ui.Animate(cinemaBtnTransition),
+		)).
+		Style(s.Dynamic(func() s.Attr {
+			btnSize := titlebarMobileButtonSize
+			hitSlop := float32(0)
+			if winSize != nil {
+				if ww := winSize.Get().Width; ww > 0 && ww < cinemaOSCNarrowBreakpoint {
+					btnSize = titlebarMobileNarrowBtn
+					hitSlop = 2 // 40 + 2*2 = 44 DIP touch hit area
+				}
+			}
+			attrs := []s.Attr{
+				s.Width(btnSize),
+				s.Height(btnSize),
+				s.Radius(btnSize / 2),
+			}
+			if hitSlop > 0 {
+				attrs = append(attrs, s.HitSlop(hitSlop))
+			}
+			return s.Of(attrs...)
+		}))
+
+	if onClick != nil {
+		btn.OnClick(func() {
+			w.FadeInControls()
+			onClick()
+		})
+	}
+	btn.Children(func() {
+		ui.Icon(iconFn).PassThrough(true).Style(s.Of(
+			s.Width(22),
+			s.Height(22),
 			s.NoShrink(true),
 		))
 	})
 	return btn
 }
 
-func (w *MainWindow) renderTitlebar(titleBar ui.Reader[ui.TitleBar], winSize ui.Reader[ui.Size], headerDocked ui.Reader[bool]) {
+func (w *MainWindow) mobileTitlebarButton(iconFn func() *ui.SVG, label, tooltip string, winSize ui.Reader[ui.Size], activeFn func() bool, onClick func()) ui.Element {
+	return components.CinemaGlassButton(components.CinemaGlassButtonOptions{
+		Label:    label,
+		Tooltip:  tooltip,
+		IconFunc: iconFn,
+		IconSize: 18,
+		SizeFunc: func() (float32, float32, float32) {
+			btnSize := titlebarMobileButtonSize
+			hitSlop := float32(0)
+			if winSize != nil {
+				if ww := winSize.Get().Width; ww > 0 && ww < cinemaOSCNarrowBreakpoint {
+					btnSize = titlebarMobileNarrowBtn
+					hitSlop = 2 // 40 + 2*2 = 44 DIP touch hit area
+				}
+			}
+			return btnSize, btnSize, hitSlop
+		},
+		UseLiquidGlass: w.useVideoGlass,
+		IOS:            w.isIOSPlatform,
+		Active:         activeFn,
+		OnClick: func() {
+			w.FadeInControls()
+			if onClick != nil {
+				onClick()
+			}
+		},
+	})
+}
+
+func (w *MainWindow) renderTitlebar(titleBar ui.Reader[ui.TitleBar], winSize ui.Reader[ui.Size], headerDocked ui.Reader[bool], mobileSheetOpen ui.Reader[bool]) {
 	titlebarHovered := ui.NewSignal(false)
 	c := ui.Current()
 	safeArea := c.SafeArea()
 	reserved := c.Reserved()
 	titleLayout := ui.NewMemo(func() TitlebarLayout {
+		// MainWindow renders full-bleed edge-to-edge (both standalone and embedded inside
+		// full-bleed PlayerRoute), so apply SafeArea directly once without doubling.
 		safe := safeArea.Get()
-		// MyGo's root already insets children by SafeArea on mobile/embedded windows;
-		// avoid double-padding top/left/right while still dodging iPhone Duo inner camera occlusions.
-		if w.IsEmbedded() || platform.IsMobile() {
-			safe = ui.Insets{}
-		}
 		lay := ComputeTitlebarLayoutWithSafeArea(titleBar.Get(), safe, w.isFullScreenSig.Get(), w.goos)
+		if w.isMobileChrome() {
+			sz := winSize.Get()
+			top, right, _, left := ComputeMobilePlayerOuterInsets(sz.Width, sz.Height, safe)
+			lay.Height = titlebarMobileButtonSize
+			lay.TopOffset = top
+			lay.PadLeft = left
+			lay.PadRight = right
+			return lay
+		}
 		if res := reserved.Get(); len(res.Occlusions) > 0 {
 			ww := winSize.Get().Width
 			for _, occ := range res.Occlusions {
-				if occ.W <= 0 || occ.H <= 0 || occ.Y > 72 || ww <= 0 {
+				if occ.W <= 0 || occ.H <= 0 || ww <= 0 {
+					continue
+				}
+				// Only dodge an occlusion if the titlebar row actually overlaps it vertically.
+				if lay.TopOffset >= occ.Y+occ.H-2 || occ.Y >= lay.TopOffset+lay.Height {
 					continue
 				}
 				if occ.X+occ.W <= ww*0.45 {
 					lay.PadLeft = max(lay.PadLeft, occ.X+occ.W+8)
 				} else if occ.X >= ww*0.55 {
 					lay.PadRight = max(lay.PadRight, (ww-occ.X)+8)
+				} else {
+					// Centered camera / Dynamic Island occlusion
+					lay.TopOffset = max(lay.TopOffset, occ.Y+occ.H+4)
 				}
 			}
 		}
@@ -244,7 +349,10 @@ func (w *MainWindow) renderTitlebar(titleBar ui.Reader[ui.TitleBar], winSize ui.
 	}
 
 	isVisible := func() bool {
-		if w.cropActiveSig.Get() || w.isFullScreenSig.Get() {
+		if w.cropActiveSig.Get() || w.isFullScreenSig.Get() || (w.touchLockedSig != nil && w.touchLockedSig.Get()) {
+			return false
+		}
+		if w.isMobileChrome() && (w.isAnySidebarOpenTracked() || (mobileSheetOpen != nil && mobileSheetOpen.Get())) {
 			return false
 		}
 		if isDocked() {
@@ -256,10 +364,16 @@ func (w *MainWindow) renderTitlebar(titleBar ui.Reader[ui.TitleBar], winSize ui.
 	wrapper := ui.Box().
 		IgnoreInput(func() bool { return !isVisible() }).
 		OnHover(func(in bool) {
+			if w.isTouchGestureEnabled() || w.isMobileChromePeek() {
+				return
+			}
 			titlebarHovered.Set(in)
 			w.setControlsHovered(in)
 		}).
 		OnPointerMove(func(_, _ float32) {
+			if w.isTouchGestureEnabled() || w.isMobileChromePeek() {
+				return
+			}
 			if !w.cropActiveSig.Peek() {
 				w.FadeInControls()
 			}
@@ -292,244 +406,281 @@ func (w *MainWindow) renderTitlebar(titleBar ui.Reader[ui.TitleBar], winSize ui.
 
 	wrapper.Children(func() {
 		ui.Show(func() bool { return !w.isFullScreenSig.Get() }, func() {
-			ui.Row().
-				Label("Window Titlebar").
-				DragWindow().
-				OnWindowDoubleClick(w.toggleTitlebarMaximize).
-				Style(s.Dynamic(func() s.Attr {
-					layout := titleLayout.Get()
-					attrs := []s.Attr{
-						s.Width(s.Fill),
-						s.Height(layout.Height + layout.TopOffset),
-						s.Padding(layout.TopOffset, layout.PadRight, 0, layout.PadLeft),
-						s.Align(s.Center),
-						s.Gap(titlebarItemGap),
-					}
-					if isDocked() {
-						attrs = append(attrs,
-							s.Background(dockedTitlebarBg),
-							s.BorderWidth(0, 0, 1, 0),
-							s.BorderColor(dockedTitlebarBorder),
-						)
-					} else {
-						attrs = append(attrs,
-							s.Background(s.Transparent),
-							s.BorderWidth(0),
-						)
-					}
-					return s.Of(attrs...)
-				})).
-				Children(func() {
-					// Leading slot: embedded single-window Back/Minimize controls on mobile/TV, or desktop OS chrome.
-					if w.IsEmbedded() {
-						cinemaTitlebarButton("chevron-left", i18n.T("common.back"), i18n.T("common.back"), nil, w.requestEmbeddedClose)
-						cinemaTitlebarButton("chevron-down", "Minimize Player", "Minimize Player", nil, w.requestEmbeddedMinimize)
-					} else if w.goos != "darwin" && w.goos != "ios" && w.goos != "android" {
-						cinemaTitlebarButton("menu", i18n.T("osc.titlebar.appMenu"), i18n.T("osc.titlebar.menu"), nil, func() {
-							if w.actions.ShowAppContextMenu != nil {
-								w.actions.ShowAppContextMenu(w.Window())
-							}
-						})
-					}
-					ui.Dynamic(func() {
-						_ = w.pluginUISig.Get()
-						_ = w.pluginRegRev.Get()
-						reg, _, _, _ := w.pluginDeps()
-						if reg == nil {
-							return
-						}
-						builtins := []pluginui.BuiltinItem{
-							{
-								ID:        "windowControls",
-								AnchorID:  pluginui.AnchorMainTitlebarWindowControls,
-								Protected: true,
-							},
-						}
-						resolved := reg.ResolveSlot(pluginui.SlotMainTitlebarLeading, builtins, w.pluginEvalContext())
-						for _, it := range resolved.Items {
-							if !it.IsBuiltin() && it.Mutation != nil {
-								w.renderPluginTitlebarItem(pluginui.SlotMainTitlebarLeading, *it.Mutation)
-							}
-						}
-					})
-
-					// Left-aligned title filling the safe horizontal band between platform window controls
-					// and leading/trailing header buttons across the full window width, plus main.titlebar.title augments/items.
-					ui.Row().
-						PassThrough(true).
-						Style(s.Of(
-							s.Grow(1),
-							s.Basis(0),
-							s.Shrink(1),
-							s.MinWidth(0),
-							s.Height(s.Fill),
+			ui.DynamicOn(w.isMobileChrome, func(mobile bool) {
+				row := ui.Row().
+					Label("Window Titlebar")
+				if !mobile {
+					row.DragWindow().
+						OnWindowDoubleClick(w.toggleTitlebarMaximize)
+				}
+				row.
+					Style(s.Dynamic(func() s.Attr {
+						layout := titleLayout.Get()
+						attrs := []s.Attr{
+							s.Width(s.Fill),
+							s.Height(layout.Height + layout.TopOffset),
+							s.Padding(layout.TopOffset, layout.PadRight, 0, layout.PadLeft),
 							s.Align(s.Center),
-							s.Justify(s.Start),
-							s.Gap(6),
-							s.Overflow(s.Clip),
-						)).
-						Children(func() {
-							ui.Text(func() string {
-								raw := titleFromSnapshot(w.snapSig.Get(), w.useMediaTitleSig.Get())
-								avail := computeTitleAvailableWidth(titleLayout.Get(), winSize.Get().Width)
-								if showCustomWinControls() {
-									avail = max(float32(0), avail-titlebarCustomWinCtrlW)
-								}
-								return truncateTitleForWidth(raw, avail)
-							}).
-								Label("Window Title").
-								Style(s.Of(
-									s.Shrink(1),
-									s.MinWidth(0),
-									s.FontSize(13),
-									s.FontWeight(s.Medium),
-									s.TextColor(s.RGBA(255, 255, 255, 0.94)),
-									s.SingleLine(true),
-									s.MaxLines(1),
-									s.Ellipsis("…"),
-								))
-
-							ui.Dynamic(func() {
-								_ = w.pluginUISig.Get()
-								_ = w.pluginRegRev.Get()
-								reg, _, _, _ := w.pluginDeps()
-								if reg == nil {
-									return
-								}
-								builtins := []pluginui.BuiltinItem{
-									{ID: "title", AnchorID: pluginui.AnchorMainTitlebarTitle},
-								}
-								resolved := reg.ResolveSlot(pluginui.SlotMainTitlebarTitle, builtins, w.pluginEvalContext())
-								for _, it := range resolved.Items {
-									if it.IsBuiltin() {
-										for _, aug := range it.Augments {
-											w.renderPluginTitlebarItem(pluginui.SlotMainTitlebarTitle, aug)
-										}
-									} else if it.Mutation != nil {
-										w.renderPluginTitlebarItem(pluginui.SlotMainTitlebarTitle, *it.Mutation)
-									}
-								}
-								for _, aug := range resolved.SlotAugments {
-									w.renderPluginTitlebarItem(pluginui.SlotMainTitlebarTitle, aug)
+							s.Gap(titlebarItemGap),
+						}
+						if isDocked() {
+							attrs = append(attrs,
+								s.Background(dockedTitlebarBg),
+								s.BorderWidth(0, 0, 1, 0),
+								s.BorderColor(dockedTitlebarBorder),
+							)
+						} else {
+							attrs = append(attrs,
+								s.Background(s.Transparent),
+								s.BorderWidth(0),
+							)
+						}
+						return s.Of(attrs...)
+					})).
+					Children(func() {
+						// Leading slot: clean icon-only 44x44 Back button (no glass pill) on mobile;
+						// desktop/TV keeps embedded controls or OS menu chrome.
+						if mobile {
+							w.mobileTitlebarPlainButton(func() *ui.SVG { return theme.Icon("chevron-left") }, i18n.T("common.back"), i18n.T("common.back"), winSize, func() {
+								mygo.Haptics.Light()
+								w.requestEmbeddedClose()
+							})
+						} else if w.IsEmbedded() {
+							cinemaTitlebarButton("chevron-left", i18n.T("common.back"), i18n.T("common.back"), nil, w.requestEmbeddedClose)
+							cinemaTitlebarButton("chevron-down", "Minimize Player", "Minimize Player", nil, w.requestEmbeddedMinimize)
+						} else if w.goos != "darwin" && w.goos != "ios" && w.goos != "android" {
+							cinemaTitlebarButton("menu", i18n.T("osc.titlebar.appMenu"), i18n.T("osc.titlebar.menu"), nil, func() {
+								if w.actions.ShowAppContextMenu != nil {
+									w.actions.ShowAppContextMenu(w.Window())
 								}
 							})
+						}
+						ui.Dynamic(func() {
+							_ = w.pluginUISig.Get()
+							_ = w.pluginRegRev.Get()
+							reg, _, _, _ := w.pluginDeps()
+							if reg == nil {
+								return
+							}
+							builtins := []pluginui.BuiltinItem{
+								{
+									ID:        "windowControls",
+									AnchorID:  pluginui.AnchorMainTitlebarWindowControls,
+									Protected: true,
+								},
+							}
+							resolved := reg.ResolveSlot(pluginui.SlotMainTitlebarLeading, builtins, w.pluginEvalContext())
+							for _, it := range resolved.Items {
+								if !it.IsBuiltin() && it.Mutation != nil {
+									w.renderPluginTitlebarItem(pluginui.SlotMainTitlebarLeading, *it.Mutation)
+								}
+							}
 						})
 
-					// Trailing action cluster anchored at the far top-right of the full-width header:
-					// Supports main.titlebar.trailing (insert/augment/hide) anchored around
-					// builtin:main.titlebar.pin, builtin:main.titlebar.screenshot, builtin:main.titlebar.pip.
-					ui.Row().
-						PassThrough(true).
-						Style(s.Of(
-							s.NoShrink(true),
-							s.Height(titlebarButtonSize),
-							s.Align(s.Center),
-							s.Justify(s.End),
-							s.Gap(titlebarActionGap),
-						)).
-						Children(func() {
-							renderBuiltinPin := func() {
-								if w.IsEmbedded() || platform.IsMobile() {
-									return
+						// Left-aligned title filling the safe horizontal band between platform window controls
+						// and leading/trailing header buttons across the full window width, plus main.titlebar.title augments/items.
+						ui.Row().
+							PassThrough(true).
+							Style(s.Of(
+								s.Grow(1),
+								s.Basis(0),
+								s.Shrink(1),
+								s.MinWidth(0),
+								s.Height(s.Fill),
+								s.Align(s.Center),
+								s.Justify(s.Start),
+								s.Gap(6),
+								s.Overflow(s.Clip),
+							)).
+							Children(func() {
+								titleFontSize := float32(13)
+								titleFontWeight := s.Medium
+								if mobile {
+									titleFontSize = 15
+									titleFontWeight = s.Semibold
 								}
-								ui.Box().
-									PassThrough(true).
+								ui.Text(func() string {
+									raw := titleFromSnapshot(w.snapSig.Get(), w.useMediaTitleSig.Get())
+									avail := computeTitleAvailableWidth(titleLayout.Get(), winSize.Get().Width)
+									if mobile {
+										// Mobile top-right keeps only optional Android PiP; fullscreen & lock
+										// live in the bottom-right OSC and right-middle edge respectively.
+										if w.supportsMobilePIP() {
+											avail = max(float32(0), avail-50)
+										}
+									} else if showCustomWinControls() {
+										avail = max(float32(0), avail-titlebarCustomWinCtrlW)
+									}
+									return truncateTitleForWidth(raw, avail)
+								}).
+									Label("Window Title").
 									Style(s.Of(
-										s.NoShrink(true),
-										s.Width(titlebarButtonSize),
-										s.Height(titlebarButtonSize),
-										s.Align(s.Center),
-										s.Justify(s.Center),
-									)).
-									Children(func() {
-										ui.Show(func() bool {
-											return w.isOnTopSig.Get() || w.alwaysShowPinSig.Get() || titlebarHovered.Get()
-										}, func() {
-											cinemaTitlebarButton("pin", i18n.T("osc.titlebar.floatOnTop"), i18n.T("osc.titlebar.floatOnTop"), w.isOnTopSig.Get, w.ToggleOnTop)
-										})
-									})
-							}
-							renderBuiltinScreenshot := func() {
-								cinemaTitlebarButton(
-									"screenshot",
-									i18n.T("enum.toolBarButton.screenshot"),
-									i18n.T("enum.toolBarButton.screenshot"),
-									nil,
-									w.takeScreenshot,
-								)
-							}
-							renderBuiltinPIP := func() {
-								if platform.IsMobile() {
-									cinemaTitlebarButton(
-										"fullscreen",
-										"Rotate Screen",
-										"Rotate Screen",
-										func() bool { return w.embeddedLandscape.Load() },
-										w.toggleMobileOrientation,
-									)
-									return
-								}
-								cinemaTitlebarButton(
-									"cinema-pip",
-									i18n.T("osc.pip"),
-									i18n.T("osc.pip"),
-									func() bool { return w.pipStatusSig.Get() == platform.PIPInPIP },
-									w.TogglePIP,
-								)
-							}
+										s.Shrink(1),
+										s.MinWidth(0),
+										s.FontSize(titleFontSize),
+										s.FontWeight(titleFontWeight),
+										s.TextColor(s.RGBA(255, 255, 255, 0.94)),
+										s.SingleLine(true),
+										s.MaxLines(1),
+										s.Ellipsis("…"),
+									))
 
-							ui.Dynamic(func() {
-								_ = w.pluginUISig.Get()
-								_ = w.pluginRegRev.Get()
-								reg, _, _, _ := w.pluginDeps()
-								if reg == nil {
-									renderBuiltinPin()
-									renderBuiltinScreenshot()
-									renderBuiltinPIP()
-									return
-								}
-								builtins := []pluginui.BuiltinItem{
-									{ID: "pin", AnchorID: pluginui.AnchorMainTitlebarPin},
-									{ID: "screenshot", AnchorID: anchorMainTitlebarScreenshot},
-									{ID: "pip", AnchorID: anchorMainTitlebarPIP},
-								}
-								resolved := reg.ResolveSlot(pluginui.SlotMainTitlebarTrailing, builtins, w.pluginEvalContext())
-								for _, it := range resolved.Items {
-									if it.IsBuiltin() {
-										switch it.ID {
-										case "pin":
-											renderBuiltinPin()
-										case "screenshot":
-											renderBuiltinScreenshot()
-										case "pip":
-											renderBuiltinPIP()
-										}
-										for _, aug := range it.Augments {
-											w.renderPluginTitlebarItem(pluginui.SlotMainTitlebarTrailing, aug)
-										}
-									} else if it.Mutation != nil {
-										w.renderPluginTitlebarItem(pluginui.SlotMainTitlebarTrailing, *it.Mutation)
+								ui.Dynamic(func() {
+									_ = w.pluginUISig.Get()
+									_ = w.pluginRegRev.Get()
+									reg, _, _, _ := w.pluginDeps()
+									if reg == nil {
+										return
 									}
-								}
-								for _, aug := range resolved.SlotAugments {
-									w.renderPluginTitlebarItem(pluginui.SlotMainTitlebarTrailing, aug)
-								}
-							})
-
-							ui.Show(showCustomWinControls, func() {
-								studio.WindowControls(studio.WindowControlsOptions{
-									Window:      w.Window,
-									Variant:     studio.WindowControlsCinema,
-									ButtonSize:  titlebarButtonSize,
-									Radius:      7,
-									IconSize:    12,
-									Gap:         titlebarActionGap,
-									ShowDivider: true,
-									ForceShow:   true,
+									builtins := []pluginui.BuiltinItem{
+										{ID: "title", AnchorID: pluginui.AnchorMainTitlebarTitle},
+									}
+									resolved := reg.ResolveSlot(pluginui.SlotMainTitlebarTitle, builtins, w.pluginEvalContext())
+									for _, it := range resolved.Items {
+										if it.IsBuiltin() {
+											for _, aug := range it.Augments {
+												w.renderPluginTitlebarItem(pluginui.SlotMainTitlebarTitle, aug)
+											}
+										} else if it.Mutation != nil {
+											w.renderPluginTitlebarItem(pluginui.SlotMainTitlebarTitle, *it.Mutation)
+										}
+									}
+									for _, aug := range resolved.SlotAugments {
+										w.renderPluginTitlebarItem(pluginui.SlotMainTitlebarTitle, aug)
+									}
 								})
 							})
-						})
-				})
+
+						// Trailing action cluster anchored at the far top-right of the full-width header:
+						// Mobile chrome shows crisp 44×44 frosted Fill/Fit, Android PiP (when supported),
+						// Rotate Screen, and Lock Screen.
+						// Desktop chrome supports main.titlebar.trailing (insert/augment/hide) anchored around
+						// builtin:main.titlebar.pin, builtin:main.titlebar.screenshot, builtin:main.titlebar.pip.
+						trailingH := titlebarButtonSize
+						trailingGap := titlebarActionGap
+						if mobile {
+							trailingH = titlebarMobileButtonSize
+							trailingGap = 6
+						}
+						ui.Row().
+							PassThrough(true).
+							Style(s.Of(
+								s.NoShrink(true),
+								s.Height(trailingH),
+								s.Align(s.Center),
+								s.Justify(s.End),
+								s.Gap(trailingGap),
+							)).
+							Children(func() {
+								if mobile {
+									if w.supportsMobilePIP() {
+										w.mobileTitlebarButton(
+											func() *ui.SVG { return theme.Icon("cinema-pip") },
+											i18n.T("osc.pip"),
+											i18n.T("osc.pip"),
+											winSize,
+											func() bool { return w.pipStatusSig.Get() == platform.PIPInPIP },
+											func() {
+												mygo.Haptics.Selection()
+												w.TogglePIP()
+											},
+										)
+									}
+								} else {
+									renderBuiltinPin := func() {
+										if w.IsEmbedded() || platform.IsMobile() {
+											return
+										}
+										ui.Box().
+											PassThrough(true).
+											Style(s.Of(
+												s.NoShrink(true),
+												s.Width(titlebarButtonSize),
+												s.Height(titlebarButtonSize),
+												s.Align(s.Center),
+												s.Justify(s.Center),
+											)).
+											Children(func() {
+												ui.Show(func() bool {
+													return w.isOnTopSig.Get() || w.alwaysShowPinSig.Get() || titlebarHovered.Get()
+												}, func() {
+													cinemaTitlebarButton("pin", i18n.T("osc.titlebar.floatOnTop"), i18n.T("osc.titlebar.floatOnTop"), w.isOnTopSig.Get, w.ToggleOnTop)
+												})
+											})
+									}
+									renderBuiltinScreenshot := func() {
+										cinemaTitlebarButton(
+											"screenshot",
+											i18n.T("enum.toolBarButton.screenshot"),
+											i18n.T("enum.toolBarButton.screenshot"),
+											nil,
+											w.takeScreenshot,
+										)
+									}
+									renderBuiltinPIP := func() {
+										cinemaTitlebarButton(
+											"cinema-pip",
+											i18n.T("osc.pip"),
+											i18n.T("osc.pip"),
+											func() bool { return w.pipStatusSig.Get() == platform.PIPInPIP },
+											w.TogglePIP,
+										)
+									}
+
+									ui.Dynamic(func() {
+										_ = w.pluginUISig.Get()
+										_ = w.pluginRegRev.Get()
+										reg, _, _, _ := w.pluginDeps()
+										if reg == nil {
+											renderBuiltinPin()
+											renderBuiltinScreenshot()
+											renderBuiltinPIP()
+											return
+										}
+										builtins := []pluginui.BuiltinItem{
+											{ID: "pin", AnchorID: pluginui.AnchorMainTitlebarPin},
+											{ID: "screenshot", AnchorID: anchorMainTitlebarScreenshot},
+											{ID: "pip", AnchorID: anchorMainTitlebarPIP},
+										}
+										resolved := reg.ResolveSlot(pluginui.SlotMainTitlebarTrailing, builtins, w.pluginEvalContext())
+										for _, it := range resolved.Items {
+											if it.IsBuiltin() {
+												switch it.ID {
+												case "pin":
+													renderBuiltinPin()
+												case "screenshot":
+													renderBuiltinScreenshot()
+												case "pip":
+													renderBuiltinPIP()
+												}
+												for _, aug := range it.Augments {
+													w.renderPluginTitlebarItem(pluginui.SlotMainTitlebarTrailing, aug)
+												}
+											} else if it.Mutation != nil {
+												w.renderPluginTitlebarItem(pluginui.SlotMainTitlebarTrailing, *it.Mutation)
+											}
+										}
+										for _, aug := range resolved.SlotAugments {
+											w.renderPluginTitlebarItem(pluginui.SlotMainTitlebarTrailing, aug)
+										}
+									})
+
+									ui.Show(showCustomWinControls, func() {
+										studio.WindowControls(studio.WindowControlsOptions{
+											Window:      w.Window,
+											Variant:     studio.WindowControlsCinema,
+											ButtonSize:  titlebarButtonSize,
+											Radius:      7,
+											IconSize:    12,
+											Gap:         titlebarActionGap,
+											ShowDivider: true,
+											ForceShow:   true,
+										})
+									})
+								}
+							})
+					})
+			})
 		})
 	})
 }

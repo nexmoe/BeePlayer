@@ -326,21 +326,23 @@ func (w *PluginDevToolWindow) Show() *mygo.Window {
 		win.Focus()
 		return win
 	}
+	w.mu.Unlock()
+
 	win := mygo.NewWindow(mygo.WindowOptions{
-		Title:          devtoolText("Plugin DevTools", "插件开发者工具"),
-		Width:          860,
-		Height:         620,
-		MinWidth:       680,
-		MinHeight:      460,
+		Title:             devtoolText("Plugin DevTools", "插件开发者工具"),
+		Width:             860,
+		Height:            620,
+		MinWidth:          680,
+		MinHeight:         460,
 		TitleBarStyle:     mygo.TitleBarHiddenInset,
 		TitleBarHeight:    36,
 		HideWindowButtons: studio.UseCustomWindowControls(),
 		Vibrancy:          mygo.VibrancyGlass,
-		VibrancyTint:   "rgba(14, 14, 18, 0.72)",
-		StateKey:       "beeplayer.pluginDevTool",
-		Content:        ui.View(w.View),
+		VibrancyTint:      "rgba(14, 14, 18, 0.72)",
+		StateKey:          "beeplayer.pluginDevTool",
+		Content:           ui.View(w.View),
 	})
-	win.SetWindowButtonsTheme(mygo.ThemeDark)
+	w.mu.Lock()
 	w.win = win
 	w.mu.Unlock()
 
@@ -351,6 +353,8 @@ func (w *PluginDevToolWindow) Show() *mygo.Window {
 		}
 		w.mu.Unlock()
 	})
+	// The first show can synchronously mount the view and query the window controls.
+	win.SetWindowButtonsTheme(mygo.ThemeDark)
 	return win
 }
 
@@ -1114,7 +1118,7 @@ func (w *PluginDevToolWindow) renderHeaderBar(titleBar ui.Reader[ui.TitleBar]) {
 						return studio.ShowCustomWindowControls(runtime.GOOS, tb)
 					}, func() {
 						studio.WindowControls(studio.WindowControlsOptions{
-							Window:     func() *mygo.Window { w.mu.Lock(); defer w.mu.Unlock(); return w.win },
+							Window:     w.Window,
 							Variant:    studio.WindowControlsCinema,
 							ButtonSize: 26,
 							Radius:     6,
@@ -1462,7 +1466,9 @@ func (w *PluginDevToolWindow) renderConsoleTab() {
 					}).Label("Source Filter").Style(s.Width(138), s.Height(32), s.MinHeight(32), s.Radius(16))
 
 					windowSearchInput(w.deps.Config, w.logSearch).
-						Placeholder(func() string { return devtoolText("Search msg, code, traceId…", "搜索消息、错误码、traceId…") }).
+						Placeholder(func() string {
+							return devtoolText("Search msg, code, traceId…", "搜索消息、错误码、traceId…")
+						}).
 						Label("Log Search").
 						Style(s.Grow(1), s.MinWidth(140), s.Height(32), s.MinHeight(32), s.Radius(16))
 				})
@@ -1850,7 +1856,9 @@ func (w *PluginDevToolWindow) renderUIAndSlotsTab() {
 			},
 			func() {
 				ui.Show(func() bool { return len(slotRows.Get()) == 0 }, func() {
-					devtoolEmptyHint(func() string { return devtoolText("No slot mutations registered.", "暂无已注册的插槽变更。") })
+					devtoolEmptyHint(func() string {
+						return devtoolText("No slot mutations registered.", "暂无已注册的插槽变更。")
+					})
 				})
 				ui.Show(func() bool { return len(slotRows.Get()) > 0 }, func() {
 					ui.Column().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Stretch)).Children(func() {
@@ -1902,7 +1910,9 @@ func (w *PluginDevToolWindow) renderUIAndSlotsTab() {
 			},
 			func() {
 				ui.Show(func() bool { return len(webviewSurfaces.Get()) == 0 }, func() {
-					devtoolEmptyHint(func() string { return devtoolText("No WebView surfaces registered.", "暂无已注册的 WebView 界面。") })
+					devtoolEmptyHint(func() string {
+						return devtoolText("No WebView surfaces registered.", "暂无已注册的 WebView 界面。")
+					})
 				})
 				ui.Show(func() bool { return len(webviewSurfaces.Get()) > 0 }, func() {
 					ui.Column().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Stretch)).Children(func() {
@@ -2061,7 +2071,7 @@ func (w *PluginDevToolWindow) renderSDUITreeRow(r devtoolSDUITreeRow) {
 	}
 
 	ui.ButtonBase().
-		Label("SDUI Node " + r.Type + " " + r.NodeKey).
+		Label("SDUI Node "+r.Type+" "+r.NodeKey).
 		OnClick(toggle).
 		Style(
 			s.Width(s.Fill),
@@ -2082,9 +2092,9 @@ func (w *PluginDevToolWindow) renderSDUITreeRow(r devtoolSDUITreeRow) {
 				return "▾"
 			}).Style(s.FontSize(10), s.Width(10), s.NoShrink(true), s.TextColor(inspectorTextMuted))
 
-			ui.Text("<" + r.Type + ">").Style(s.Font("monospace"), s.FontSize(10.5), s.FontWeight(s.Semibold), s.TextColor(inspectorAccentText))
+			ui.Text("<"+r.Type+">").Style(s.Font("monospace"), s.FontSize(10.5), s.FontWeight(s.Semibold), s.TextColor(inspectorAccentText))
 			if r.NodeKey != "" {
-				ui.Text("#" + r.NodeKey).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(inspectorWarnText))
+				ui.Text("#"+r.NodeKey).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(inspectorWarnText))
 			}
 			if r.Summary != "" {
 				ui.Text(r.Summary).Style(s.Grow(1), s.MinWidth(0), s.Font("monospace"), s.FontSize(10.5), s.SingleLine(true), s.TextColor(inspectorTextSubtle))
@@ -2318,7 +2328,9 @@ func (w *PluginDevToolWindow) renderStateStorageTab() {
 				ui.Dynamic(func() {
 					info := w.sqliteSummary.Get()
 					if !info.Exists {
-						devtoolEmptyHint(func() string { return devtoolText("No store.sqlite database created.", "尚未创建 store.sqlite 数据库。") })
+						devtoolEmptyHint(func() string {
+							return devtoolText("No store.sqlite database created.", "尚未创建 store.sqlite 数据库。")
+						})
 						return
 					}
 					ui.Column().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Stretch)).Children(func() {
@@ -2438,7 +2450,9 @@ func (w *PluginDevToolWindow) renderNetworkPermissionsTab() {
 			},
 			func() {
 				ui.Show(func() bool { return len(perms.Get()) == 0 }, func() {
-					devtoolEmptyHint(func() string { return devtoolText("No elevated permissions declared (L0 only).", "未声明高风险权限（仅 L0）。") })
+					devtoolEmptyHint(func() string {
+						return devtoolText("No elevated permissions declared (L0 only).", "未声明高风险权限（仅 L0）。")
+					})
 				})
 				ui.Show(func() bool { return len(perms.Get()) > 0 }, func() {
 					ui.Column().Style(s.Width(s.Fill), s.Gap(4), s.Align(s.Stretch)).Children(func() {
@@ -2600,7 +2614,7 @@ func (w *PluginDevToolWindow) renderPerformanceLifecycleTab() {
 						if p.Manifest.BeePlayerAPIVersion == plugin.BeePlayerAPIVersion {
 							return "v1"
 						}
-						return "IINA legacy"
+						return "Plugin API v1"
 					})
 					inspectorKVRow("Activation Events", false, func() string {
 						ev := activationEvents.Get()
@@ -2668,7 +2682,9 @@ func (w *PluginDevToolWindow) renderPerformanceLifecycleTab() {
 			},
 			func() {
 				ui.Show(func() bool { return len(w.reloadHistory.Get()) == 0 }, func() {
-					devtoolEmptyHint(func() string { return devtoolText("No reloads triggered in this session.", "当前会话尚未触发重载。") })
+					devtoolEmptyHint(func() string {
+						return devtoolText("No reloads triggered in this session.", "当前会话尚未触发重载。")
+					})
 				})
 				ui.Show(func() bool { return len(w.reloadHistory.Get()) > 0 }, func() {
 					ui.Column().Style(s.Width(s.Fill), s.Gap(4), s.Align(s.Stretch)).Children(func() {
@@ -2712,7 +2728,9 @@ func (w *PluginDevToolWindow) renderPerformanceLifecycleTab() {
 			nil,
 			func() {
 				ui.Show(func() bool { return len(lifecycleTrace.Get()) == 0 }, func() {
-					devtoolEmptyHint(func() string { return devtoolText("No lifecycle diagnostic events.", "暂无生命周期诊断事件。") })
+					devtoolEmptyHint(func() string {
+						return devtoolText("No lifecycle diagnostic events.", "暂无生命周期诊断事件。")
+					})
 				})
 				ui.Show(func() bool { return len(lifecycleTrace.Get()) > 0 }, func() {
 					ui.Column().Style(s.Width(s.Fill), s.Gap(4), s.Align(s.Stretch)).Children(func() {

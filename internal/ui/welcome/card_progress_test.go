@@ -6,8 +6,11 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
+	"github.com/nexmoe/BeePlayer/internal/platform"
+	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
 
 func TestMediaCardProgressRatio(t *testing.T) {
@@ -258,5 +261,192 @@ func TestPosterAndVideoCardsRenderPlaybackProgress(t *testing.T) {
 	}
 	if _, ok := tt.Find("Video Progress Text HDR Demo Clip"); !ok {
 		t.Fatalf("expected progress text on in-progress video card")
+	}
+}
+
+func TestCoverPlayIndicatorRulesAndLiquidGlass(t *testing.T) {
+	resetBigScreenPlatform(t)
+	cfg, hist, lib, srcs, dls := makeFullFixture(t)
+	lib.mu.Lock()
+	lib.cards = append(lib.cards, MediaCard{
+		ID:       "v-hdr",
+		Kind:     MediaVideo,
+		Title:    "HDR Demo Clip",
+		Duration: 12 * time.Minute,
+		Watched:  true,
+		AddedAt:  time.Now().Add(-30 * time.Minute),
+	})
+	lib.mu.Unlock()
+	w := New(WelcomeDeps{
+		Config:    cfg,
+		History:   hist,
+		Library:   lib,
+		Sources:   srcs,
+		Downloads: dls,
+		Version:   "test",
+	})
+	tt := ui.NewTester(w.View(), 1200, 900)
+	t.Cleanup(tt.Close)
+	tt.SetLocale("en")
+	tt.Frame()
+
+	assertNoPlayOverlay := func(ctx string) {
+		t.Helper()
+		for _, info := range tt.AccessAll() {
+			if strings.Contains(info.Name, "Play Overlay") {
+				t.Fatalf("%s: unexpected play overlay %q on detail card", ctx, info.Name)
+			}
+		}
+	}
+
+	// 1. Continue Hero card (Home): only playable expanded card gets Liquid Glass play overlay.
+	if err := tt.Hover("Continue Severance"); err != nil {
+		t.Fatalf("hover Continue Severance: %v", err)
+	}
+	tt.Advance(250 * time.Millisecond)
+	r, ok := tt.Find("Continue Hero Play Overlay Severance")
+	if !ok || r.W != 42 || r.H != 42 {
+		t.Fatalf("expected 42x42 Continue Hero Play Overlay Severance, got (%+v, %v)", r, ok)
+	}
+	glassImg := tt.Image()
+	centerPx := glassImg.RGBAAt(int(r.X+r.W/2), int(r.Y+r.H/2))
+	if centerPx.R < 200 || centerPx.G < 200 || centerPx.B < 200 {
+		t.Fatalf("expected crisp white play glyph at center of Liquid Glass overlay, got %+v", centerPx)
+	}
+
+	// Non-playable Continue Hero card (falls back to Detail) must NOT have play overlay.
+	lib.mu.Lock()
+	lib.cont[0].URL = ""
+	lib.mu.Unlock()
+	w.Refresh()
+	tt.Advance(50 * time.Millisecond)
+	tt.Frame()
+	if _, ok := tt.Find("Continue Hero Play Overlay Severance"); ok {
+		t.Fatalf("did not expect play overlay when Continue card falls back to detail page")
+	}
+
+	// 2. Poster & Video cards (All Media -> open Detail): MUST NOT have play overlay even on hover.
+	w.SelectNav(NavAllMedia)
+	tt.Frame()
+	tt.Advance(300 * time.Millisecond)
+
+	if err := tt.Hover("Dune: Part Two"); err != nil {
+		t.Fatalf("hover poster card: %v", err)
+	}
+	tt.Advance(250 * time.Millisecond)
+	assertNoPlayOverlay("posterCard hovered")
+
+	w.SelectNav(NavVideos)
+	tt.Frame()
+	tt.Advance(300 * time.Millisecond)
+	if err := tt.Hover("HDR Demo Clip"); err != nil {
+		t.Fatalf("hover video card: %v", err)
+	}
+	tt.Advance(250 * time.Millisecond)
+	assertNoPlayOverlay("videoWideCard hovered")
+
+	// 3. Recents grid card (opens Player): MUST have Liquid Glass play overlay.
+	w.SelectNav(NavRecents)
+	tt.Frame()
+	tt.Advance(300 * time.Millisecond)
+	if err := tt.Hover("LocalClip.mp4"); err != nil {
+		t.Fatalf("hover recent card: %v", err)
+	}
+	tt.Advance(250 * time.Millisecond)
+	if r, ok := tt.Find("Recent Play Overlay LocalClip.mp4"); !ok || r.W != 38 || r.H != 38 {
+		t.Fatalf("expected 38x38 Recent Play Overlay LocalClip.mp4, got (%+v, %v)", r, ok)
+	}
+
+	// 4. Downloads completed card (opens Player): MUST have Liquid Glass play overlay.
+	w.SelectNav(NavDownloads)
+	tt.Frame()
+	tt.Advance(300 * time.Millisecond)
+	if err := tt.Hover("Play Severance S01E01"); err != nil {
+		t.Fatalf("hover completed download card: %v", err)
+	}
+	tt.Advance(250 * time.Millisecond)
+	if r, ok := tt.Find("Download Play Overlay Severance S01E01"); !ok || r.W != 38 || r.H != 38 {
+		t.Fatalf("expected 38x38 Download Play Overlay Severance S01E01, got (%+v, %v)", r, ok)
+	}
+
+	// 5. Detail Episode card (opens Player): MUST have Liquid Glass play overlay + unified watched badge.
+	w.OpenDetail("s-severance")
+	tt.Frame()
+	tt.Advance(400 * time.Millisecond)
+	if err := tt.Hover("S01E01 Good News About Hell"); err != nil {
+		t.Fatalf("hover episode card: %v", err)
+	}
+	tt.Advance(250 * time.Millisecond)
+	epOverlay, ok := tt.Find("Episode Play Overlay S01E01")
+	if !ok || epOverlay.W != 38 || epOverlay.H != 38 {
+		t.Fatalf("expected 38x38 Episode Play Overlay S01E01, got (%+v, %v)", epOverlay, ok)
+	}
+	if _, ok := tt.Find("Episode Watched Badge S01E01"); !ok {
+		t.Fatalf("expected Episode Watched Badge S01E01 on watched episode")
+	}
+	epGlassImg := tt.Image()
+
+	// 6. Reduced glass fallback renders distinct surface while keeping play overlay functional.
+	w.SetReducedGlass(true)
+	tt.Frame()
+	if r, ok := tt.Find("Episode Play Overlay S01E01"); !ok || r.W != 38 || r.H != 38 {
+		t.Fatalf("expected fallback Episode Play Overlay S01E01 with reduced glass, got (%+v, %v)", r, ok)
+	}
+	epReducedImg := tt.Image()
+	sampleX, sampleY := int(epOverlay.X+epOverlay.W/2), int(epOverlay.Y+4)
+	if epGlassImg.RGBAAt(sampleX, sampleY) == epReducedImg.RGBAAt(sampleX, sampleY) {
+		t.Fatalf("expected Liquid Glass overlay pixel at (%d,%d) to differ from reduced-glass fallback", sampleX, sampleY)
+	}
+
+	// 7. Big Screen mode hides hover play overlay.
+	platform.SetBigScreenMode(true)
+	tt.Frame()
+	tt.Frame()
+	if _, ok := tt.Find("Episode Play Overlay S01E01"); ok {
+		t.Fatalf("expected Episode Play Overlay S01E01 hidden in Big Screen mode")
+	}
+
+	assertReactiveClean(t, tt)
+}
+
+func TestContinueWideCardPlayOverlayCondition(t *testing.T) {
+	cfg, hist, lib, srcs, dls := makeFullFixture(t)
+	w := New(WelcomeDeps{
+		Config:    cfg,
+		History:   hist,
+		Library:   lib,
+		Sources:   srcs,
+		Downloads: dls,
+	})
+
+	renderItems := func(items []ContinueItem) *ui.Tester {
+		tt := ui.NewTester(func() {
+			ui.Row().Style(s.Gap(16), s.Padding(16)).Children(func() {
+				colors := func() studio.Colors { return studio.DarkColors }
+				for _, it := range items {
+					w.continueWideCard(t.Context(), it, colors)
+				}
+			})
+		}, 800, 600)
+		tt.Frame()
+		return tt
+	}
+
+	items := []ContinueItem{
+		{ID: "playable", Title: "Playable Item", URL: "http://127.0.0.1:9999/a.mkv", Position: 10 * time.Second, Duration: time.Minute},
+		{ID: "detail-only", MediaID: "m-dune", Title: "Detail Fallback Item", URL: "", Position: 10 * time.Second, Duration: time.Minute},
+	}
+	tt := renderItems(items)
+	t.Cleanup(tt.Close)
+
+	if err := tt.Hover("Continue Playable Item"); err != nil {
+		t.Fatalf("hover playable continueWideCard: %v", err)
+	}
+	tt.Advance(250 * time.Millisecond)
+	if r, ok := tt.Find("Continue Play Overlay Playable Item"); !ok || r.W != 42 || r.H != 42 {
+		t.Fatalf("expected 42x42 Continue Play Overlay Playable Item, got (%+v, %v)", r, ok)
+	}
+	if _, ok := tt.Find("Continue Play Overlay Detail Fallback Item"); ok {
+		t.Fatalf("did not expect play overlay on detail-fallback continueWideCard")
 	}
 }

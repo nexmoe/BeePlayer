@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -14,7 +13,6 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/agent"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/download"
-	"github.com/nexmoe/BeePlayer/internal/extman"
 	"github.com/nexmoe/BeePlayer/internal/ffmpeg"
 	"github.com/nexmoe/BeePlayer/internal/gamepad"
 	"github.com/nexmoe/BeePlayer/internal/ipc"
@@ -26,8 +24,9 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/plugin"
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
 	"github.com/nexmoe/BeePlayer/internal/sourceplugin"
+	"github.com/nexmoe/BeePlayer/internal/sourceplugin/ytdlp"
 	"github.com/nexmoe/BeePlayer/internal/subtitle"
-	syncpkg "github.com/nexmoe/BeePlayer/internal/sync"
+	"github.com/nexmoe/BeePlayer/internal/syncv2"
 	beeui "github.com/nexmoe/BeePlayer/internal/ui"
 	"github.com/nexmoe/BeePlayer/internal/ui/mainwin"
 	"github.com/nexmoe/BeePlayer/internal/ui/menu"
@@ -65,7 +64,7 @@ type Application struct {
 	Secrets           *config.SecretsStore
 	Keybinds          *keybind.Manager
 	Subtitles         *subtitle.Registry
-	YTDLP             *subtitle.YTDLPManager
+	resolver          *ytdlp.Plugin
 	FFmpeg            *ffmpeg.Controller
 	ThumbnailCache    *ffmpeg.ThumbnailCache
 	CacheManager      *ffmpeg.CacheManager
@@ -73,6 +72,7 @@ type Application struct {
 	Extras            platform.PlatformExtras
 	Positioner        *platform.WindowPositioner
 	Plugins           *plugin.Manager
+	PluginStore       *plugin.StoreClient
 	SafeMode          bool
 	PluginSlots       *pluginui.SlotRegistry
 	PluginSDUI        *pluginui.SDUISurfaceStore
@@ -103,8 +103,8 @@ type Application struct {
 	Library           *library.Service
 	Downloads         *download.Manager
 	DownloadResolver  *download.Resolver
-	ExtMan            *extman.Manager
-	CloudSync         *syncpkg.Service
+	SyncV2            *SyncV2Manager
+	syncFactory       func() syncv2.SyncTransport
 	media             mediaPlatform
 	SettingsWindow    *settings.SettingsWindow
 	InspectorWindow   *windows.InspectorWindow
@@ -160,11 +160,11 @@ func newApplication(dir string, safeMode bool) (*Application, error) {
 		DataDir:       filepath.Join(dir, "plugin-data"), TempDir: filepath.Join(dir, "plugin-tmp"),
 		LogsDir: filepath.Join(dir, "logs", "plugins"), SafeMode: safeMode,
 	}
-	if Version != "dev" {
-		opts.BeePlayerVersion = Version
+	if version := pluginHostVersion(); version != "" {
+		opts.BeePlayerVersion = version
 	}
-	builtins := sourceplugin.Builtins(cfg, dir)
-	plugins, err := plugin.DiscoverManager(filepath.Join(dir, "plugins"), opts, builtins...)
+	nativeSources := sourceplugin.NativeSources(cfg, dir)
+	plugins, err := plugin.DiscoverManager(filepath.Join(dir, "plugins"), opts, nativeSources...)
 	if safeMode && err != nil {
 		// A broken manifest or dev symlink must not block a recovery launch.
 		// Discover an empty registry without changing the user's installation.
@@ -174,23 +174,19 @@ func newApplication(dir string, safeMode bool) (*Application, error) {
 			return nil, errors.Join(err, e)
 		}
 		defer os.Remove(empty)
-		plugins, err = plugin.DiscoverManager(empty, opts, builtins...)
+		plugins, err = plugin.DiscoverManager(empty, opts, nativeSources...)
 	}
 	if err != nil {
 		proxyPrefOff()
 		return nil, err
 	}
-	a := &Application{Config: cfg, History: history, Filters: config.NewFilterStore(cfg), Secrets: config.NewSecretsStore(secretsServiceName()), Keybinds: keybind.NewManager(filepath.Join(dir, "keybindings")), Subtitles: subtitle.NewRegistry(subtitle.NewShooterProvider("", nil), subtitle.NewAssrtProvider("", "", nil), subtitle.NewOpenSubProvider("", "", "BeePlayer", nil)), YTDLP: &subtitle.YTDLPManager{DataDir: dir}, FFmpeg: ffmpeg.NewController(), ThumbnailCache: cache, CacheManager: cache.Manager(), Hardware: platform.NewHardwareProbe(), Extras: platform.NewPlatformExtras(), Positioner: platform.NewWindowPositioner(), Plugins: plugins, Sessions: make(map[int]*PlayerSession), overlays: make(map[string][]*pluginWebHost), dataDir: dir, media: mediaPlatform{activity: make(chan struct{}, 1)}}
+	a := &Application{Config: cfg, History: history, Filters: config.NewFilterStore(cfg), Secrets: config.NewSecretsStore(secretsServiceName()), Keybinds: keybind.NewManager(filepath.Join(dir, "keybindings")), Subtitles: subtitle.NewRegistry(subtitle.NewShooterProvider("", nil), subtitle.NewAssrtProvider("", "", nil), subtitle.NewOpenSubProvider("", "", "BeePlayer", nil)), resolver: ytdlp.New(plugins, dir, sourceplugin.Store()), FFmpeg: ffmpeg.NewController(), ThumbnailCache: cache, CacheManager: cache.Manager(), Hardware: platform.NewHardwareProbe(), Extras: platform.NewPlatformExtras(), Positioner: platform.NewWindowPositioner(), Plugins: plugins, Sessions: make(map[int]*PlayerSession), overlays: make(map[string][]*pluginWebHost), dataDir: dir, media: mediaPlatform{activity: make(chan struct{}, 1)}}
 	a.SafeMode = safeMode
 	a.initPluginUI()
 	a.proxyPrefOff = proxyPrefOff
 	a.bindThumbnailCacheLimit()
-	a.PluginMenus = menu.NewPluginMenuRegistry(func() {
-		if a.Menu != nil {
-			a.Menu.Refresh()
-		}
-	})
-	a.Players = player.NewManager(player.ManagerDeps{Config: a.Config, History: a.History, Filters: a.Filters, Keybinds: a.Keybinds, Subtitles: a.Subtitles, YTDLP: a.YTDLP, FFmpeg: a.FFmpeg, ThumbnailCache: a.ThumbnailCache, WatchLaterDir: filepath.Join(dir, "watch_later"), Plugins: a.Plugins, Hardware: a.Hardware, Extras: a.Extras, OnPlaybackState: a.signalMediaActivity})
+	a.PluginMenus = menu.NewPluginMenuRegistry(nil)
+	a.Players = player.NewManager(player.ManagerDeps{Config: a.Config, History: a.History, Filters: a.Filters, Keybinds: a.Keybinds, Subtitles: a.Subtitles, DataDir: dir, Resolver: a.resolver, FFmpeg: a.FFmpeg, ThumbnailCache: a.ThumbnailCache, WatchLaterDir: filepath.Join(dir, "watch_later"), Plugins: a.Plugins, Hardware: a.Hardware, Extras: a.Extras, OnPlaybackState: a.signalMediaActivity})
 	a.Plugins.SetOptions(func(o *plugin.InstanceOptions) {
 		a.pluginHosts.wire(o)
 		o.Global = a.Players
@@ -202,15 +198,11 @@ func newApplication(dir string, safeMode bool) (*Application, error) {
 		o.Danmaku = danmakuHost{app: a}
 		o.Library = detailHost{app: a}
 	})
-	if !safeMode {
-		// An installed OpenStream 2.0.0 still calls the removed HTTP global.
-		// Upgrade the bundle independently of the user's enabled setting.
-		mediaWarning("migrate OpenStream", sourceplugin.Store().MigrateBundled(context.Background(), "org.beeplayer.openstream", "2.0.0", a.Plugins))
-	}
 	if err := a.Plugins.RestoreEnabled(); err != nil && !safeMode {
 		_ = a.Shutdown()
 		return nil, err
 	}
+	a.migratePlaybackPlugins()
 	return a, nil
 }
 
@@ -238,13 +230,6 @@ func (a *Application) Shutdown() error {
 		}
 		if a.IPC != nil {
 			a.shutdownErr = errors.Join(a.shutdownErr, a.IPC.Close())
-		}
-		a.agentMu.Lock()
-		svc := a.agentSvc
-		a.agentSvc = nil
-		a.agentMu.Unlock()
-		if svc != nil {
-			a.shutdownErr = errors.Join(a.shutdownErr, svc.Close())
 		}
 		if a.menuOff != nil {
 			a.menuOff()
@@ -277,7 +262,15 @@ func (a *Application) Shutdown() error {
 		if a.pluginHosts != nil {
 			a.pluginHosts.stop()
 		}
-		a.shutdownErr = errors.Join(a.shutdownErr, a.closeReviewService(), a.closeMediaPlatform())
+		a.shutdownErr = errors.Join(a.shutdownErr, a.closeMediaPlatform(), a.closeReviewService())
+		// The final encrypted outbox flush can still need BYOK references.
+		a.agentMu.Lock()
+		svc := a.agentSvc
+		a.agentSvc = nil
+		a.agentMu.Unlock()
+		if svc != nil {
+			a.shutdownErr = errors.Join(a.shutdownErr, svc.Close())
+		}
 		if a.Plugins != nil {
 			a.shutdownErr = errors.Join(a.shutdownErr, a.Plugins.Close())
 		}

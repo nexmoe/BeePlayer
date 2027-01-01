@@ -31,7 +31,7 @@ func TestUserPluginControlsRealPlayerAndRegistersSubtitleProvider(t *testing.T) 
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	root := filepath.Join(dir, "demo.iinaplugin")
+	root := filepath.Join(dir, "demo.beeplugin")
 	if err = os.Mkdir(root, 0700); err != nil {
 		t.Fatal(err)
 	}

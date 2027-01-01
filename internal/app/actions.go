@@ -21,7 +21,7 @@ func (a *Application) handleCommand(c *player.Core, cmd string) bool {
 	if c == nil {
 		return false
 	}
-	if handled, err := c.PerformIINAPlaybackCommand(cmd); handled {
+	if handled, err := c.PerformPlaybackCommand(cmd); handled {
 		a.performCommand(cmd, err)
 		return err == nil
 	}

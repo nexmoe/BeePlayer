@@ -31,6 +31,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/mpv"
 	"github.com/nexmoe/BeePlayer/internal/player"
+	"github.com/nexmoe/BeePlayer/internal/syncv2"
 	"github.com/nexmoe/BeePlayer/internal/ui/settings"
 	"github.com/nexmoe/BeePlayer/internal/ui/sidebar"
 	"github.com/nexmoe/BeePlayer/internal/ui/welcome"
@@ -98,7 +99,7 @@ func TestV2LocalOpenKeepsMediaPlatformLazy(t *testing.T) {
 	if !a.HasTMDB() || !slices.Equal(a.ActiveScraperNames(), []string{"TMDB", "Douban", "Bangumi", "TVmaze", "Apple TV"}) {
 		t.Fatalf("unexpected provider status with a keychain credential: %v", a.ActiveScraperNames())
 	}
-	if a.Library.Scanner == nil || a.Library.Scrapers == nil || a.Downloads == nil || a.CloudSync == nil || a.VFSGateway != nil {
+	if a.Library.Scanner == nil || a.Library.Scrapers == nil || a.Downloads == nil || a.SyncV2 == nil || a.VFSGateway != nil {
 		t.Fatal("lazy startup left services missing or opened a gateway without remote media")
 	}
 	migrated, err := a.LibraryDB.GetWatchProgress(t.Context(), filename)
@@ -411,6 +412,15 @@ func TestV2R2ScanStreamTranscriptDownloadAndProgress(t *testing.T) {
 				return track.External && strings.HasSuffix(track.ExternalFilename, ".en.srt")
 			})
 	})
+	historyURL := sourcePlayURL(source.ID, filename)
+	history := a.History.Entries()
+	expectedHistoryURL := historyURLWithWork(historyURL, personalMedia{
+		itemID: matches[0].Item.ID, work: itemDetailIdentity(matches[0].Item),
+	})
+	if len(history) != 1 || history[0].URL != expectedHistoryURL || history[0].Name != "Northern Lights" ||
+		history[0].SourceName != source.Name || !history[0].IsNetwork {
+		t.Fatalf("remote playback history = %+v", history)
+	}
 	checkPluginE2E(t, remoteCore.Stop())
 	waitForPlayback(t, remoteCore, func(s player.Snapshot) bool { return s.State == model.StateIdle })
 
@@ -437,7 +447,10 @@ func TestV2R2ScanStreamTranscriptDownloadAndProgress(t *testing.T) {
 		t.Fatalf("offline resolution lost its origin: %+v", local)
 	}
 	bucket.Close()
-	checkPluginE2E(t, a.PlayMediaItem(ctx, matches[0].Item.ID, ""))
+	// Older clients can leave both an indexed item and a downloaded path in history.
+	checkPluginE2E(t, a.History.Add(model.HistoryEntry{URL: filePlayURL(file), Name: filename, IsNetwork: true}))
+	checkPluginE2E(t, a.History.Add(model.HistoryEntry{URL: rows[0].LocalPath}))
+	a.openRecent(historyURL)
 	core := a.Players.Active()
 	waitForPlayback(t, core, func(s player.Snapshot) bool {
 		return s.CurrentURL == rows[0].LocalPath && s.Position > 0.1
@@ -449,6 +462,9 @@ func TestV2R2ScanStreamTranscriptDownloadAndProgress(t *testing.T) {
 	}) {
 		t.Fatal("offline playback progress was not written to the origin")
 	}
+	if replay := a.History.Entries(); len(replay) != 1 || replay[0].URL != expectedHistoryURL || !replay[0].Date.After(history[0].Date) {
+		t.Fatalf("offline replay history = %+v", replay)
+	}
 	checkPluginE2E(t, core.Resume())
 	if !awaitPluginCondition(7*time.Second, func() bool {
 		progress, err := a.LibraryDB.GetWatchProgress(ctx, file.ID)
@@ -456,12 +472,31 @@ func TestV2R2ScanStreamTranscriptDownloadAndProgress(t *testing.T) {
 	}) {
 		t.Fatal("end of offline playback did not mark the origin watched")
 	}
+	checkPluginE2E(t, a.DeleteVFSSource(ctx, source.ID))
+	for _, task := range rows {
+		kept, err := a.LibraryDB.GetDownload(ctx, task.ID)
+		checkPluginE2E(t, err)
+		if kept.SourceID != "beeplayer.offline" || kept.State != download.StateCompleted || kept.LocalPath != task.LocalPath {
+			t.Fatalf("source deletion lost the offline task: %+v", kept)
+		}
+		_, err = os.Stat(task.LocalPath)
+		checkPluginE2E(t, err)
+	}
+	copy, err := a.LibraryDB.GetMediaFile(ctx, "offline:"+rows[0].ID)
+	checkPluginE2E(t, err)
+	if copy.OriginFileID != "" || copy.ItemID != matches[0].Item.ID {
+		t.Fatalf("source deletion did not preserve the work association: %+v", copy)
+	}
+	a.openRecent(expectedHistoryURL)
+	waitForPlayback(t, a.Players.Active(), func(s player.Snapshot) bool {
+		return s.CurrentURL == rows[0].LocalPath && s.Position > 0.1
+	})
 }
 
 func TestV2ApplicationRestoresPluginHostsBeforePlatform(t *testing.T) {
 	dir := t.TempDir()
 	plugins := filepath.Join(dir, "plugins")
-	root := filepath.Join(plugins, "platform.iinaplugin")
+	root := filepath.Join(plugins, "platform.beeplugin")
 	checkPluginE2E(t, os.MkdirAll(root, 0700))
 	checkPluginE2E(t, os.WriteFile(filepath.Join(plugins, ".enabled.json"), []byte(`{"io.test.platform":true}`), 0600))
 	checkPluginE2E(t, os.WriteFile(filepath.Join(root, "Info.json"), []byte(`{
@@ -536,19 +571,11 @@ func TestV2ApplicationRestoresPluginHostsBeforePlatform(t *testing.T) {
 }
 
 func TestV2TwoApplicationCloudSync(t *testing.T) {
-	store := &v2Bucket{t: t, files: make(map[string][]byte)}
-	remote := httptest.NewServer(store)
-	defer remote.Close()
-	one := newV2App(t, t.TempDir())
-	two := newV2App(t, t.TempDir())
+	backend := syncv2.NewMemoryCloudKitBackend()
+	one, two := newSyncV2App(t, backend), newSyncV2App(t, backend)
 	ctx := t.Context()
-	for _, a := range []*Application{one, two} {
-		src := addV2Bucket(t, a, remote.URL)
-		checkPluginE2E(t, a.Config.Set(config.KeyCloudSyncSourceID, src.ID))
-		checkPluginE2E(t, a.Config.Set(config.KeyCloudSyncEnabled, true))
-	}
-	if one.CloudSync.Device == two.CloudSync.Device {
-		t.Fatal("both applications share a device ID")
+	if one.SyncV2.device.DeviceID == two.SyncV2.device.DeviceID {
+		t.Fatal("shared device ID")
 	}
 	checkPluginE2E(t, one.LibraryDB.PutWatchProgress(ctx, library.WatchProgress{MediaKey: "shared-item",
 		PositionSec: 12, DurationSec: 90, LastPlayedAt: time.Now()}))
@@ -564,12 +591,8 @@ func TestV2TwoApplicationCloudSync(t *testing.T) {
 		t.Fatalf("two-device sync did not converge: %+v, %v", progress, favorites)
 	}
 	checkPluginE2E(t, two.SyncCloud(ctx))
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	for name := range store.files {
-		if !strings.HasPrefix(name, "beeplayer-sync/beeplayer-sync-") {
-			t.Errorf("snapshot outside configured folder: %s", name)
-		}
+	if n, err := two.LibraryDB.CountSyncOutbox(ctx); err != nil || n != 0 {
+		t.Fatalf("echoed %d rows: %v", n, err)
 	}
 }
 
@@ -592,7 +615,7 @@ func TestV2SettingsLazyMediaInitAndLiveSourceRefresh(t *testing.T) {
 
 	// Visiting PageLibrary triggers lazy media platform init and injects services into SettingsWindow.
 	a.SettingsWindow.SelectPage(settings.PageLibrary)
-	if a.LibraryDB == nil || a.Library == nil || a.VFSRegistry == nil || a.Downloads == nil || a.CloudSync == nil {
+	if a.LibraryDB == nil || a.Library == nil || a.VFSRegistry == nil || a.Downloads == nil || a.SyncV2 == nil {
 		t.Fatal("prepareSettingsPage(PageLibrary) did not initialize media platform services")
 	}
 
@@ -608,8 +631,12 @@ func TestV2SettingsLazyMediaInitAndLiveSourceRefresh(t *testing.T) {
 		LocalPath: mediaDir,
 	})
 	checkPluginE2E(t, err)
-	if got := len(a.SettingsWindow.Sync().RefreshSyncSources()); got != 1 {
-		t.Fatalf("expected 1 writable sync source after AddSource, got %d", got)
+	a.SettingsWindow.Sync().RefreshSyncSources()
+	if _, err := a.LibraryDB.GetSource(t.Context(), added.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.SettingsWindow.Sync().Status().Channel; got != "off" {
+		t.Fatalf("expected inactive sync controller, got %q", got)
 	}
 
 	// ScanAllSources scans enabled sources cleanly.
@@ -622,8 +649,9 @@ func TestV2SettingsLazyMediaInitAndLiveSourceRefresh(t *testing.T) {
 
 	// Removing the source via WelcomeWindow bridge refreshes SettingsWindow live.
 	checkPluginE2E(t, sourcesBridge.RemoveSource(added.ID))
-	if got := len(a.SettingsWindow.Sync().RefreshSyncSources()); got != 0 {
-		t.Fatalf("expected 0 writable sync sources after RemoveSource, got %d", got)
+	a.SettingsWindow.Sync().RefreshSyncSources()
+	if _, err := a.LibraryDB.GetSource(t.Context(), added.ID); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("source remained after removal: %v", err)
 	}
 }
 
@@ -1240,10 +1268,12 @@ func TestV2WelcomeHistoryScrapedMetadataAndLegacyContinue(t *testing.T) {
 
 	wl := welcomeLibrary{welcomeBridge{app: a}}
 
-	// 1. ResolveHistoryMetadata resolves both raw local path and file:// URL to scraped metadata.
+	// All playback locators for this episode resolve to the same metadata.
 	fileURL := (&url.URL{Scheme: "file", Path: filepath.ToSlash(fullPath)}).String()
-	resolved := wl.ResolveHistoryMetadata([]string{fullPath, fileURL, "/nonexistent/other.mkv"})
-	for _, key := range []string{fullPath, fileURL} {
+	indexedURL := filePlayURL(f)
+	sourceURL := sourcePlayURL(source.ID, epRel)
+	resolved := wl.ResolveHistoryMetadata([]string{fullPath, fileURL, indexedURL, sourceURL, "/nonexistent/other.mkv"})
+	for _, key := range []string{fullPath, fileURL, indexedURL, sourceURL} {
 		meta, ok := resolved[key]
 		if !ok {
 			t.Fatalf("ResolveHistoryMetadata(%q) missing, got %+v", key, resolved)
@@ -1251,7 +1281,7 @@ func TestV2WelcomeHistoryScrapedMetadataAndLegacyContinue(t *testing.T) {
 		if meta.MediaID != item.ID || meta.EpisodeID != ep.ID || meta.Title != "赛博浪客" || meta.Subtitle != "新的开始" ||
 			meta.SeasonNum != 2 || meta.EpisodeNum != 1 || meta.EpisodeCode != "S02E01" ||
 			meta.PosterKey != "poster-edgerunners" || meta.BackdropKey != "backdrop-edgerunners" ||
-			meta.PlayURL != filePlayURL(f) {
+			meta.PlayURL != indexedURL {
 			t.Fatalf("ResolveHistoryMetadata(%q) = %+v, want scraped Cyberpunk metadata", key, meta)
 		}
 	}
@@ -1284,5 +1314,75 @@ func TestV2WelcomeHistoryScrapedMetadataAndLegacyContinue(t *testing.T) {
 	if got.MediaID != item.ID || got.Title != "赛博浪客" || got.Subtitle != "新的开始" ||
 		got.SeasonNum != 2 || got.EpisodeNum != 1 || got.BackdropKey != "backdrop-edgerunners" || got.LocalPath == "" {
 		t.Fatalf("ContinueWatching(legacy path key) = %+v, want scraped metadata + LocalPath", got)
+	}
+}
+
+func TestV2WelcomeContinueWatchingKeepsOnlyLatestEpisodePerSeries(t *testing.T) {
+	a := newV2App(t, t.TempDir())
+	ctx := t.Context()
+	disableV2BuiltinMetadata(t, a)
+	checkPluginE2E(t, a.Config.Set(config.KeyLibraryAutoScan, false))
+	checkPluginE2E(t, a.ensureMediaPlatform())
+
+	db := a.LibraryDB
+	source := library.Source{ID: "src-local", Kind: "local", Name: "Anime"}
+	conan := library.MediaItem{ID: "series-conan", Kind: "series", Title: "名侦探柯南"}
+	movie := library.MediaItem{ID: "movie-hp", Kind: "movie", Title: "Harry Potter"}
+	checkPluginE2E(t, db.PutSource(ctx, source))
+	checkPluginE2E(t, db.PutMediaItem(ctx, conan))
+	checkPluginE2E(t, db.PutMediaItem(ctx, movie))
+	movieFile := library.MediaFile{ID: "file-hp", SourceID: source.ID, ItemID: movie.ID, Path: "hp.mp4"}
+	checkPluginE2E(t, db.PutMediaFile(ctx, movieFile))
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	checkPluginE2E(t, db.PutWatchProgress(ctx, library.WatchProgress{
+		MediaKey: movieFile.ID, PositionSec: 400, DurationSec: 7200, LastPlayedAt: now.Add(-4 * time.Hour), UpdatedAt: now,
+	}))
+
+	// Create 55 unfinished Conan episodes so we also verify >50 episodes of one
+	// series never crowd out other media items before deduplication.
+	for epNum := 912; epNum <= 966; epNum++ {
+		ep := library.Episode{ID: fmt.Sprintf("ep-conan-%d", epNum), SeriesID: conan.ID, SeasonNum: 1, EpisodeNum: epNum}
+		file := library.MediaFile{ID: fmt.Sprintf("file-conan-%d", epNum), SourceID: source.ID, ItemID: conan.ID, EpisodeID: ep.ID, Path: fmt.Sprintf("Conan/S01E%d.mp4", epNum)}
+		checkPluginE2E(t, db.PutEpisode(ctx, ep))
+		checkPluginE2E(t, db.PutMediaFile(ctx, file))
+		playedAt := now.Add(-time.Duration(966-epNum+1) * time.Minute)
+		checkPluginE2E(t, db.PutWatchProgress(ctx, library.WatchProgress{
+			MediaKey: file.ID, PositionSec: 1200, DurationSec: 1440, LastPlayedAt: playedAt, UpdatedAt: now,
+		}))
+	}
+
+	wl := welcomeLibrary{welcomeBridge{app: a}}
+	cont := wl.ContinueWatching()
+	if len(cont) != 2 {
+		t.Fatalf("ContinueWatching() = %d items, want 2 (1 Conan + 1 Movie): %+v", len(cont), cont)
+	}
+	if cont[0].MediaID != conan.ID || cont[0].EpisodeNum != 966 || cont[0].IsNextUp {
+		t.Fatalf("cont[0] = %+v, want Conan S01E966 in-progress", cont[0])
+	}
+	if cont[1].MediaID != movie.ID {
+		t.Fatalf("cont[1] = %+v, want Harry Potter movie", cont[1])
+	}
+
+	// Re-watching an earlier episode (E960) more recently makes E960 the single Conan card.
+	checkPluginE2E(t, db.PutWatchProgress(ctx, library.WatchProgress{
+		MediaKey: "file-conan-960", PositionSec: 600, DurationSec: 1440, LastPlayedAt: now, UpdatedAt: now,
+	}))
+	cont = wl.ContinueWatching()
+	if len(cont) != 2 || cont[0].MediaID != conan.ID || cont[0].EpisodeNum != 960 {
+		t.Fatalf("ContinueWatching(after rewatching E960) = %+v, want Conan E960 then movie", cont)
+	}
+
+	// Finishing E966 AFTER E960 was paused promotes NextUp E967 (replacing older unfinished episodes).
+	ep967 := library.Episode{ID: "ep-conan-967", SeriesID: conan.ID, SeasonNum: 1, EpisodeNum: 967}
+	file967 := library.MediaFile{ID: "file-conan-967", SourceID: source.ID, ItemID: conan.ID, EpisodeID: ep967.ID, Path: "Conan/S01E967.mp4"}
+	checkPluginE2E(t, db.PutEpisode(ctx, ep967))
+	checkPluginE2E(t, db.PutMediaFile(ctx, file967))
+	checkPluginE2E(t, db.PutWatchProgress(ctx, library.WatchProgress{
+		MediaKey: "file-conan-966", PositionSec: 1440, DurationSec: 1440, Watched: true, LastPlayedAt: now.Add(time.Minute), UpdatedAt: now.Add(time.Minute),
+	}))
+	cont = wl.ContinueWatching()
+	if len(cont) != 2 || cont[0].MediaID != conan.ID || cont[0].EpisodeNum != 967 || !cont[0].IsNextUp {
+		t.Fatalf("ContinueWatching(after finishing E966) = %+v, want Conan NextUp E967 then movie", cont)
 	}
 }

@@ -8,31 +8,31 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"github.com/nexmoe/BeePlayer/internal/compat"
 )
 
 const (
-	IINADefault   = "IINA Default"
-	MPVDefault    = "mpv Default"
-	VLCDefault    = "VLC Default"
-	MovistDefault = "Movist Default"
+	BeePlayerDefault = "BeePlayer Default"
+	MPVDefault       = "mpv Default"
+	VLCDefault       = "VLC Default"
+	MovistDefault    = "Movist Default"
 )
 
-// BeePlayer profiles retain their saved names for compatibility.
-//
 //go:embed presets/*.conf
 var presetFiles embed.FS
 
 var presets = map[string]string{
-	IINADefault:   "iina-default-input.conf",
-	MPVDefault:    "input.conf",
-	VLCDefault:    "vlc-default-input.conf",
-	MovistDefault: "movist-default-input.conf",
+	BeePlayerDefault: "beeplayer-default-input.conf",
+	MPVDefault:       "input.conf",
+	VLCDefault:       "vlc-default-input.conf",
+	MovistDefault:    "movist-default-input.conf",
 }
 
-func PresetNames() []string { return []string{IINADefault, MPVDefault, VLCDefault, MovistDefault} }
+func PresetNames() []string { return []string{BeePlayerDefault, MPVDefault, VLCDefault, MovistDefault} }
 
 func BuiltinPreset(name string) ([]KeyMapping, bool) {
-	file, ok := presets[name]
+	file, ok := presets[CanonicalProfileName(name)]
 	if !ok {
 		return nil, false
 	}
@@ -107,6 +107,16 @@ func (m *Manager) Save(name string, mappings []KeyMapping) error {
 	return writeProfile(path, FormatInputConf(mappings), true)
 }
 
+func (m *Manager) Delete(name string) error {
+	path, err := m.customPath(name)
+	if err != nil {
+		return err
+	}
+	return os.Remove(path)
+}
+
+func IsBuiltin(name string) bool { return isBuiltin(name) }
+
 func (m *Manager) Duplicate(source, name string) error {
 	path, err := m.customPath(name)
 	if err != nil {
@@ -140,7 +150,7 @@ func (m *Manager) Export(name, path string) error {
 }
 
 func (m *Manager) profileText(name string) (string, error) {
-	if file, ok := presets[name]; ok {
+	if file, ok := presets[CanonicalProfileName(name)]; ok {
 		data, err := presetFiles.ReadFile("presets/" + file)
 		return string(data), err
 	}
@@ -162,7 +172,16 @@ func (m *Manager) customPath(name string) (string, error) {
 	return filepath.Join(m.dir, name+".conf"), nil
 }
 
+// CanonicalProfileName maps the previous built-in name to the current preset.
+func CanonicalProfileName(name string) string {
+	if strings.EqualFold(name, compat.LegacyDefaultProfile) {
+		return BeePlayerDefault
+	}
+	return name
+}
+
 func isBuiltin(name string) bool {
+	name = CanonicalProfileName(name)
 	return slices.ContainsFunc(PresetNames(), func(preset string) bool { return strings.EqualFold(name, preset) })
 }
 

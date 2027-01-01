@@ -76,19 +76,29 @@ func (c *Core) RequestTimelineThumbnail(view context.Context, generation uint64,
 		case slot <- struct{}{}:
 			defer func() { <-slot }()
 		}
-		current := c.Info.published()
-		if ctx.Err() != nil || current.PlaybackGeneration != generation || current.CurrentURL != raw {
-			return
-		}
-		// Defer to playback while it replenishes its forward cache.
-		if current.PausedForCache || current.Live {
-			done(nil)
-			return
-		}
 		extractCtx, finish := context.WithTimeout(ctx, 5*time.Second)
 		defer finish()
-		thumb := c.extractStreamThumbnail(extractCtx, raw, media, session, sec)
-		if ctx.Err() == nil && view.Err() == nil {
+		// Give playback priority while it replenishes its forward cache. A
+		// stationary pointer can still get a preview once playback recovers.
+		recheck := time.NewTicker(150 * time.Millisecond)
+		defer recheck.Stop()
+		var thumb *model.Thumbnail
+		for extractCtx.Err() == nil {
+			current := c.Info.published()
+			if current.PlaybackGeneration != generation || current.CurrentURL != raw || current.Live {
+				break
+			}
+			if !current.PausedForCache {
+				thumb = c.extractStreamThumbnail(extractCtx, raw, media, session, sec)
+				break
+			}
+			select {
+			case <-extractCtx.Done():
+			case <-recheck.C:
+			}
+		}
+		current := c.Info.published()
+		if ctx.Err() == nil && view.Err() == nil && current.PlaybackGeneration == generation && current.CurrentURL == raw {
 			done(thumb)
 		}
 	})
@@ -108,7 +118,14 @@ func (c *Core) extractStreamThumbnail(ctx context.Context, raw string, media *Tr
 		}
 		defer session.Close()
 	}
-	thumb, err := c.manager.Deps.FFmpeg.ExtractStreamThumbnail(ctx, session.PreviewURL(), ffmpeg.TimelineThumbnailPixelWidth, sec)
+	ff := c.manager.Deps.FFmpeg
+	if location, offset := session.PreviewSegmentAt(sec); location != "" {
+		if thumb, err := ff.ExtractStreamThumbnail(ctx, location, ffmpeg.TimelineThumbnailPixelWidth, offset); err == nil {
+			thumb.RealTime += sec - offset
+			return &thumb
+		}
+	}
+	thumb, err := ff.ExtractStreamThumbnail(ctx, session.PreviewURL(), ffmpeg.TimelineThumbnailPixelWidth, sec)
 	if err != nil {
 		return nil
 	}

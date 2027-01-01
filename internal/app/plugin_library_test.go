@@ -206,12 +206,21 @@ func TestPluginLibraryUpgrade(t *testing.T) {
 		if tt.HasText("News Live") || tt.HasText("Region") || !tt.HasText("Preview") || !tt.HasText("Community Radio") {
 			t.Errorf("wrong video category: %v", tt.Texts())
 		}
-		for _, tab := range []string{"Channels", "Picks", "Favorites"} {
+		for _, tab := range []string{"Channels", "Picks"} {
 			checkPluginE2E(t, tt.Click(tab))
 			tt.Frame()
 			if !tt.HasText("News Live") || !tt.HasText("Region") || tt.HasText("Preview") || tt.HasText("Community Radio") {
 				t.Errorf("wrong category %s: %v", tab, tt.Texts())
 			}
+		}
+		// Favorites live under Me. Rescanning the provider must preserve the
+		// saved channel without adding other items from its new categories.
+		checkPluginE2E(t, tt.Click("Me"))
+		tt.Frame()
+		checkPluginE2E(t, tt.Click("Favorites"))
+		tt.Frame()
+		if !tt.HasText("Favorite Thumb News Live") || tt.HasText("Preview") || tt.HasText("Community Radio") {
+			t.Errorf("wrong favorites after upgrade: %v", tt.Texts())
 		}
 	})
 }
@@ -302,6 +311,13 @@ func TestPluginLibraryTabsFromExistingFilters(t *testing.T) {
 	for _, row := range []struct{ tab, want string }{
 		{"TV Shows", "Watch Drama"}, {"Animation", "Watch Anime"}, {"Entertainment", "Watch Variety"}, {"Catalog", ""}, {"All Media", ""},
 	} {
+		// Selecting an offscreen tab scrolls the first tab out of view too.
+		if row.tab == "Catalog" || row.tab == "All Media" {
+			if _, overflow := tt.Find("Library Category Tabs More"); overflow {
+				checkPluginE2E(t, tt.Click("Library Category Tabs More"))
+				tt.Frame()
+			}
+		}
 		checkPluginE2E(t, tt.Click(row.tab))
 		tt.Frame()
 		for _, title := range []string{"Watch Drama", "Watch Anime", "Watch Variety"} {

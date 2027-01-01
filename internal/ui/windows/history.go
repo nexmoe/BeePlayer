@@ -33,7 +33,7 @@ type HistorySection struct {
 	Entries []model.HistoryEntry
 }
 
-// HistoryWindow implements IINA's HistoryWindowController backed by config.HistoryStore.
+// HistoryWindow presents the playback history.
 type HistoryWindow struct {
 	store *config.HistoryStore
 	cfg   *config.Store
@@ -149,6 +149,8 @@ func (w *HistoryWindow) Show() *mygo.Window {
 		win.Focus()
 		return win
 	}
+	w.mu.Unlock()
+
 	win := mygo.NewWindow(mygo.WindowOptions{
 		Title:     i18n.T("win.history.title"),
 		Width:     620,
@@ -158,6 +160,7 @@ func (w *HistoryWindow) Show() *mygo.Window {
 		StateKey:  "beeplayer.history",
 		Content:   ui.View(w.View),
 	})
+	w.mu.Lock()
 	w.win = win
 	w.mu.Unlock()
 

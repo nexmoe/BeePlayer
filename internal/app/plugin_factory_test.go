@@ -14,7 +14,7 @@ func TestUserPluginMenusAreScopedToPlayer(t *testing.T) {
 	// Given a real plugin that installs a menu item in its global and player scripts,
 	// when it is enabled for two players, then each instance owns a separate menu.
 	dir := t.TempDir()
-	root := filepath.Join(dir, "demo.iinaplugin")
+	root := filepath.Join(dir, "demo.beeplugin")
 	if err := os.Mkdir(root, 0700); err != nil {
 		t.Fatal(err)
 	}

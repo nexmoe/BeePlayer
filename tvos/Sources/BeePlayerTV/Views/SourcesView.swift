@@ -1,17 +1,10 @@
 import BeePlayerCore
-import CoreImage.CIFilterBuiltins
 import SwiftUI
 
-#if canImport(UIKit)
-import UIKit
-#endif
-
-/// Media server & Cloud Sync source management (Jellyfin, Emby, Plex, WebDAV, S3/R2, HTTP)
-/// with minimal-typing LAN QR pairing sheet so users enter credentials from their phone.
+/// Media source management for Jellyfin, Emby, Plex, WebDAV, S3/R2, and HTTP.
 public struct SourcesView: View {
     @EnvironmentObject private var appState: CinemaAppState
 
-    @State private var showQRPairingSheet = false
     @State private var showManualAddSheet = false
     @State private var draftKind: MediaSourceKind = .jellyfin
     @State private var draftName: String = ""
@@ -28,18 +21,17 @@ public struct SourcesView: View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 34) {
                 headerRow
-                cloudSyncCard
+                if let message = appState.sourceStatusMessage {
+                    Text(message)
+                        .font(.system(size: 20))
+                        .foregroundStyle(CinemaTheme.textSecondary)
+                }
                 configuredSourcesSection
             }
             .padding(.horizontal, CinemaTheme.overscanHorizontal)
             .padding(.vertical, CinemaTheme.overscanVertical)
         }
         .background(CinemaTheme.canvas.ignoresSafeArea())
-        .sheet(isPresented: $showQRPairingSheet, onDismiss: {
-            appState.stopLANPairingServer()
-        }) {
-            lanQRPairingSheet
-        }
         .sheet(isPresented: $showManualAddSheet) {
             manualSourceSheet
         }
@@ -48,7 +40,7 @@ public struct SourcesView: View {
     private var headerRow: some View {
         HStack(spacing: 20) {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Media Sources & Sync")
+                Text("Media Sources")
                     .font(.system(size: 42, weight: .bold))
                     .foregroundStyle(CinemaTheme.textPrimary)
                 Text("Connect Jellyfin, Emby, Plex, WebDAV, S3/R2, or direct HTTP streams.")
@@ -59,69 +51,12 @@ public struct SourcesView: View {
             Spacer()
 
             Button {
-                appState.startLANPairingServer()
-                showQRPairingSheet = true
-            } label: {
-                Label("Phone QR Setup", systemImage: "qrcode")
-            }
-            .buttonStyle(CinemaPillButtonStyle(isPrimary: true))
-
-            Button {
                 showManualAddSheet = true
             } label: {
-                Label("Add Manually", systemImage: "plus")
-            }
-            .buttonStyle(CinemaPillButtonStyle(isPrimary: false))
-        }
-    }
-
-    private var cloudSyncCard: some View {
-        HStack(spacing: 28) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 12) {
-                    Image(systemName: "arrow.triangle.2.circlepath.icloud.fill")
-                        .font(.system(size: 32))
-                        .foregroundStyle(CinemaTheme.accentBright)
-                    Text("BeePlayer Cloud Sync (v1 Protocol)")
-                        .font(.system(size: 28, weight: .bold))
-                        .foregroundStyle(CinemaTheme.textPrimary)
-                }
-
-                Text("Device ID: \(appState.deviceID) · Keychain + CloudKit backup protects against tvOS Caches purges.")
-                    .font(.system(size: 19))
-                    .foregroundStyle(CinemaTheme.textSecondary)
-
-                Text(appState.syncStatusMessage)
-                    .font(.system(size: 18, weight: .medium))
-                    .foregroundStyle(CinemaTheme.accentBright)
-            }
-
-            Spacer()
-
-            Button {
-                Task { await appState.performCloudSync() }
-            } label: {
-                if appState.isSyncing {
-                    ProgressView()
-                } else {
-                    Label("Sync Now", systemImage: "arrow.clockwise")
-                }
+                Label("Add Source", systemImage: "plus")
             }
             .buttonStyle(CinemaPillButtonStyle(isPrimary: true))
-
-            Button {
-                Task { await appState.refreshAllSources() }
-            } label: {
-                Label("Refresh All", systemImage: "tray.and.arrow.down")
-            }
-            .buttonStyle(CinemaPillButtonStyle(isPrimary: false))
         }
-        .padding(30)
-        .background(
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .fill(CinemaTheme.glassFill)
-                .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(CinemaTheme.glassBorder, lineWidth: 1))
-        )
     }
 
     private var configuredSourcesSection: some View {
@@ -138,9 +73,6 @@ public struct SourcesView: View {
                     Text("No Servers Added Yet")
                         .font(.system(size: 26, weight: .semibold))
                         .foregroundStyle(CinemaTheme.textPrimary)
-                    Text("Use Phone QR Setup to paste Jellyfin, Emby, Plex, WebDAV, or S3/R2 credentials in seconds.")
-                        .font(.system(size: 20))
-                        .foregroundStyle(CinemaTheme.textSecondary)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 64)
@@ -166,14 +98,6 @@ public struct SourcesView: View {
                                         .padding(.vertical, 4)
                                         .background(Capsule().fill(CinemaTheme.accent.opacity(0.25)))
                                         .foregroundStyle(CinemaTheme.accentBright)
-                                    if appState.settings.syncSourceID == source.id {
-                                        Text("SYNC HUB")
-                                            .font(.system(size: 14, weight: .bold))
-                                            .padding(.horizontal, 10)
-                                            .padding(.vertical, 4)
-                                            .background(Capsule().fill(CinemaTheme.accent))
-                                            .foregroundStyle(.white)
-                                    }
                                 }
                                 Text(source.endpoint)
                                     .font(.system(size: 18))
@@ -182,16 +106,6 @@ public struct SourcesView: View {
                             }
 
                             Spacer()
-
-                            if source.kind == .webdav || source.kind == .s3 {
-                                Button {
-                                    appState.settings.syncSourceID = source.id
-                                    appState.persistState()
-                                } label: {
-                                    Text(appState.settings.syncSourceID == source.id ? "Sync Active" : "Use for Sync")
-                                }
-                                .buttonStyle(CinemaPillButtonStyle(isPrimary: appState.settings.syncSourceID == source.id))
-                            }
 
                             Button(role: .destructive) {
                                 appState.removeSource(source)
@@ -212,56 +126,6 @@ public struct SourcesView: View {
         }
     }
 
-    // MARK: - LAN QR Pairing Sheet
-
-    private var lanQRPairingSheet: some View {
-        HStack(spacing: 60) {
-            VStack(spacing: 20) {
-                if let urlString = appState.pairingURLString, let qrImage = generateQRCode(from: urlString) {
-                    Image(uiImage: qrImage)
-                        .interpolation(.none)
-                        .resizable()
-                        .frame(width: 340, height: 340)
-                        .padding(24)
-                        .background(RoundedRectangle(cornerRadius: 28).fill(Color.white))
-                } else {
-                    ProgressView()
-                        .frame(width: 340, height: 340)
-                }
-
-                Text(appState.pairingURLString ?? "Starting local pairing server…")
-                    .font(.system(size: 24, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(CinemaTheme.accentBright)
-            }
-
-            VStack(alignment: .leading, spacing: 20) {
-                Text("Scan with iPhone or Android")
-                    .font(.system(size: 40, weight: .bold))
-                    .foregroundStyle(CinemaTheme.textPrimary)
-
-                Text("Avoid typing long URLs or API keys with the Siri Remote. Scan this QR code on the same Wi-Fi network to push Jellyfin, Emby, Plex, WebDAV, S3/R2, or direct stream URLs straight to BeePlayer.")
-                    .font(.system(size: 22))
-                    .foregroundStyle(CinemaTheme.textSecondary)
-                    .frame(maxWidth: 620, alignment: .leading)
-
-                Text(appState.pairingStatusMessage)
-                    .font(.system(size: 20, weight: .medium))
-                    .foregroundStyle(CinemaTheme.accentBright)
-
-                Button {
-                    showQRPairingSheet = false
-                } label: {
-                    Text("Done")
-                }
-                .buttonStyle(CinemaPillButtonStyle(isPrimary: true))
-                .padding(.top, 12)
-            }
-        }
-        .padding(60)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(CinemaTheme.canvas.ignoresSafeArea())
-    }
-
     // MARK: - Manual Source Sheet
 
     private var manualSourceSheet: some View {
@@ -269,7 +133,7 @@ public struct SourcesView: View {
             Form {
                 Section("Protocol") {
                     Picker("Type", selection: $draftKind) {
-                        ForEach(MediaSourceKind.allCases) { kind in
+                        ForEach(MediaSourceKind.allCases.filter { ![.smb, .ftp, .sftp, .nfs].contains($0) }) { kind in
                             Text(kind.displayName).tag(kind)
                         }
                     }
@@ -332,16 +196,5 @@ public struct SourcesView: View {
         draftUsername = ""
         draftPassword = ""
         draftToken = ""
-    }
-
-    private func generateQRCode(from string: String) -> UIImage? {
-        let context = CIContext()
-        let filter = CIFilter.qrCodeGenerator()
-        filter.message = Data(string.utf8)
-        filter.correctionLevel = "M"
-        guard let outputImage = filter.outputImage else { return nil }
-        let scaled = outputImage.transformed(by: CGAffineTransform(scaleX: 10, y: 10))
-        guard let cgImage = context.createCGImage(scaled, from: scaled.extent) else { return nil }
-        return UIImage(cgImage: cgImage)
     }
 }

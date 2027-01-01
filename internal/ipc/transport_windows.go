@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 
+	"github.com/nexmoe/BeePlayer/internal/profile"
 	"golang.org/x/sys/windows"
 )
 
@@ -28,7 +29,7 @@ func DefaultEndpoint() (string, error) {
 	if dir == "" {
 		return "", errors.New("LOCALAPPDATA is not set")
 	}
-	return filepath.Join(dir, "BeePlayer", "ipc.json"), nil
+	return filepath.Join(dir, profile.DesktopName(), "ipc.json"), nil
 }
 
 func listen(endpoint string) (net.Listener, string, func(), error) {

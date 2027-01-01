@@ -1,6 +1,7 @@
 package player
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -31,45 +32,46 @@ type CoreDeps struct {
 
 // Core owns one mpv instance and its view-independent playback state.
 type Core struct {
-	ID              int
-	manager         *Manager
-	Info            *PlaybackInfo
-	MPV             *mpv.Controller
-	Engine          *render.MPVRenderEngine
-	deps            CoreDeps
-	viewMu          sync.Mutex
-	view            *ui.VideoPlayer
-	renderOnce      sync.Once
-	renderErr       error
-	shutdown        sync.Once
-	start           sync.Once
-	startErr        error
-	lifecycleMu     sync.Mutex
-	shutting        bool
-	eventMu         sync.Mutex
-	eventNext       uint64
-	events          map[uint64]func(string, ...any)
-	hookNext        uint64
-	hookOwners      map[string]struct{}
-	pluginMu        sync.Mutex
-	pluginIDs       map[string]struct{}
-	mpvPrefs        *playerMPVPreferences
-	memory          playbackMemory
-	UIVisibility    func(bool) error
-	Input           InputHandlers
-	workers         workerState
-	history         playbackHistory
-	pendingMediaMu  sync.Mutex
-	pendingMedia    *TrackedMedia // guarded by pendingMediaMu
-	trackedPlaylist trackedPlaylistState
-	hls             hlsPlayback
-	preload         episodePreload
-	openedAt        time.Time // only on the serialized mpv event path
-	startupMillis   atomic.Int64
-	quickStart      atomic.Bool
-	subMemory       subtitleMemoryState
-	behavior        behaviorState
-	playlistMeta    playlistState
+	ID               int
+	manager          *Manager
+	Info             *PlaybackInfo
+	MPV              *mpv.Controller
+	Engine           *render.MPVRenderEngine
+	deps             CoreDeps
+	viewMu           sync.Mutex
+	view             *ui.VideoPlayer
+	renderOnce       sync.Once
+	renderErr        error
+	shutdown         sync.Once
+	start            sync.Once
+	startErr         error
+	lifecycleMu      sync.Mutex
+	shutting         bool
+	eventMu          sync.Mutex
+	eventNext        uint64
+	events           map[uint64]func(string, ...any)
+	hookNext         uint64
+	hookOwners       map[string]struct{}
+	pluginMu         sync.Mutex
+	pluginIDs        map[string]struct{}
+	mpvPrefs         *playerMPVPreferences
+	resolvedMetadata atomic.Pointer[mediaMetadata]
+	memory           playbackMemory
+	UIVisibility     func(bool) error
+	Input            InputHandlers
+	workers          workerState
+	history          playbackHistory
+	pendingMediaMu   sync.Mutex
+	pendingMedia     *TrackedMedia // guarded by pendingMediaMu
+	trackedPlaylist  trackedPlaylistState
+	hls              hlsPlayback
+	preload          episodePreload
+	openedAt         time.Time // only on the serialized mpv event path
+	startupMillis    atomic.Int64
+	quickStart       atomic.Bool
+	subMemory        subtitleMemoryState
+	behavior         behaviorState
+	playlistMeta     playlistState
 
 	subtitleMu         sync.Mutex        // serializes subtitle selection and external loads
 	convertedSubtitles map[string]string // temporary directory to source path, guarded by lifecycleMu
@@ -183,6 +185,7 @@ func (c *Core) Start() error {
 		}
 		c.startMPVPreferences()
 		c.bindTrackedPlaylist()
+		c.bindStreamResolver()
 		c.bindSubtitleVisibility()
 		c.bindPlaybackBehavior()
 		c.bindPlaybackEnd()
@@ -228,14 +231,6 @@ func (c *Core) openURLs(urls []string, tracked *TrackedMedia) int {
 	if tracked != nil {
 		c.behavior.autoAddPath = ""
 	}
-	if tracked == nil || (!tracked.Loopback && !tracked.DirectStream) {
-		for _, location := range urls {
-			if strings.HasPrefix(location, "http://") || strings.HasPrefix(location, "https://") {
-				c.RefreshYTDLP()
-				break
-			}
-		}
-	}
 	n := 0
 	for _, u := range urls {
 		if u == "" {
@@ -251,6 +246,11 @@ func (c *Core) openURLs(urls []string, tracked *TrackedMedia) int {
 			c.Info.SetThumbnails(nil, 0)
 			c.Info.Update(func(s *Snapshot) {
 				s.CurrentURL = u
+				s.MediaKey = tracked.stableMediaKey()
+				s.SeriesID, s.EpisodeID = "", ""
+				if tracked != nil {
+					s.SeriesID, s.EpisodeID = tracked.SeriesID, tracked.EpisodeID
+				}
 				s.State = model.StateLoading
 				s.PlaybackFailure = nil
 				s.ActiveSegment = nil
@@ -274,8 +274,10 @@ func (c *Core) openURLs(urls []string, tracked *TrackedMedia) int {
 				}
 				c.Info.Update(func(s *Snapshot) {
 					s.CurrentURL = previous.CurrentURL
+					s.MediaKey = previous.MediaKey
+					s.SeriesID, s.EpisodeID = previous.SeriesID, previous.EpisodeID
 					s.PlaybackFailure = previous.PlaybackFailure
-					s.Title, s.catalogTitle = previous.Title, previous.catalogTitle
+					s.Title, s.catalogTitle, s.catalogShow = previous.Title, previous.catalogTitle, previous.catalogShow
 					s.MediaTitle = previous.MediaTitle
 					s.IsNetworkResource = previous.IsNetworkResource
 					s.ActiveSegment = previous.ActiveSegment
@@ -460,7 +462,7 @@ func (c *Core) handleEvent(e mpv.Event) {
 		nextGeneration := c.Info.Snapshot().PlaybackGeneration + 1
 		c.setActiveSubtitleScope(nextGeneration, displayURL, tracked)
 		if tracked != nil {
-			if tracked.routePaused != nil && tracked.Routes != nil && tracked.Routes.onSelected != nil {
+			if tracked.PlaylistKey == "" && tracked.routePaused != nil && tracked.Routes != nil && tracked.Routes.onSelected != nil {
 				tracked.Routes.onSelected()
 			}
 			c.attachTrackedMedia(tracked, nextGeneration)
@@ -489,6 +491,11 @@ func (c *Core) handleEvent(e mpv.Event) {
 			}
 			if displayURL != "" {
 				s.CurrentURL = displayURL
+				s.MediaKey = tracked.stableMediaKey()
+				s.SeriesID, s.EpisodeID = "", ""
+				if tracked != nil {
+					s.SeriesID, s.EpisodeID = tracked.SeriesID, tracked.EpisodeID
+				}
 				s.resetNetworkStats()
 				s.FileFormat = fileFormat
 				s.IsNetworkResource = localPath(displayURL) == ""
@@ -524,6 +531,12 @@ func (c *Core) handleEvent(e mpv.Event) {
 		}
 		c.fileLoadedBehavior(displayURL)
 		c.startWorkers(ticket)
+		if tracked != nil && tracked.Routes.HasChoices() && !tracked.Routes.pinned {
+			// Fill missing metadata once the file has loaded. The selector can
+			// subscribe to this comparison at any point during playback.
+			c.ProbePlaybackSources(context.Background(), c.Info.published().SourceRevision,
+				func(string, model.StreamSize, model.StreamNetworkSample) {}, nil)
+		}
 	case mpv.EventPlaybackRestart:
 		if !c.playbackStarted.Swap(true) && !c.openedAt.IsZero() {
 			c.startupMillis.Store(time.Since(c.openedAt).Milliseconds())
@@ -542,6 +555,10 @@ func (c *Core) handleEvent(e mpv.Event) {
 				resetSegments(s)
 			})
 		}
+		var failure PlaybackFailure
+		if ending && e.Reason == endFileError {
+			failure = c.capturePlaybackFailure(e.PlaylistEntryID)
+		}
 		offline := c.finishHistoryFileWithReason(false, completedEOF)
 		if ending {
 			c.cancelWorkers(false)
@@ -551,7 +568,7 @@ func (c *Core) handleEvent(e mpv.Event) {
 				s.SourceRevision++
 				resetSegments(s)
 			})
-			c.handlePlaybackEnd(e, offline)
+			c.handlePlaybackEnd(e, offline, failure)
 		}
 	case mpv.EventHook:
 		if id := c.endFileHook.Load(); id != 0 && e.ReplyUserdata == id {

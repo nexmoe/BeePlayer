@@ -150,7 +150,7 @@ func newGLSurface(lib *mpv.Library, handle uintptr, signal chan struct{}) (*glSu
 		macGL.destroy(s.gl)
 		return nil, fmt.Errorf("activate CGL: %d", rc)
 	}
-	_ = macGL.enable(s.gl, 313) // kCGLCEMPEngine, also requested by IINA.
+	_ = macGL.enable(s.gl, 313) // kCGLCEMPEngine.
 	var rc int32
 	s.context, rc = lib.CreateOpenGLRenderContext(handle, glGetProc)
 	if rc < 0 {

@@ -19,7 +19,7 @@ type savedHTTPAuth struct {
 	Password string `json:"password"`
 }
 
-// OpenURLWindow implements IINA's OpenURLWindowController with optional HTTP Basic Auth
+// OpenURLWindow opens URLs with optional HTTP Basic Auth
 // credential storage via config.SecretsStore.
 type OpenURLWindow struct {
 	cfg     *config.Store
@@ -151,6 +151,8 @@ func (w *OpenURLWindow) Show() *mygo.Window {
 		win.Focus()
 		return win
 	}
+	w.mu.Unlock()
+
 	win := mygo.NewWindow(mygo.WindowOptions{
 		Title:     i18n.T("win.openURL.title"),
 		Width:     480,
@@ -160,6 +162,7 @@ func (w *OpenURLWindow) Show() *mygo.Window {
 		StateKey:  "beeplayer.openurl",
 		Content:   ui.View(w.View),
 	})
+	w.mu.Lock()
 	w.win = win
 	w.mu.Unlock()
 

@@ -94,6 +94,9 @@ type QuickSettingsPopoverProps struct {
 	Palette        func() theme.Palette
 	OnHover        func(bool)
 	MaxWidth       func() float32
+	MaxHeight      func() float32
+	Embedded       bool // hosted inside an existing mobile right-side glass drawer (skip outer surface)
+	Touch          bool // use touch-friendly row heights and hide desktop keyboard shortcuts
 
 	AudioSummary        func() string
 	SubSummary          func() string // legacy alias for PrimarySubSummary
@@ -101,6 +104,7 @@ type QuickSettingsPopoverProps struct {
 	SecondarySubSummary func() string
 	LoopFile            func() bool
 	HWDecEnabled        func() bool
+	VideoFill           func() bool
 	ShortcutLabel       string // e.g. "⌘," on macOS or "Ctrl+," elsewhere
 
 	// Live subtitle track lists & active selection state for cascading submenus.
@@ -121,6 +125,7 @@ type QuickSettingsPopoverProps struct {
 	OnOpenAudio          func()
 	OnToggleLoop         func()
 	OnToggleHWDec        func()
+	OnToggleVideoFill    func()
 	OnOpenPreference     func()
 	OnSelectPrimarySub   func(trackID int) // 0 disables primary subtitle
 	OnSelectSecondarySub func(trackID int) // 0 disables secondary subtitle
@@ -202,6 +207,16 @@ func quickTrackLangName(code string) string {
 	}
 }
 
+// FormatQuickTrackTitle formats a concise human-readable track title for menus and sheets.
+func FormatQuickTrackTitle(tr model.Track) string {
+	return formatQuickTrackTitle(tr)
+}
+
+// FormatQuickTrackBadge formats the uppercase language badge for a track when distinct from its title.
+func FormatQuickTrackBadge(tr model.Track) string {
+	return formatQuickTrackBadge(tr)
+}
+
 func formatQuickTrackTitle(tr model.Track) string {
 	if title := strings.TrimSpace(tr.Title); title != "" {
 		return title
@@ -230,7 +245,9 @@ func formatQuickTrackBadge(tr model.Track) string {
 // QuickSettingsPopoverContent populates a ui.PopoverBase panel with BeePlayer's
 // cascading frosted macOS Quick Settings menu (Root + Primary/Secondary Subtitle submenus).
 func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverProps) {
-	StyleCinemaPopoverSurface(panel, CinemaPopoverRadius, props.UseLiquidGlass)
+	if !props.Embedded {
+		StyleCinemaPopoverSurface(panel, CinemaPopoverRadius, props.UseLiquidGlass)
+	}
 
 	if props.OnHover != nil {
 		panel.OnHover(props.OnHover)
@@ -334,6 +351,36 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 		}
 		return false
 	})
+	videoFillEnabled := ui.NewMemo(func() bool {
+		if props.VideoFill != nil {
+			return props.VideoFill()
+		}
+		return false
+	})
+
+	rowH := float32(34)
+	subRowH := float32(32)
+	rowFontSize := float32(12.5)
+	headerFontSize := float32(13)
+	detailFontSize := float32(11.5)
+	rowPadX := quickSettingsRowPadX
+	if props.Touch {
+		rowH = 44
+		subRowH = 44
+		rowFontSize = 14
+		headerFontSize = 14.5
+		detailFontSize = 12.5
+		rowPadX = 12
+	}
+
+	resolvedListMaxH := func(fallback float32) float32 {
+		if props.MaxHeight != nil {
+			if mh := props.MaxHeight(); mh > 120 {
+				return max(float32(120), mh-110)
+			}
+		}
+		return fallback
+	}
 
 	iconSlot := func(child func()) {
 		ui.Box().Style(s.Of(
@@ -360,8 +407,8 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 			Label(title).
 			Style(s.Of(
 				s.Width(s.Fill),
-				s.Height(34),
-				s.Padding(0, quickSettingsRowPadX),
+				s.Height(rowH),
+				s.Padding(0, rowPadX),
 				s.Radius(8),
 				s.Gap(quickSettingsRowGap),
 				s.Align(s.Center),
@@ -384,7 +431,7 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 				ui.Text(title).Style(s.Of(
 					s.Grow(1),
 					s.MinWidth(0),
-					s.FontSize(12.5),
+					s.FontSize(rowFontSize),
 					s.FontWeight(s.Medium),
 					s.TextColor(s.RGBA(255, 255, 255, 0.94)),
 					s.SingleLine(true),
@@ -398,7 +445,7 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 						}
 						return s.Of(
 							s.MaxWidth(detailMaxW),
-							s.FontSize(11.5),
+							s.FontSize(detailFontSize),
 							s.TextColor(s.RGBA(255, 255, 255, 0.56)),
 							s.SingleLine(true),
 							s.Ellipsis("…"),
@@ -420,8 +467,8 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 			Label(title).
 			Style(s.Of(
 				s.Width(s.Fill),
-				s.Height(32),
-				s.Padding(0, quickSettingsRowPadX),
+				s.Height(subRowH),
+				s.Padding(0, rowPadX),
 				s.Radius(8),
 				s.Gap(quickSettingsRowGap),
 				s.Align(s.Center),
@@ -444,7 +491,7 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 				ui.Text(title).Style(s.Of(
 					s.Grow(1),
 					s.MinWidth(0),
-					s.FontSize(12.5),
+					s.FontSize(rowFontSize),
 					s.FontWeight(s.Medium),
 					s.TextColor(s.RGBA(255, 255, 255, 0.92)),
 					s.SingleLine(true),
@@ -458,8 +505,8 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 			Role(ui.RoleSwitch).
 			Style(s.Of(
 				s.Width(s.Fill),
-				s.Height(34),
-				s.Padding(0, quickSettingsRowPadX),
+				s.Height(rowH),
+				s.Padding(0, rowPadX),
 				s.Radius(8),
 				s.Gap(quickSettingsRowGap),
 				s.Align(s.Center),
@@ -482,7 +529,7 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 				ui.Text(title).Style(s.Of(
 					s.Grow(1),
 					s.MinWidth(0),
-					s.FontSize(12.5),
+					s.FontSize(rowFontSize),
 					s.FontWeight(s.Medium),
 					s.TextColor(s.RGBA(255, 255, 255, 0.94)),
 					s.SingleLine(true),
@@ -544,8 +591,8 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 			Tooltip(i18n.T("osc.quick.backTooltip")).
 			Style(s.Of(
 				s.Width(s.Fill),
-				s.Height(34),
-				s.Padding(0, quickSettingsRowPadX),
+				s.Height(rowH),
+				s.Padding(0, rowPadX),
 				s.Radius(8),
 				s.Gap(quickSettingsRowGap),
 				s.Align(s.Center),
@@ -568,7 +615,7 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 				ui.Text(title).Style(s.Of(
 					s.Grow(1),
 					s.MinWidth(0),
-					s.FontSize(13),
+					s.FontSize(headerFontSize),
 					s.FontWeight(s.Semibold),
 					s.TextColor(s.RGBA(255, 255, 255, 0.96)),
 					s.SingleLine(true),
@@ -581,8 +628,8 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 			Label(label).
 			Style(s.Of(
 				s.Width(s.Fill),
-				s.Height(32),
-				s.Padding(0, quickSettingsRowPadX),
+				s.Height(subRowH),
+				s.Padding(0, rowPadX),
 				s.Radius(8),
 				s.Gap(quickSettingsRowGap),
 				s.Align(s.Center),
@@ -609,7 +656,7 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 				ui.Text(label).Style(s.Of(
 					s.Grow(1),
 					s.MinWidth(0),
-					s.FontSize(12.5),
+					s.FontSize(rowFontSize),
 					s.SingleLine(true),
 					s.Dynamic(func() s.Attr {
 						if isActive() {
@@ -684,7 +731,9 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 					Label(func() string {
 						return i18n.Tf("osc.quick.tracks", map[string]any{"title": i18n.T(titleKey)})
 					}).
-					Style(s.Of(s.Width(s.Fill), s.MinHeight(0), s.MaxHeight(220))).
+					Style(s.Dynamic(func() s.Attr {
+						return s.Of(s.Width(s.Fill), s.MinHeight(0), s.MaxHeight(resolvedListMaxH(220)))
+					})).
 					Children(func() {
 						ui.Column().Style(s.Of(s.Width(s.Fill), s.Gap(2), s.Align(s.Stretch))).Children(func() {
 							renderSubtitleTrackRow(i18n.T("common.off"), "", func() bool {
@@ -742,6 +791,14 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 	panel.
 		Label("Quick Settings Popover").
 		Style(s.Dynamic(func() s.Attr {
+			if props.Embedded {
+				return s.Of(
+					s.Width(s.Fill),
+					s.Padding(10, 8),
+					s.Align(s.Stretch),
+					s.Overflow(s.Clip),
+				)
+			}
 			w := resolvedPanelW()
 			return s.Of(
 				s.Width(w),
@@ -765,7 +822,7 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 						ui.Animate(quickSettingsStageHeightTransition),
 					),
 					s.Dynamic(func() s.Attr {
-						if panel.AttachedPlacement().Side == ui.SideTop {
+						if !props.Embedded && panel.AttachedPlacement().Side == ui.SideTop {
 							return s.Align(s.End)
 						}
 						return s.Align(s.Start)
@@ -866,7 +923,9 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 										submenuHeader(title)
 										divider()
 										ui.ScrollView().
-											Style(s.Of(s.Width(s.Fill), s.MinHeight(0), s.MaxHeight(260))).
+											Style(s.Dynamic(func() s.Attr {
+												return s.Of(s.Width(s.Fill), s.MinHeight(0), s.MaxHeight(resolvedListMaxH(260)))
+											})).
 											Children(func() {
 												ui.Column().Style(s.Of(s.Width(s.Fill), s.Padding(4, 6), s.Gap(6), s.Align(s.Stretch))).Children(func() {
 													if selected != nil && props.SDUIStore != nil {
@@ -910,7 +969,14 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 
 									divider()
 
-									// Compact inline macOS toggle switches
+									// Compact inline toggle switches
+									if props.OnToggleVideoFill != nil {
+										videoFillTitle := "Video Fill"
+										if strings.HasPrefix(strings.ToLower(i18n.Locale()), "zh") {
+											videoFillTitle = "画面填充"
+										}
+										toggleRow("maximize", videoFillTitle, videoFillEnabled.Get, props.OnToggleVideoFill)
+									}
 									toggleRow("loop", i18n.T("osc.quick.loopFile"), loopFile.Get, props.OnToggleLoop)
 									toggleRow("cpu", i18n.T("osc.quick.hwdec"), hwdecEnabled.Get, props.OnToggleHWDec)
 
@@ -988,8 +1054,8 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 										Label(i18n.T("osc.quick.preferences")).
 										Style(s.Of(
 											s.Width(s.Fill),
-											s.Height(34),
-											s.Padding(0, quickSettingsRowPadX),
+											s.Height(rowH),
+											s.Padding(0, rowPadX),
 											s.Radius(8),
 											s.Gap(quickSettingsRowGap),
 											s.Align(s.Center),
@@ -1012,16 +1078,18 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 											ui.Text(i18n.T("osc.quick.preferences")).Style(s.Of(
 												s.Grow(1),
 												s.MinWidth(0),
-												s.FontSize(12.5),
+												s.FontSize(rowFontSize),
 												s.FontWeight(s.Medium),
 												s.TextColor(s.RGBA(255, 255, 255, 0.94)),
 												s.SingleLine(true),
 											))
-											ui.Text(shortcut).Style(s.Of(
-												s.FontSize(11.5),
-												s.TextColor(s.RGBA(255, 255, 255, 0.46)),
-												s.NoWrap(true),
-											))
+											if !props.Touch {
+												ui.Text(shortcut).Style(s.Of(
+													s.FontSize(detailFontSize),
+													s.TextColor(s.RGBA(255, 255, 255, 0.46)),
+													s.NoWrap(true),
+												))
+											}
 										})
 								})
 						}

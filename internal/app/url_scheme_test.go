@@ -1,6 +1,10 @@
 package app
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/nexmoe/BeePlayer/internal/compat"
+)
 
 func TestDeepLinkRequests(t *testing.T) {
 	// Given a media link supplied by a user through an application or URL handler,
@@ -43,13 +47,13 @@ func TestDeepLinkInvalid(t *testing.T) {
 	}
 }
 
-func TestDeepLinkRejectsIINAScheme(t *testing.T) {
+func TestDeepLinkRejectsLegacyScheme(t *testing.T) {
 	for _, raw := range []string{
-		"iina://open?url=https%3A%2F%2Fexample.org",
-		"iina://weblink?url=rtsp%3A%2F%2Fexample.org%2Fa",
+		compat.LegacyNamespace + "://open?url=https%3A%2F%2Fexample.org",
+		compat.LegacyNamespace + "://weblink?url=rtsp%3A%2F%2Fexample.org%2Fa",
 	} {
 		t.Run(raw, func(t *testing.T) {
-			if _, err := ParseDeepLink(raw); err == nil || err.Error() != `unsupported URL scheme "iina"` {
+			if _, err := ParseDeepLink(raw); err == nil || err.Error() != `unsupported URL scheme "`+compat.LegacyNamespace+`"` {
 				t.Fatalf("ParseDeepLink(%q) error = %v, want unsupported URL scheme", raw, err)
 			}
 		})

@@ -6,12 +6,14 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
 	"debug/macho"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,12 +30,13 @@ import (
 const (
 	bundleID             = "io.beeplayer.app"
 	minimumSystemVersion = "13.0"
+	sqliteCoreDylib      = "libSqlitecore.dylib"
 )
 
 func main() {
 	out := flag.String("out", "build/BeePlayer.app", "output app bundle")
 	arch := flag.String("arch", runtime.GOARCH, "target architecture (arm64 or amd64)")
-	version := flag.String("version", "1.0.0", "BeePlayer version")
+	version := flag.String("version", "1.3.17", "BeePlayer version")
 	requireLGPL := flag.Bool("require-lgpl", false, "require LGPL verification when packaging (enable for release and Store builds)")
 	verifyLGPL := flag.Bool("verify-lgpl", false, "verify the target media libraries or the Frameworks of a supplied .app without building")
 	stageMedia := flag.String("stage-media", "", "stage media in an existing MyGo .app before signing")
@@ -144,6 +147,9 @@ func buildBundle(out, arch, version string, requireLGPL bool) error {
 	if err := stageLibraries(mediaDir, frameworks, arch, requireLGPL); err != nil {
 		return err
 	}
+	if err := stageSQLiteCore(frameworks, arch); err != nil {
+		return fmt.Errorf("package SQLite: %w", err)
+	}
 	libs, err := filepath.Glob(filepath.Join(frameworks, "*.dylib"))
 	if err != nil {
 		return err
@@ -191,6 +197,73 @@ func runGo(arch string, args ...string) error {
 	cmd := exec.Command("go", args...)
 	cmd.Env = append(cmd.Environ(), "GOPROXY=https://goproxy.cn,direct", "CGO_ENABLED=0", "GOOS=darwin", "GOARCH="+arch)
 	return command(cmd)
+}
+
+// The standalone builder uses go build, so stage SQLite's published library
+// from the same pinned manifest that mygo build uses for release bundles.
+func stageSQLiteCore(frameworks, arch string) error {
+	cmd := exec.Command("go", "list", "-mod=readonly", "-f", "{{.Dir}}", "github.com/egoist/mygo/plugins/sqlite/internal/sqlitecore")
+	dir, err := cmd.Output()
+	if err != nil {
+		return fmt.Errorf("locate MyGo SQLite manifest: %w", err)
+	}
+	manifest, err := os.ReadFile(filepath.Join(strings.TrimSpace(string(dir)), "mygo-plugin.json"))
+	if err != nil {
+		return err
+	}
+	var published struct {
+		Libraries []struct {
+			Name  string
+			Files map[string]struct{ Name, URL, SHA256 string }
+		}
+	}
+	if err := json.Unmarshal(manifest, &published); err != nil {
+		return err
+	}
+	target := "darwin-" + arch
+	for _, library := range published.Libraries {
+		if library.Name != "Sqlitecore" {
+			continue
+		}
+		file := library.Files[target]
+		if file.Name == sqliteCoreDylib && file.URL != "" {
+			data, err := readSQLiteCore(file.URL, file.SHA256)
+			if err != nil {
+				return err
+			}
+			return os.WriteFile(filepath.Join(frameworks, file.Name), data, 0644)
+		}
+	}
+	return fmt.Errorf("MyGo SQLite manifest has no %s for %s", sqliteCoreDylib, target)
+}
+
+func readSQLiteCore(url, digest string) ([]byte, error) {
+	if matched, _ := regexp.MatchString(`^[a-f0-9]{64}$`, digest); !matched {
+		return nil, errors.New("invalid MyGo SQLite SHA-256")
+	}
+	if cache, err := os.UserCacheDir(); err == nil {
+		data, err := os.ReadFile(filepath.Join(cache, "mygo", "natives", digest, sqliteCoreDylib))
+		if err == nil && fmt.Sprintf("%x", sha256.Sum256(data)) == digest {
+			return data, nil
+		}
+	}
+	client := &http.Client{Timeout: time.Minute}
+	response, err := client.Get(url)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("download %s: %s", sqliteCoreDylib, response.Status)
+	}
+	data, err := io.ReadAll(response.Body)
+	if err != nil {
+		return nil, err
+	}
+	if fmt.Sprintf("%x", sha256.Sum256(data)) != digest {
+		return nil, fmt.Errorf("SHA-256 mismatch for %s", sqliteCoreDylib)
+	}
+	return data, nil
 }
 
 func command(cmd *exec.Cmd) error {
@@ -535,6 +608,10 @@ var infoPlist = template.Must(template.New("Info.plist").Parse(`<?xml version="1
   <key>CFBundleShortVersionString</key><string>{{.Version | html}}</string>
   <key>CFBundleVersion</key><string>{{.Version | html}}</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>BeePlayer connects to local media servers and discovers nearby devices to speed up iCloud sync.</string>
+  <key>NSBonjourServices</key>
+  <array><string>_beeplayer-sync._udp</string></array>
   <key>LSMinimumSystemVersion</key><string>` + minimumSystemVersion + `</string>
   <key>CFBundleURLTypes</key>
   <array>

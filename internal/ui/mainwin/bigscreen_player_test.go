@@ -29,19 +29,19 @@ func TestBigScreenOSCMetricsAndReactiveWatch(t *testing.T) {
 	if !tv.IsBigScreen {
 		t.Fatal("expected tv.IsBigScreen = true")
 	}
-	if tv.TimeFontSize < 18 || tv.SpeedFontSize < 18 || tv.ChapterFontSize < 18 {
-		t.Fatalf("expected >= 18pt typography in 10-foot OSC, got time=%.1f speed=%.1f chapter=%.1f",
+	if tv.TimeFontSize != 20 || tv.SpeedFontSize != 20 || tv.ChapterFontSize != 18 {
+		t.Fatalf("expected 10-foot OSC typography (time=20 speed=20 chapter=18), got time=%.1f speed=%.1f chapter=%.1f",
 			tv.TimeFontSize, tv.SpeedFontSize, tv.ChapterFontSize)
 	}
-	if tv.PlayBtnSize < desktop.PlayBtnSize*1.35 || tv.IconBtnSize < desktop.IconBtnSize*1.35 {
-		t.Fatalf("expected ~1.4x scaled OSC buttons, desktop=%v tv=%v", desktop.PlayBtnSize, tv.PlayBtnSize)
+	if tv.PlayBtnSize != 60 || tv.IconBtnSize != 48 || tv.PlayBtnSize < desktop.PlayBtnSize*1.35 || tv.IconBtnSize < desktop.IconBtnSize*1.35 {
+		t.Fatalf("expected 10-foot OSC buttons (play=60 icon=48), desktop=%v/%v tv=%v/%v", desktop.PlayBtnSize, desktop.IconBtnSize, tv.PlayBtnSize, tv.IconBtnSize)
 	}
 	if tv.ProgressIdleHeight != 6 || tv.ProgressFocusedHeight != 11 {
 		t.Fatalf("expected progress bar 6px idle -> 11px focused, got idle=%.1f focused=%.1f",
 			tv.ProgressIdleHeight, tv.ProgressFocusedHeight)
 	}
-	if tv.OverscanPadX < 48 || tv.OverscanPadY < 27 {
-		t.Fatalf("expected 5%% overscan >= (48, 27), got (%.1f, %.1f)", tv.OverscanPadX, tv.OverscanPadY)
+	if tv.OverscanPadX < 48 || tv.OverscanPadY < 34 {
+		t.Fatalf("expected 10-foot OSC padding >= (48, 34), got (%.1f, %.1f)", tv.OverscanPadX, tv.OverscanPadY)
 	}
 	ovX, ovY := ComputeTVOverscanPadding(1920, 1080)
 	if ovX < 96 || ovY < 54 {

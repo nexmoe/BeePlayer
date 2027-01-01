@@ -35,15 +35,21 @@ func systemProxy() proxySettings {
 }
 
 func proxyForURL(target *url.URL) (*url.URL, error) {
+	proxy, _, err := proxyRoute(target)
+	return proxy, err
+}
+
+func proxyRoute(target *url.URL) (*url.URL, string, error) {
 	if target.Scheme != "http" && target.Scheme != "https" {
-		return nil, nil
+		return nil, "direct", nil
 	}
 	if directHost(target.Hostname()) {
-		return nil, nil
+		return nil, "direct", nil
 	}
 	if read := proxyPreference.Load(); read != nil {
 		if override := strings.TrimSpace((*read)()); override != "" {
-			return parseProxy(override)
+			proxy, err := parseProxy(override)
+			return proxy, "preference", err
 		}
 	}
 	env := proxySettings{
@@ -51,22 +57,24 @@ func proxyForURL(target *url.URL) (*url.URL, error) {
 		bypass: strings.Split(environment("NO_PROXY"), ","),
 	}
 	if bypassProxy(target, env.bypass) {
-		return nil, nil
+		return nil, "direct", nil
 	}
 	if raw := env.forScheme(target.Scheme); raw != "" {
 		if target.Scheme == "http" && env.http != "" && os.Getenv("REQUEST_METHOD") != "" {
-			return nil, fmt.Errorf("refusing HTTP_PROXY in a CGI environment")
+			return nil, "error", fmt.Errorf("refusing HTTP_PROXY in a CGI environment")
 		}
-		return parseProxy(raw)
+		proxy, err := parseProxy(raw)
+		return proxy, "env", err
 	}
 	system := systemProxy()
 	if bypassProxy(target, system.bypass) {
-		return nil, nil
+		return nil, "direct", nil
 	}
 	if raw := system.forScheme(target.Scheme); raw != "" {
-		return parseProxy(raw)
+		proxy, err := parseProxy(raw)
+		return proxy, "system", err
 	}
-	return nil, nil
+	return nil, "direct", nil
 }
 
 // ProxyFunc honors live proxy preferences with a mandatory LAN bypass.

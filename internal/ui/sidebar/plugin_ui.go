@@ -288,7 +288,7 @@ func (c *Controller) renderCustomPluginTabPane() {
 }
 
 // ---------------------------------------------------------------------------
-// IINA Playlist Context Menu Bridge with 150ms per-plugin timeout guard
+// Playlist context menu contributions with a per-plugin timeout
 // ---------------------------------------------------------------------------
 
 // PlaylistMenuBuilder abstracts *plugin.PluginInstance.BuildPlaylistMenu for clean testing.
@@ -306,7 +306,7 @@ type parsedPlaylistMenuItem struct {
 	Children  []parsedPlaylistMenuItem
 }
 
-func collectIINAPlaylistMenuItems(
+func collectPlaylistMenuItems(
 	plugins *plugin.Manager,
 	playerLabel string,
 	itemIndex int,

@@ -108,7 +108,7 @@ func TestUserOpensDeepLinkInRealPlayer(t *testing.T) {
 }
 
 func TestUserTogglesVideoFlip(t *testing.T) {
-	// Given an active libmpv player, when the user invokes IINA's flip command,
+	// Given an active libmpv player, when the user invokes the flip command,
 	// then the player's video filters include the vertical flip.
 	useBundledLibMPV(t)
 	app, err := NewApplication(t.TempDir())

@@ -10,13 +10,13 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/model"
 )
 
-// HandleIINACommand dispatches a key binding through the player and, for window
+// HandleBindingCommand dispatches a key binding through the player and, for window
 // and application commands, the action handler supplied by the app.
-func (c *Core) HandleIINACommand(command string) bool {
-	if handled, err := c.PerformIINAPlaybackCommand(command); handled {
+func (c *Core) HandleBindingCommand(command string) bool {
+	if handled, err := c.PerformPlaybackCommand(command); handled {
 		return err == nil
 	}
-	if c.Input.IINACommand != nil && c.Input.IINACommand(command) {
+	if c.Input.AppCommand != nil && c.Input.AppCommand(command) {
 		return true
 	}
 	if command == "toggle-pip" && c.Input.PIP != nil {
@@ -26,8 +26,8 @@ func (c *Core) HandleIINACommand(command string) bool {
 	return false
 }
 
-// PerformIINAPlaybackCommand runs the commands that can work without a window.
-func (c *Core) PerformIINAPlaybackCommand(command string) (bool, error) {
+// PerformPlaybackCommand runs the commands that can work without a window.
+func (c *Core) PerformPlaybackCommand(command string) (bool, error) {
 	switch command {
 	case "reset-speed":
 		return true, c.ResetSpeed()

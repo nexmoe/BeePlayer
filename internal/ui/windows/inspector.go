@@ -486,6 +486,8 @@ func (w *InspectorWindow) Show() *mygo.Window {
 		win.Focus()
 		return win
 	}
+	w.mu.Unlock()
+
 	win := mygo.NewWindow(mygo.WindowOptions{
 		Title:             i18n.T("win.inspector.title"),
 		Width:             452,
@@ -500,7 +502,7 @@ func (w *InspectorWindow) Show() *mygo.Window {
 		StateKey:          "beeplayer.inspector",
 		Content:           ui.View(w.View),
 	})
-	win.SetWindowButtonsTheme(mygo.ThemeDark)
+	w.mu.Lock()
 	w.win = win
 	w.mu.Unlock()
 
@@ -521,6 +523,8 @@ func (w *InspectorWindow) Show() *mygo.Window {
 		}
 		w.mu.Unlock()
 	})
+	// The first show can synchronously mount the view and query the window controls.
+	win.SetWindowButtonsTheme(mygo.ThemeDark)
 	return win
 }
 

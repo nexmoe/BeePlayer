@@ -24,7 +24,7 @@ var (
 	disclosureRevealTransition = studio.DisclosureRevealTransition
 )
 
-// Stable page identifiers matching BeePlayer's 13 settings pages (plus legacy aliases).
+// Stable page identifiers matching BeePlayer's 12 settings pages (plus legacy aliases).
 const (
 	PageGeneral      = "general"
 	PageLibrary      = "library"
@@ -44,6 +44,7 @@ const (
 	PagePlugin       = "plugin"
 	PageAdvanced     = "advanced"
 	PageUtilities    = "utilities"
+	PageAbout        = "about"
 )
 
 // kubaiColors captures the exact icons.kubai.design light and dark studio palette.
@@ -759,20 +760,76 @@ func (rc *renderCtx) studioColors() studio.Colors {
 	return studio.LightColors
 }
 
+func (rc *renderCtx) bigScreenPillFocusAttr() s.Attr {
+	if rc == nil || !rc.isBigScreen() {
+		return s.Attr{}
+	}
+	return studio.BigScreenFocusPillAttr(rc.studioColors(), studio.BigScreenLayoutTokens(0))
+}
+
+func settingsSelectBgAttr(rc *renderCtx) s.Attr {
+	return s.Dynamic(func() s.Attr {
+		sc := rc.sc()
+		var bg, hover, active s.Color
+		if sc.dark {
+			bg = s.RGBA(255, 255, 255, 0.09)
+			hover = s.RGBA(255, 255, 255, 0.14)
+			active = s.RGBA(255, 255, 255, 0.18)
+		} else {
+			bg = s.RGBA(15, 23, 42, 0.075)
+			hover = s.RGBA(15, 23, 42, 0.115)
+			active = s.RGBA(15, 23, 42, 0.15)
+		}
+		return s.Of(
+			s.Background(bg),
+			s.Hover(s.Background(hover)),
+			s.Pressed(s.Background(active)),
+			s.Focused(s.Background(active)),
+			rc.bigScreenPillFocusAttr(),
+		)
+	})
+}
+
 func settingsSelect[V ui.ListValue[string]](rc *renderCtx, selected *ui.Signal[string], options V) *studio.SelectElement {
-	return studio.Select(selected, options, rc.studioColors)
+	sel := studio.Select(selected, options, rc.studioColors)
+	sel.Style(settingsSelectBgAttr(rc))
+	return sel
 }
 
 func settingsSelectNamed[V ui.ListValue[string]](rc *renderCtx, selected *ui.Signal[string], options V, name func(string) string) *studio.SelectElement {
-	return studio.SelectNamed(selected, options, name, rc.studioColors)
+	sel := studio.SelectNamed(selected, options, name, rc.studioColors)
+	sel.Style(settingsSelectBgAttr(rc))
+	return sel
 }
 
 func settingsSwitch(rc *renderCtx, on *ui.Signal[bool], label string) ui.Element {
-	return studio.Switch(on, label, rc.studioColors)
+	sw := studio.Switch(on, label, rc.studioColors)
+	sw.Style(s.Dynamic(func() s.Attr {
+		if rc == nil || !rc.isBigScreen() {
+			return s.Attr{}
+		}
+		return s.Of(
+			s.Padding(4),
+			s.Radius(999),
+			rc.bigScreenPillFocusAttr(),
+		)
+	}))
+	return sw
 }
 
 func settingsCheckbox(rc *renderCtx, checked *ui.Signal[bool], label string) ui.Element {
-	return studio.Checkbox(checked, label, rc.studioColors)
+	cb := studio.Checkbox(checked, label, rc.studioColors)
+	cb.Style(s.Dynamic(func() s.Attr {
+		if rc == nil || !rc.isBigScreen() {
+			return s.Attr{}
+		}
+		return s.Of(
+			s.Padding(4),
+			s.Radius(10),
+			rc.bigScreenPillFocusAttr(),
+		)
+	}))
+	return cb
 }
 
 func settingsSegmented(rc *renderCtx, selected *ui.Signal[int], labels ...string) *studio.SegmentedElement {
@@ -786,6 +843,16 @@ func settingsSlider(rc *renderCtx, value *ui.Signal[float64], minVal, maxVal, st
 	} else {
 		sl = studio.Slider(value, minVal, maxVal, rc.studioColors)
 	}
+	sl.Style(s.Dynamic(func() s.Attr {
+		if rc == nil || !rc.isBigScreen() {
+			return s.Attr{}
+		}
+		return s.Of(
+			s.Padding(4, 10),
+			s.Radius(12),
+			rc.bigScreenPillFocusAttr(),
+		)
+	}))
 	// Ensure smooth D-pad / Left-Right arrow stepping in TV/Big Screen & keyboard navigation.
 	effStep := step
 	if effStep <= 0 {
@@ -982,54 +1049,7 @@ func renderRowShellDyn(rc *renderCtx, icon, title string, descFn func() string, 
 
 func renderRowShellCore(rc *renderCtx, icon, title string, descFn func() string, key config.Key, stackWhenCompact bool, control func()) {
 	padX := rc.cardPadX()
-	leftPad := padX
-	if rc.indent {
-		leftPad = rc.nestedLeftInset()
-	}
-	rowMinH := float32(46)
-	rowPadV := float32(10)
-	iconGap := settingsCardIconGap
-	titleFontSize := float32(13)
-	titleWeight := s.Medium
-	descFontSize := float32(11.5)
-	if rc != nil && rc.embedded {
-		rowMinH = 54
-		rowPadV = 13
-		iconGap = settingsEmbeddedIconGap
-		titleFontSize = 13.5
-		titleWeight = s.Semibold
-		descFontSize = 12
-	}
-	rowHoverBg := func(sc kubaiColors) s.Color {
-		if rc != nil && rc.embedded {
-			if sc.dark {
-				return s.RGBA(255, 255, 255, 0.035)
-			}
-			return s.RGBA(0, 0, 0, 0.025)
-		}
-		return sc.hoverBg
-	}
-	resolveRowMetrics := func() (minH, padV, titleFS, descFS float32, semibold bool) {
-		minH, padV, titleFS, descFS = rowMinH, rowPadV, titleFontSize, descFontSize
-		semibold = titleWeight == s.Semibold
-		if rc.isBigScreen() {
-			m := SettingsTVMetrics(true, 0, 0)
-			minH = max(minH, m.RowMinHeight)
-			padV = max(padV, m.RowPadV)
-			titleFS = m.TitleFontSize
-			descFS = m.DescFontSize
-			semibold = true
-		} else if rc.indent {
-			titleFS = 12.5
-		}
-		return
-	}
-	resolveWeight := func(semibold bool) s.Attr {
-		if semibold {
-			return s.FontWeight(s.Semibold)
-		}
-		return s.FontWeight(s.Medium)
-	}
+	leftPad := settingsRowLeftPad(rc)
 
 	if stackWhenCompact && rc.isCompact() {
 		ui.Column().Style(
@@ -1038,7 +1058,8 @@ func renderRowShellCore(rc *renderCtx, icon, title string, descFn func() string,
 			ui.Animate(settingsRowTransition),
 			s.Dynamic(func() s.Attr {
 				sc := rc.sc()
-				minH, padV, _, _, _ := resolveRowMetrics()
+				minH := rc.rowMinHeight()
+				padV := rc.rowPadY()
 				attrs := []s.Attr{
 					s.MinHeight(minH),
 					s.Padding(padV, padX, padV, leftPad),
@@ -1046,7 +1067,7 @@ func renderRowShellCore(rc *renderCtx, icon, title string, descFn func() string,
 				if rc.isHighlighted(title, key) {
 					attrs = append(attrs, s.Background(sc.brand.Alpha(0.12)))
 				} else {
-					attrs = append(attrs, s.Hover(s.Background(rowHoverBg(sc))))
+					attrs = append(attrs, s.Hover(s.Background(rc.rowHoverBg(sc))))
 				}
 				return s.Of(attrs...)
 			}),
@@ -1054,37 +1075,9 @@ func renderRowShellCore(rc *renderCtx, icon, title string, descFn func() string,
 			ui.Row().Style(
 				s.Width(s.Fill),
 				s.Align(s.Center),
-				s.Gap(iconGap),
+				s.Gap(rc.rowIconGap()),
 			).Children(func() {
-				if !rc.indent && (icon != "" || rc.iconColumn) {
-					renderCardIconSlot(rc, icon, title)
-				}
-				ui.Column().Role(ui.RoleNone).Label("Row Text "+title).Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-					ui.Text(title).Style(
-						s.Dynamic(func() s.Attr {
-							_, _, titleFS, _, semibold := resolveRowMetrics()
-							return s.Of(
-								s.FontSize(titleFS),
-								resolveWeight(semibold),
-								s.TextColor(rc.sc().textPrimary),
-							)
-						}),
-					)
-					if descFn != nil {
-						ui.Show(func() bool { return descFn() != "" }, func() {
-							ui.Text(descFn).Style(
-								s.LineHeight(1.42),
-								s.Dynamic(func() s.Attr {
-									_, _, _, descFS, _ := resolveRowMetrics()
-									return s.Of(
-										s.FontSize(descFS),
-										s.TextColor(rc.sc().textSecondary),
-									)
-								}),
-							)
-						})
-					}
-				})
+				renderSettingsRowLabel(rc, icon, title, descFn)
 			})
 
 			ui.Row().Style(
@@ -1100,11 +1093,12 @@ func renderRowShellCore(rc *renderCtx, icon, title string, descFn func() string,
 	ui.Row().Style(
 		s.Width(s.Fill),
 		s.Align(s.Center),
-		s.Gap(iconGap),
+		s.Gap(rc.rowIconGap()),
 		ui.Animate(settingsRowTransition),
 		s.Dynamic(func() s.Attr {
 			sc := rc.sc()
-			minH, padV, _, _, _ := resolveRowMetrics()
+			minH := rc.rowMinHeight()
+			padV := rc.rowPadY()
 			attrs := []s.Attr{
 				s.MinHeight(minH),
 				s.Padding(padV, padX, padV, leftPad),
@@ -1112,41 +1106,12 @@ func renderRowShellCore(rc *renderCtx, icon, title string, descFn func() string,
 			if rc.isHighlighted(title, key) {
 				attrs = append(attrs, s.Background(sc.brand.Alpha(0.12)))
 			} else {
-				attrs = append(attrs, s.Hover(s.Background(rowHoverBg(sc))))
+				attrs = append(attrs, s.Hover(s.Background(rc.rowHoverBg(sc))))
 			}
 			return s.Of(attrs...)
 		}),
 	).Children(func() {
-		if !rc.indent && (icon != "" || rc.iconColumn) {
-			renderCardIconSlot(rc, icon, title)
-		}
-
-		ui.Column().Role(ui.RoleNone).Label("Row Text "+title).Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-			ui.Text(title).Style(
-				s.Dynamic(func() s.Attr {
-					_, _, titleFS, _, semibold := resolveRowMetrics()
-					return s.Of(
-						s.FontSize(titleFS),
-						resolveWeight(semibold),
-						s.TextColor(rc.sc().textPrimary),
-					)
-				}),
-			)
-			if descFn != nil {
-				ui.Show(func() bool { return descFn() != "" }, func() {
-					ui.Text(descFn).Style(
-						s.LineHeight(1.42),
-						s.Dynamic(func() s.Attr {
-							_, _, _, descFS, _ := resolveRowMetrics()
-							return s.Of(
-								s.FontSize(descFS),
-								s.TextColor(rc.sc().textSecondary),
-							)
-						}),
-					)
-				})
-			}
-		})
+		renderSettingsRowLabel(rc, icon, title, descFn)
 
 		ui.Row().Style(s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(control)
 	})
@@ -1263,24 +1228,196 @@ func SelectRow(cfg *config.Store, key config.Key, title, desc string, options []
 			_ = cfg.Set(key, v)
 		}
 		sig := bindPref(cfg, key, read, write)
-		renderRowShell(rc, it.Icon, title, desc, key, func() {
-			sel := settingsSelectNamed(rc, sig, values, func(v string) string {
-				if lbl, ok := labels[v]; ok {
-					return lbl
-				}
-				return v
-			}).Label(title)
-			if rc.isCompact() {
-				sel.Style(s.Width(s.Fill), s.MinWidth(0))
-			} else {
-				sel.Style(s.MinWidth(176), s.MaxWidth(240))
+		renderSelectOrDrawerRow(rc, it.Icon, title, desc, key, sig, values, func(v string) string {
+			if lbl, ok := labels[v]; ok {
+				return lbl
 			}
+			return v
+		}, 176, 240)
+	}
+	return it
+}
+
+// renderSelectOrDrawerRow renders a desktop dropdown select on wide viewports and a
+// native clickable row + swipe-dismissable bottom drawer picker on compact/mobile viewports.
+func renderSelectOrDrawerRow(
+	rc *renderCtx,
+	icon, title, desc string,
+	key config.Key,
+	sig *ui.Signal[string],
+	values []string,
+	labelFor func(string) string,
+	desktopMinW, desktopMaxW float32,
+) {
+	if labelFor == nil {
+		labelFor = func(v string) string { return v }
+	}
+	if !rc.isCompact() {
+		renderRowShell(rc, icon, title, desc, key, func() {
+			sel := settingsSelectNamed(rc, sig, values, labelFor).Label(title)
+			sel.Style(s.MinWidth(desktopMinW), s.MaxWidth(desktopMaxW))
 			if rc.disabled != nil {
 				sel.Disabled(rc.disabled)
 			}
 		})
+		return
 	}
-	return it
+
+	open := ui.NewSignal(false)
+	closeDrawer := func() { open.Set(false) }
+
+	padX := rc.cardPadX()
+	leftPad := settingsRowLeftPad(rc)
+	var descFn func() string
+	if desc != "" {
+		descFn = func() string { return desc }
+	}
+
+	btn := ui.ButtonBase().
+		FocusRing(false).
+		Label(title).
+		OnClick(func() {
+			open.Set(true)
+		}).
+		Style(
+			s.Width(s.Fill),
+			s.Direction(s.Horizontal),
+			s.Align(s.Center),
+			s.Gap(rc.rowIconGap()),
+			s.Cursor(s.CursorPointer),
+			ui.Animate(settingsRowTransition),
+			s.Dynamic(func() s.Attr {
+				sc := rc.sc()
+				pressedBg := sc.pressedBg
+				if rc.embedded {
+					if sc.dark {
+						pressedBg = s.RGBA(255, 255, 255, 0.08)
+					} else {
+						pressedBg = s.RGBA(0, 0, 0, 0.06)
+					}
+				}
+				attrs := []s.Attr{
+					s.MinHeight(rc.rowMinHeight()),
+					s.Padding(rc.rowPadY(), padX, rc.rowPadY(), leftPad),
+					s.Background(s.Transparent),
+					s.Pressed(s.Background(pressedBg)),
+				}
+				if rc.isHighlighted(title, key) {
+					attrs = append(attrs, s.Background(sc.brand.Alpha(0.12)))
+				} else {
+					attrs = append(attrs, s.Hover(s.Background(rc.rowHoverBg(sc))))
+				}
+				return s.Of(attrs...)
+			}),
+		)
+	if rc.disabled != nil {
+		btn.Disabled(rc.disabled)
+	}
+	btn.Children(func() {
+		renderSettingsRowLabel(rc, icon, title, descFn)
+
+		ui.Row().Style(s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
+			ui.Text(func() string {
+				return labelFor(sig.Get())
+			}).
+				Role(ui.RoleNone).
+				Style(
+					s.FontSize(13),
+					s.MaxWidth(156),
+					s.SingleLine(true),
+					s.Ellipsis("…"),
+					s.TextAlign(s.End),
+					s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
+				)
+			ui.Box().
+				Role(ui.RoleNone).
+				Style(
+					s.Width(16),
+					s.Height(16),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.NoShrink(true),
+				).Children(func() {
+				kubaiLineIconView("chevron-right", 14, 1.85, kubaiSubtleIconColor)
+			})
+		})
+	})
+
+	studio.ModalDialog(open, rc.studioColors, studio.DialogOptions{
+		Label:      title + " Picker",
+		Title:      title,
+		Subtitle:   desc,
+		ShowClose:  true,
+		CloseLabel: i18n.T("common.close"),
+		OnClose:    closeDrawer,
+		Width:      420,
+		ScrollBody: true,
+		BodyGap:    4,
+		Body: func() {
+			for _, v := range values {
+				optVal := v
+				optLabel := labelFor(optVal)
+				optBtn := ui.ButtonBase().
+					FocusRing(false).
+					Label(optLabel).
+					OnClick(func() {
+						if mygo.App.IsReady() {
+							mygo.Haptics.Selection()
+						}
+						sig.Set(optVal)
+						closeDrawer()
+					}).
+					Style(
+						s.Width(s.Fill),
+						s.MinHeight(46),
+						s.Padding(10, 14),
+						s.Radius(12),
+						s.Direction(s.Horizontal),
+						s.Align(s.Center),
+						s.Justify(s.SpaceBetween),
+						s.Gap(12),
+						s.Cursor(s.CursorPointer),
+						ui.Animate(settingsRowTransition),
+						s.Dynamic(func() s.Attr {
+							sc := rc.sc()
+							selected := sig.Get() == optVal
+							if selected {
+								return s.Of(
+									s.Background(sc.brand.Alpha(0.14)),
+									s.TextColor(sc.brand),
+								)
+							}
+							return s.Of(
+								s.Background(s.Transparent),
+								s.TextColor(sc.textPrimary),
+								s.Hover(s.Background(sc.hoverBg)),
+								s.Pressed(s.Background(sc.pressedBg)),
+							)
+						}),
+					)
+				optBtn.Children(func() {
+					ui.Text(optLabel).
+						Role(ui.RoleNone).
+						Style(
+							s.Grow(1),
+							s.MinWidth(0),
+							s.FontSize(14.5),
+							s.SingleLine(true),
+							s.Ellipsis("…"),
+							s.Dynamic(func() s.Attr {
+								if sig.Get() == optVal {
+									return s.FontWeight(s.Semibold)
+								}
+								return s.FontWeight(s.Medium)
+							}),
+						)
+					ui.Show(func() bool { return sig.Get() == optVal }, func() {
+						kubaiLineIconView("check", 16, 2.2, func(bool) s.Color { return rc.sc().brand })
+					})
+				})
+			}
+		},
+	})
 }
 
 // SegmentedRow creates a Kubai-styled native ui.Segmented control row bound live to cfg[key].
@@ -1333,7 +1470,7 @@ func SegmentedRow(cfg *config.Store, key config.Key, title, desc string, options
 		renderRowShell(rc, it.Icon, title, desc, key, func() {
 			seg := settingsSegmented(rc, sig, labels...).Label(title)
 			if rc.isCompact() {
-				seg.Style(s.Wrap(true))
+				seg.Style(s.Width(s.Fill), s.MinWidth(0), s.Wrap(true))
 			}
 			if rc.disabled != nil {
 				seg.Disabled(rc.disabled)
@@ -1346,6 +1483,17 @@ func SegmentedRow(cfg *config.Store, key config.Key, title, desc string, options
 // IntRow creates an integer numeric input row bound live to cfg[key] using native ui.NumberInput.
 func IntRow(cfg *config.Store, key config.Key, title, desc string, minVal, maxVal int, unit string, keywords ...string) *Item {
 	return scaledIntRow(cfg, key, title, desc, minVal, maxVal, 1, 1, unit, keywords...)
+}
+
+func formatNumberValue(v float64, unit string) string {
+	s := strconv.FormatFloat(v, 'f', -1, 64)
+	if unit == "" {
+		return s
+	}
+	if unit == "%" || unit == "×" || unit == "°" {
+		return s + unit
+	}
+	return s + " " + unit
 }
 
 // Limits and step use display units. Scale converts one display unit to
@@ -1362,30 +1510,56 @@ func scaledIntRow(cfg *config.Store, key config.Key, title, desc string, minVal,
 			func() float64 { return math.Round(float64(cfg.Int(key)) / float64(scale)) },
 			func(v float64) { _ = cfg.Set(key, int(math.Round(v))*scale) },
 		)
-		renderRowShell(rc, it.Icon, title, desc, key, func() {
-			num := ui.NumberInput(sig, float64(minVal), float64(maxVal), float64(step)).
-				Label(title).
-				Style(s.Height(30), s.FontFeatures("tnum"))
-			if rc.disabled != nil {
-				num.Disabled(rc.disabled)
-			}
-			if unit != "" {
-				ui.Text(unit).Style(
-					s.FontSize(12),
-					s.FontWeight(s.Medium),
-					s.MinWidth(28),
-					s.FontFeatures("tnum"),
-					s.Dynamic(func() s.Attr {
-						return s.TextColor(rc.sc().textSecondary)
-					}),
-				)
-			}
+		draft := ui.NewSignal(sig.Peek())
+		save := func(closeFn func()) {
+			sig.Set(draft.Peek())
+			closeFn()
+		}
+
+		row := ModalEditRow(ModalEditRowOptions{
+			Title:          title,
+			Icon:           it.Icon,
+			PrefKey:        key,
+			DialogTitle:    title,
+			DialogSubtitle: desc,
+			DialogWidth:    400,
+			Summary: func() string {
+				return formatNumberValue(math.Round(sig.Get()), unit)
+			},
+			OnOpen: func() {
+				draft.Set(sig.Peek())
+			},
+			RenderBody: func(rc *renderCtx, _ func()) {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
+					num := ui.NumberInput(draft, float64(minVal), float64(maxVal), float64(step)).
+						Label(title + " Input").
+						Style(s.Grow(1), s.Height(38), s.MinHeight(38), s.FontFeatures("tnum"))
+					if rc.disabled != nil {
+						num.Disabled(rc.disabled)
+					}
+					if unit != "" {
+						ui.Text(unit).Style(
+							s.FontSize(13),
+							s.FontWeight(s.Medium),
+							s.NoShrink(true),
+							s.FontFeatures("tnum"),
+							s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
+						)
+					}
+				})
+			},
+			RenderFooter: func(rc *renderCtx, closeFn func()) {
+				studio.Button(i18n.T("common.cancel"), studio.ButtonSecondary, rc.studioColors, closeFn)
+				studio.Button(i18n.T("common.save"), studio.ButtonPrimary, rc.studioColors, func() { save(closeFn) })
+			},
 		})
+		row.Render(rc)
 	}
 	return it
 }
 
-// FloatRow creates a floating-point numeric input row bound live to cfg[key] using native ui.NumberInput.
+// FloatRow creates a floating-point numeric preference in browse mode (clickable row
+// with formatted value summary + chevron) that edits inside the unified dialog/drawer.
 func FloatRow(cfg *config.Store, key config.Key, title, desc string, minVal, maxVal, step float64, unit string, keywords ...string) *Item {
 	it := &Item{
 		Title:       title,
@@ -1398,25 +1572,50 @@ func FloatRow(cfg *config.Store, key config.Key, title, desc string, minVal, max
 			func() float64 { return cfg.Float(key) },
 			func(v float64) { _ = cfg.Set(key, v) },
 		)
-		renderRowShell(rc, it.Icon, title, desc, key, func() {
-			num := ui.NumberInput(sig, minVal, maxVal, step, ui.NumberInputOptions{KeepPrecision: true}).
-				Label(title).
-				Style(s.Height(30), s.FontFeatures("tnum"))
-			if rc.disabled != nil {
-				num.Disabled(rc.disabled)
-			}
-			if unit != "" {
-				ui.Text(unit).Style(
-					s.FontSize(12),
-					s.FontWeight(s.Medium),
-					s.MinWidth(28),
-					s.FontFeatures("tnum"),
-					s.Dynamic(func() s.Attr {
-						return s.TextColor(rc.sc().textSecondary)
-					}),
-				)
-			}
+		draft := ui.NewSignal(sig.Peek())
+		save := func(closeFn func()) {
+			sig.Set(draft.Peek())
+			closeFn()
+		}
+
+		row := ModalEditRow(ModalEditRowOptions{
+			Title:          title,
+			Icon:           it.Icon,
+			PrefKey:        key,
+			DialogTitle:    title,
+			DialogSubtitle: desc,
+			DialogWidth:    400,
+			Summary: func() string {
+				return formatNumberValue(sig.Get(), unit)
+			},
+			OnOpen: func() {
+				draft.Set(sig.Peek())
+			},
+			RenderBody: func(rc *renderCtx, _ func()) {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
+					num := ui.NumberInput(draft, minVal, maxVal, step, ui.NumberInputOptions{KeepPrecision: true}).
+						Label(title + " Input").
+						Style(s.Grow(1), s.Height(38), s.MinHeight(38), s.FontFeatures("tnum"))
+					if rc.disabled != nil {
+						num.Disabled(rc.disabled)
+					}
+					if unit != "" {
+						ui.Text(unit).Style(
+							s.FontSize(13),
+							s.FontWeight(s.Medium),
+							s.NoShrink(true),
+							s.FontFeatures("tnum"),
+							s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
+						)
+					}
+				})
+			},
+			RenderFooter: func(rc *renderCtx, closeFn func()) {
+				studio.Button(i18n.T("common.cancel"), studio.ButtonSecondary, rc.studioColors, closeFn)
+				studio.Button(i18n.T("common.save"), studio.ButtonPrimary, rc.studioColors, func() { save(closeFn) })
+			},
 		})
+		row.Render(rc)
 	}
 	return it
 }
@@ -1439,7 +1638,7 @@ func StringRow(cfg *config.Store, key config.Key, title, desc, placeholder strin
 				Placeholder(placeholder).
 				Label(title)
 			if rc.isCompact() {
-				inp.Style(s.Width(s.Fill), s.MinWidth(0), kubaiInputStyle(rc.sc))
+				inp.Style(s.Width(s.Fill), s.MinWidth(0), kubaiInputStyle(rc.sc), s.Height(38), s.MinHeight(38))
 			} else {
 				inp.Style(s.Width(220), kubaiInputStyle(rc.sc))
 			}
@@ -1483,7 +1682,7 @@ func SliderRow(cfg *config.Store, key config.Key, title, desc string, minVal, ma
 					return fmt.Sprintf("%.0f", v)
 				}
 				return fmt.Sprintf("%.1f", v)
-			}).Style(kubaiBadgeStyle(rc.sc, ""), s.MinWidth(34))
+			}).Style(kubaiBadgeStyle(rc.sc, ""), s.MinWidth(34), s.NoShrink(true))
 			sl := settingsSlider(rc, sig, minVal, maxVal, step)
 			if rc.isCompact() {
 				sl.Label(title).Style(s.Grow(1), s.MinWidth(0))
@@ -1498,47 +1697,88 @@ func SliderRow(cfg *config.Store, key config.Key, title, desc string, minVal, ma
 	return it
 }
 
-// PathChooserRow creates a path input paired with a Kubai-styled native file/folder picker button.
+// PathChooserRow renders a path preference in clean browse mode (clickable row with
+// current path summary and trailing chevron) and opens the unified dialog/drawer
+// with path input, native file/folder chooser, and reset action.
 func PathChooserRow(cfg *config.Store, key config.Key, title, desc string, chooseDir bool, winFn func() *mygo.Window, keywords ...string) *Item {
 	it := &Item{
-		Title:       title,
-		Description: desc,
-		Keywords:    keywords,
-		PrefKey:     key,
+		Title:    title,
+		Keywords: keywords,
+		PrefKey:  key,
 	}
 	it.Render = func(rc *renderCtx) {
 		sig := bindPref(cfg, key,
 			func() string { return cfg.String(key) },
 			func(v string) { _ = cfg.Set(key, v) },
 		)
-		renderRowShell(rc, it.Icon, title, desc, key, func() {
-			inp := ui.TextInput(sig).Label(title)
-			if rc.isCompact() {
-				inp.Style(s.Grow(1), s.MinWidth(120), kubaiInputStyle(rc.sc))
-			} else {
-				inp.Style(s.Width(186), kubaiInputStyle(rc.sc))
-			}
-			btn := ui.Button(i18n.T("common.choose")).Style(kubaiSecondaryBtnStyle(rc.sc), s.NoShrink(true)).OnClick(func() {
-				go func() {
-					var parent *mygo.Window
-					if winFn != nil {
-						parent = winFn()
-					}
-					paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-						Parent:    parent,
-						Title:     title,
-						Directory: chooseDir,
+		draft := ui.NewSignal(sig.Peek())
+		save := func(closeFn func()) {
+			sig.Set(strings.TrimSpace(draft.Peek()))
+			closeFn()
+		}
+
+		row := ModalEditRow(ModalEditRowOptions{
+			Title:          title,
+			Icon:           it.Icon,
+			PrefKey:        key,
+			DialogTitle:    title,
+			DialogSubtitle: desc,
+			DialogWidth:    460,
+			Summary: func() string {
+				if v := strings.TrimSpace(sig.Get()); v != "" {
+					return v
+				}
+				return i18n.T("common.default")
+			},
+			OnOpen: func() {
+				draft.Set(sig.Peek())
+			},
+			RenderBody: func(rc *renderCtx, closeFn func()) {
+				inp := studio.TextInput(draft, rc.studioColors).
+					OnSubmit(func() { save(closeFn) })
+				inp.Label(title + " Input")
+				inp.Style(s.Width(s.Fill))
+
+				btn := ui.Button(i18n.T("common.choose")).
+					Style(kubaiSecondaryBtnStyle(rc.sc), s.NoShrink(true)).
+					OnClick(func() {
+						go func() {
+							var parent *mygo.Window
+							if winFn != nil {
+								parent = winFn()
+							}
+							paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+								Parent:    parent,
+								Title:     title,
+								Directory: chooseDir,
+							})
+							if err == nil && len(paths) > 0 && paths[0] != "" {
+								if mygo.App.IsReady() {
+									mygo.RunOnMain(func() { draft.Set(paths[0]) })
+								} else {
+									draft.Set(paths[0])
+								}
+							}
+						}()
 					})
-					if err == nil && len(paths) > 0 && paths[0] != "" {
-						_ = cfg.Set(key, paths[0])
-					}
-				}()
-			})
-			if rc.disabled != nil {
-				inp.Disabled(rc.disabled)
-				btn.Disabled(rc.disabled)
-			}
+				if rc.disabled != nil {
+					inp.Disabled(rc.disabled)
+					btn.Disabled(rc.disabled)
+				}
+			},
+			RenderFooterLeading: func(rc *renderCtx, _ func()) {
+				ui.Show(func() bool { return strings.TrimSpace(draft.Get()) != "" }, func() {
+					studio.Button(i18n.T("common.reset"), studio.ButtonGhost, rc.studioColors, func() {
+						draft.Set("")
+					})
+				})
+			},
+			RenderFooter: func(rc *renderCtx, closeFn func()) {
+				studio.Button(i18n.T("common.cancel"), studio.ButtonSecondary, rc.studioColors, closeFn)
+				studio.Button(i18n.T("common.save"), studio.ButtonPrimary, rc.studioColors, func() { save(closeFn) })
+			},
 		})
+		row.Render(rc)
 	}
 	return it
 }
@@ -1551,16 +1791,27 @@ func ActionRow(title, desc, buttonLabel string, danger bool, onClick func(), key
 		Keywords:    keywords,
 	}
 	it.Render = func(rc *renderCtx) {
-		renderRowShell(rc, it.Icon, title, desc, "", func() {
+		renderCompactInlineRowShell(rc, it.Icon, title, desc, "", func() {
 			btn := ui.Button(buttonLabel).OnClick(func() {
 				if onClick != nil {
 					onClick()
 				}
 			})
+			compactBtnAttr := s.Attr{}
+			if rc.isCompact() {
+				compactBtnAttr = s.Of(s.Height(32), s.MinHeight(32), s.Padding(0, 12))
+			}
 			if danger {
-				btn.Style(kubaiDangerBtnStyle(rc.sc))
+				btn.Style(kubaiDangerBtnStyle(rc.sc), compactBtnAttr, s.Dynamic(func() s.Attr {
+					if rc == nil || !rc.isBigScreen() {
+						return s.Attr{}
+					}
+					return settingsBigScreenDangerFocusAttr(rc.sc())
+				}))
 			} else {
-				btn.Style(kubaiSecondaryBtnStyle(rc.sc))
+				btn.Style(kubaiSecondaryBtnStyle(rc.sc), compactBtnAttr, s.Dynamic(func() s.Attr {
+					return rc.bigScreenPillFocusAttr()
+				}))
 			}
 			if rc.disabled != nil {
 				btn.Disabled(rc.disabled)
@@ -1570,105 +1821,58 @@ func ActionRow(title, desc, buttonLabel string, danger bool, onClick func(), key
 	return it
 }
 
-// ExpandableSection creates a native MyGo ui.CollapsibleBase disclosure row
-// with a rotating Kubai chevron and indented child rows.
-func ExpandableSection(title, desc string, defaultOpen bool, children []*Item, keywords ...string) *Item {
+// ExpandableSection renders a clean clickable row (with trailing chevron) that opens
+// its child settings inside the unified studio.ModalDialog (modal on desktop, swipeable
+// bottom drawer on mobile) instead of inline collapsible expansion. All child items
+// remain indexed for settings search.
+func ExpandableSection(title, desc string, _ bool, children []*Item, keywords ...string) *Item {
 	it := &Item{
 		Title:       title,
 		Description: desc,
-		Keywords:    keywords,
+		Keywords:    slices.Clone(keywords),
 		Children:    children,
 	}
 	it.Render = func(rc *renderCtx) {
-		open := ui.NewSignal(defaultOpen)
-		ui.Column().Style(s.Width(s.Fill)).Children(func() {
-			co := ui.CollapsibleBase(open)
-			co.Trigger.
-				Label(title).
-				Style(
-					s.Width(s.Fill),
-					s.Padding(10, settingsCardPadX),
-					s.Align(s.Center),
-					s.Gap(settingsCardIconGap),
-					s.Cursor(s.CursorPointer),
-					ui.Animate(settingsRowTransition),
-					s.Dynamic(func() s.Attr {
-						sc := rc.sc()
-						minH := float32(46)
-						if rc.isBigScreen() {
-							minH = SettingsTVMetrics(true, 0, 0).RowMinHeight
-						}
-						if rc.isHighlighted(title, "") {
-							return s.Of(s.MinHeight(minH), s.Background(sc.brand.Alpha(0.12)))
-						}
-						return s.Of(s.MinHeight(minH), s.Hover(s.Background(sc.hoverBg)))
-					}),
-				).
-				Children(func() {
-					if it.Icon != "" || rc.iconColumn {
-						renderCardIconSlot(rc, it.Icon, title)
-					}
-					ui.Column().Role(ui.RoleNone).Label("Row Text "+title).Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-						ui.Text(title).Style(
-							s.FontWeight(s.Medium),
-							s.Dynamic(func() s.Attr {
-								fs := float32(13)
-								if rc.isBigScreen() {
-									fs = SettingsTVMetrics(true, 0, 0).TitleFontSize
-								}
-								return s.Of(s.FontSize(fs), s.TextColor(rc.sc().textPrimary))
-							}),
-						)
-						if desc != "" {
-							ui.Text(desc).Style(
-								s.LineHeight(1.4),
-								s.Dynamic(func() s.Attr {
-									fs := float32(11.5)
-									if rc.isBigScreen() {
-										fs = SettingsTVMetrics(true, 0, 0).DescFontSize
-									}
-									return s.Of(s.FontSize(fs), s.TextColor(rc.sc().textSecondary))
-								}),
-							)
-						}
-					})
-					ui.Box().Style(
-						s.Width(16),
-						s.Height(16),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-						s.NoShrink(true),
-						ui.Animate(chevronRotateTransition),
-						s.Dynamic(func() s.Attr {
-							deg := float32(0)
-							if open.Get() {
-								deg = 90
-							}
-							return s.Rotate(deg)
-						}),
-					).Children(func() {
-						kubaiLineIconView("chevron-right", 14, 1.75, kubaiSubtleIconColor)
-					})
-				})
-
-			co.Panel(func(panel ui.Element) {
-				panel.Style(
-					s.Width(s.Fill),
-					ui.Animate(disclosureRevealTransition),
-					s.Enter(s.Opacity(0), s.Y(-4)),
-				)
-				childRC := *rc
-				childRC.indent = true
-				inset := rc.nestedLeftInset()
-				for _, child := range children {
-					if child == nil || child.Render == nil || (isMobileSettings() && child.DesktopOnly) {
+		row := ModalEditRow(ModalEditRowOptions{
+			Title:          title,
+			Icon:           it.Icon,
+			DialogTitle:    title,
+			DialogSubtitle: desc,
+			DialogWidth:    480,
+			RenderBody: func(rc *renderCtx, _ func()) {
+				visible := make([]*Item, 0, len(children))
+				for _, ch := range children {
+					if ch == nil || ch.Render == nil || (isMobileSettings() && ch.DesktopOnly) {
 						continue
 					}
-					renderInsetHairline(rc, inset, child.Title)
-					child.Render(&childRC)
+					visible = append(visible, ch)
 				}
-			})
+				if len(visible) == 0 {
+					return
+				}
+				childRC := *rc
+				childRC.indent = false
+				childRC.iconColumn = false
+				renderCard := studio.StudioCard
+				if rc.embedded {
+					renderCard = studio.SoftCard
+				}
+				renderCard(
+					title+" Items",
+					rc.studioColors,
+					s.Radius(14),
+					func() {
+						for i, ch := range visible {
+							if i > 0 {
+								renderInsetHairline(&childRC, childRC.cardPadX(), ch.Title)
+							}
+							ch.Render(&childRC)
+						}
+					},
+				)
+			},
 		})
+		row.Render(rc)
 	}
 	return it
 }
@@ -1718,56 +1922,397 @@ func CustomRow(title, desc string, render func(rc *renderCtx), keywords ...strin
 		Keywords:    keywords,
 	}
 	it.Render = func(rc *renderCtx) {
-		ui.Column().Style(
-			s.Width(s.Fill),
-			s.Padding(12, settingsCardPadX),
-			s.Gap(10),
-			s.Dynamic(func() s.Attr {
-				sc := rc.sc()
-				if rc.isHighlighted(title, "") {
-					return s.Background(sc.brand.Alpha(0.12))
+		renderSettingsBlock(rc, it, render)
+	}
+	return it
+}
+
+// ModalEditRowOptions configures ModalEditRow, a calm browse-state settings row
+// that displays a compact summary value/badge inline (consistent across desktop
+// and mobile) and opens BeePlayer's unified studio.ModalDialog (centered modal on
+// desktop, swipe-dismissable bottom drawer on mobile) when edited.
+type ModalEditRowOptions struct {
+	Title               string
+	Description         string
+	Icon                string
+	PrefKey             config.Key
+	Keywords            []string
+	ButtonLabel         string                        // Defaults to localized "Edit"
+	ButtonAriaLabel     string                        // Optional accessible label for the trigger button
+	Summary             func() string                 // Optional inline summary text shown before the edit button
+	Badge               func() (text, tone string)    // Optional inline status badge shown before the edit button
+	DialogLabel         string                        // Accessible label for the dialog/drawer panel
+	DialogTitle         string                        // Defaults to Title
+	DialogSubtitle      string                        // Defaults to Description
+	DialogWidth         float32                       // Defaults to 440
+	OnOpen              func()                        // Called immediately before opening the dialog/drawer
+	OnClose             func()                        // Optional custom close hook (dialog still closes)
+	RenderBody          func(rc *renderCtx, close func())
+	RenderFooterLeading func(rc *renderCtx, close func())
+	RenderFooter        func(rc *renderCtx, close func())
+}
+
+// ModalEditRow renders a clean single-line clickable browse row (entire row opens the
+// dialog/drawer, with trailing summary/badge and disclosure chevron) and mounts a
+// responsive studio.ModalDialog (desktop modal / mobile bottom drawer) for editing.
+func ModalEditRow(opts ModalEditRowOptions) *Item {
+	it := &Item{
+		Title:       opts.Title,
+		Description: opts.Description,
+		Icon:        opts.Icon,
+		Keywords:    slices.Clone(opts.Keywords),
+		PrefKey:     opts.PrefKey,
+	}
+	it.Render = func(rc *renderCtx) {
+		open := ui.NewSignal(false)
+		closeDialog := func() {
+			open.Set(false)
+			if opts.OnClose != nil {
+				opts.OnClose()
+			}
+		}
+		ariaLabel := opts.ButtonAriaLabel
+		if ariaLabel == "" {
+			ariaLabel = opts.Title
+		}
+		dialogTitle := opts.DialogTitle
+		if dialogTitle == "" {
+			dialogTitle = opts.Title
+		}
+		dialogSubtitle := opts.DialogSubtitle
+		if dialogSubtitle == "" {
+			dialogSubtitle = opts.Description
+		}
+		dialogLabel := opts.DialogLabel
+		if dialogLabel == "" {
+			dialogLabel = dialogTitle + " Dialog"
+		}
+		dialogWidth := opts.DialogWidth
+		if dialogWidth <= 0 {
+			dialogWidth = 440
+		}
+
+		padX := rc.cardPadX()
+		leftPad := settingsRowLeftPad(rc)
+		var descFn func() string
+		if opts.Description != "" {
+			descFn = func() string { return opts.Description }
+		}
+
+		btn := ui.ButtonBase().
+			FocusRing(false).
+			Label(ariaLabel).
+			OnClick(func() {
+				if opts.OnOpen != nil {
+					opts.OnOpen()
 				}
-				return s.Attr{}
-			}),
-		).Children(func() {
-			if title != "" {
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(settingsCardIconGap)).Children(func() {
-					if it.Icon != "" || rc.iconColumn {
-						renderCardIconSlot(rc, it.Icon, title)
-					}
-					ui.Column().Role(ui.RoleNone).Label("Row Text "+title).Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-						ui.Text(title).Style(s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
-							fs := float32(13)
-							if rc.isBigScreen() {
-								fs = SettingsTVMetrics(true, 0, 0).TitleFontSize
-							}
-							return s.Of(s.FontSize(fs), s.TextColor(rc.sc().textPrimary))
-						}))
-						if desc != "" {
-							ui.Text(desc).Style(s.LineHeight(1.4), s.Dynamic(func() s.Attr {
-								fs := float32(11.5)
-								if rc.isBigScreen() {
-									fs = SettingsTVMetrics(true, 0, 0).DescFontSize
-								}
-								return s.Of(s.FontSize(fs), s.TextColor(rc.sc().textSecondary))
-							}))
+				open.Set(true)
+			}).
+			Style(
+				s.Width(s.Fill),
+				s.Direction(s.Horizontal),
+				s.Align(s.Center),
+				s.Gap(rc.rowIconGap()),
+				s.Cursor(s.CursorPointer),
+				ui.Animate(settingsRowTransition),
+				s.Dynamic(func() s.Attr {
+					sc := rc.sc()
+					minH := rc.rowMinHeight()
+					padV := rc.rowPadY()
+					pressedBg := sc.pressedBg
+					if rc.embedded {
+						if sc.dark {
+							pressedBg = s.RGBA(255, 255, 255, 0.08)
+						} else {
+							pressedBg = s.RGBA(0, 0, 0, 0.06)
 						}
+					}
+					attrs := []s.Attr{
+						s.MinHeight(minH),
+						s.Padding(padV, padX, padV, leftPad),
+						s.Background(s.Transparent),
+						s.Pressed(s.Background(pressedBg)),
+					}
+					if rc.isHighlighted(opts.Title, opts.PrefKey) {
+						attrs = append(attrs, s.Background(sc.brand.Alpha(0.12)))
+					} else {
+						attrs = append(attrs, s.Hover(s.Background(rc.rowHoverBg(sc))))
+					}
+					if rc.isBigScreen() {
+						attrs = append(attrs, s.Radius(12), rc.bigScreenPillFocusAttr())
+					}
+					return s.Of(attrs...)
+				}),
+			)
+		if rc.disabled != nil {
+			btn.Disabled(rc.disabled)
+		}
+		btn.Children(func() {
+			renderSettingsRowLabel(rc, it.Icon, opts.Title, descFn)
+
+			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
+				if opts.Badge != nil {
+					ui.Dynamic(func() {
+						txt, _ := opts.Badge()
+						if txt == "" {
+							return
+						}
+						ui.Text(txt).
+							Role(ui.RoleNone).
+							Style(
+								s.FontSize(13),
+								s.SingleLine(true),
+								s.NoShrink(true),
+								s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
+							)
 					})
-				})
-			}
-			if render != nil {
-				if title != "" && !it.fullWidth && !rc.isCompact() && (it.Icon != "" || rc.iconColumn) {
-					ui.Column().Style(
-						s.Width(s.Fill),
-						s.Padding(0, 0, 0, settingsCardIconBoxSize+settingsCardIconGap),
-					).Children(func() {
-						render(rc)
-					})
-				} else {
-					render(rc)
 				}
-			}
+				if opts.Summary != nil {
+					ui.Show(func() bool { return opts.Summary() != "" }, func() {
+						maxW := float32(220)
+						if rc.isCompact() {
+							maxW = 148
+						}
+						ui.Text(opts.Summary).
+							Role(ui.RoleNone).
+							Style(
+								s.FontSize(13),
+								s.MaxWidth(maxW),
+								s.SingleLine(true),
+								s.Ellipsis("…"),
+								s.TextAlign(s.End),
+								s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
+							)
+					})
+				}
+				ui.Box().
+					Role(ui.RoleNone).
+					Style(
+						s.Width(16),
+						s.Height(16),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.NoShrink(true),
+					).Children(func() {
+					kubaiLineIconView("chevron-right", 14, 1.85, kubaiSubtleIconColor)
+				})
+			})
+		})
+
+		studio.ModalDialog(open, rc.studioColors, studio.DialogOptions{
+			Label:      dialogLabel,
+			Title:      dialogTitle,
+			Subtitle:   dialogSubtitle,
+			ShowClose:  true,
+			CloseLabel: i18n.T("common.close"),
+			OnClose:    closeDialog,
+			Width:      dialogWidth,
+			Body: func() {
+				if opts.RenderBody != nil {
+					opts.RenderBody(rc, closeDialog)
+				}
+			},
+			FooterLeading: func() {
+				if opts.RenderFooterLeading != nil {
+					opts.RenderFooterLeading(rc, closeDialog)
+				}
+			},
+			Footer: func() {
+				if opts.RenderFooter != nil {
+					opts.RenderFooter(rc, closeDialog)
+					return
+				}
+				studio.Button(i18n.T("common.close"), studio.ButtonPrimary, rc.studioColors, closeDialog)
+			},
 		})
 	}
 	return it
+}
+
+// TextModalRow renders a config.Store string preference in clean browse mode
+// (inline summary + Edit pill) and edits it inside the unified studio.ModalDialog
+// (modal on desktop, swipe-dismissable bottom drawer on mobile).
+func TextModalRow(cfg *config.Store, key config.Key, title, desc, placeholder, emptySummary string, keywords ...string) *Item {
+	it := &Item{
+		Title:       title,
+		Description: desc,
+		Keywords:    slices.Clone(keywords),
+		PrefKey:     key,
+	}
+	it.Render = func(rc *renderCtx) {
+		valSig := bindPref(cfg, key,
+			func() string { return cfg.String(key) },
+			func(v string) { _ = cfg.Set(key, v) },
+		)
+		draft := ui.NewSignal(valSig.Peek())
+
+		save := func(closeFn func()) {
+			valSig.Set(strings.TrimSpace(draft.Peek()))
+			closeFn()
+		}
+
+		fallbackEmpty := emptySummary
+		if fallbackEmpty == "" {
+			fallbackEmpty = i18n.T("common.default")
+		}
+
+		row := ModalEditRow(ModalEditRowOptions{
+			Title:       title,
+			Description: desc,
+			Icon:        it.Icon,
+			PrefKey:     key,
+			Keywords:    keywords,
+			Summary: func() string {
+				if v := strings.TrimSpace(valSig.Get()); v != "" {
+					return v
+				}
+				return fallbackEmpty
+			},
+			OnOpen: func() {
+				draft.Set(valSig.Peek())
+			},
+			RenderBody: func(rc *renderCtx, closeFn func()) {
+				inp := studio.TextInput(draft, rc.studioColors).
+					Placeholder(placeholder).
+					OnSubmit(func() { save(closeFn) })
+				inp.Label(title + " Input")
+				inp.Style(s.Width(s.Fill))
+				if rc.disabled != nil {
+					inp.Disabled(rc.disabled)
+				}
+			},
+			RenderFooterLeading: func(rc *renderCtx, closeFn func()) {
+				ui.Show(func() bool { return strings.TrimSpace(draft.Get()) != "" }, func() {
+					studio.Button(i18n.T("common.reset"), studio.ButtonGhost, rc.studioColors, func() {
+						draft.Set("")
+					})
+				})
+			},
+			RenderFooter: func(rc *renderCtx, closeFn func()) {
+				studio.Button(i18n.T("common.cancel"), studio.ButtonSecondary, rc.studioColors, closeFn)
+				studio.Button(i18n.T("common.save"), studio.ButtonPrimary, rc.studioColors, func() { save(closeFn) })
+			},
+		})
+		row.Render(rc)
+	}
+	return it
+}
+
+func settingsRowLeftPad(rc *renderCtx) float32 {
+	if rc.indent {
+		return rc.nestedLeftInset()
+	}
+	return rc.cardPadX()
+}
+
+func (rc *renderCtx) rowMinHeight() float32 {
+	minH := float32(46)
+	if rc.embedded || rc.isCompact() {
+		minH = 54
+	}
+	if rc.isBigScreen() {
+		minH = max(minH, SettingsTVMetrics(true, 0, 0).RowMinHeight)
+	}
+	return minH
+}
+
+func (rc *renderCtx) rowSizeStyle() s.Attr {
+	return s.MinHeight(rc.rowMinHeight())
+}
+
+func (rc *renderCtx) rowPadY() float32 {
+	pad := float32(10)
+	if rc.embedded {
+		pad = 13
+	} else if rc.isCompact() {
+		pad = 12
+	}
+	if rc.isBigScreen() {
+		pad = max(pad, SettingsTVMetrics(true, 0, 0).RowPadV)
+	}
+	return pad
+}
+
+func (rc *renderCtx) rowIconGap() float32 {
+	if rc.embedded {
+		return settingsEmbeddedIconGap
+	}
+	return settingsCardIconGap
+}
+
+func (rc *renderCtx) rowHoverBg(sc kubaiColors) s.Color {
+	if rc.embedded {
+		if sc.dark {
+			return s.RGBA(255, 255, 255, 0.035)
+		}
+		return s.RGBA(0, 0, 0, 0.025)
+	}
+	return sc.hoverBg
+}
+
+func renderSettingsRowLabel(rc *renderCtx, icon, title string, desc func() string) {
+	if !rc.indent && (icon != "" || rc.iconColumn) {
+		renderCardIconSlot(rc, icon, title)
+	}
+	ui.Column().Role(ui.RoleNone).Label("Row Text "+title).Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+		ui.Text(title).Style(s.Dynamic(func() s.Attr {
+			titleSize, weight := float32(13), s.Medium
+			if rc.embedded {
+				titleSize, weight = 13.5, s.Semibold
+			}
+			if rc.isBigScreen() {
+				titleSize = SettingsTVMetrics(true, 0, 0).TitleFontSize
+				weight = s.Semibold
+			} else if rc.indent {
+				titleSize = 12.5
+			}
+			return s.Of(s.FontSize(titleSize), s.FontWeight(weight), s.TextColor(rc.sc().textPrimary))
+		}))
+		if desc != nil {
+			ui.Show(func() bool { return desc() != "" }, func() {
+				ui.Text(desc).Style(s.LineHeight(1.42), s.Dynamic(func() s.Attr {
+					descSize := float32(11.5)
+					if rc.embedded {
+						descSize = 12
+					}
+					if rc.isBigScreen() {
+						descSize = SettingsTVMetrics(true, 0, 0).DescFontSize
+					}
+					return s.Of(s.FontSize(descSize), s.TextColor(rc.sc().textSecondary))
+				}))
+			})
+		}
+	})
+}
+
+func renderSettingsBlock(rc *renderCtx, item *Item, body func(*renderCtx)) {
+	padLeft := settingsRowLeftPad(rc)
+	ui.Column().Style(
+		s.Width(s.Fill),
+		s.Gap(10),
+		s.Dynamic(func() s.Attr {
+			padY := rc.rowPadY()
+			attrs := []s.Attr{s.Padding(padY, rc.cardPadX(), padY, padLeft)}
+			if rc.isHighlighted(item.Title, item.PrefKey) {
+				attrs = append(attrs, s.Background(rc.sc().brand.Alpha(0.12)))
+			}
+			return s.Of(attrs...)
+		}),
+	).Children(func() {
+		if item.Title != "" {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(rc.rowIconGap())).Children(func() {
+				renderSettingsRowLabel(rc, item.Icon, item.Title, func() string { return item.Description })
+			})
+		}
+		if body != nil {
+			if item.Title != "" && !item.fullWidth && !rc.isCompact() && !rc.indent && (item.Icon != "" || rc.iconColumn) {
+				ui.Column().Style(
+					s.Width(s.Fill),
+					s.Padding(0, 0, 0, rc.nestedLeftInset()-padLeft),
+				).Children(func() { body(rc) })
+			} else {
+				body(rc)
+			}
+		}
+	})
 }

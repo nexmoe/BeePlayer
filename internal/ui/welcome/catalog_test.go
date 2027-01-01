@@ -10,6 +10,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
+	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 	"github.com/nexmoe/BeePlayer/internal/vfs"
 )
 
@@ -23,6 +24,7 @@ type catalogCall struct {
 type catalogDetailCall struct {
 	ctx                context.Context
 	id, cursor, anchor string
+	season             int
 	refresh            bool
 	reply              chan CatalogDetailPage
 }
@@ -50,7 +52,10 @@ func (f *fixtureCatalog) CatalogPage(ctx context.Context, id string, req vfs.Cat
 	}
 }
 func (f *fixtureCatalog) CatalogDetail(ctx context.Context, id, cursor, anchor string, refresh bool) (CatalogDetailPage, error) {
-	call := catalogDetailCall{ctx, id, cursor, anchor, refresh, make(chan CatalogDetailPage, 1)}
+	return f.CatalogDetailSeason(ctx, id, 0, cursor, anchor, refresh)
+}
+func (f *fixtureCatalog) CatalogDetailSeason(ctx context.Context, id string, season int, cursor, anchor string, refresh bool) (CatalogDetailPage, error) {
+	call := catalogDetailCall{ctx, id, cursor, anchor, season, refresh, make(chan CatalogDetailPage, 1)}
 	f.detailsRequested <- call
 	select {
 	case <-ctx.Done():
@@ -99,12 +104,18 @@ func TestCatalogLayoutPresetsAndFields(t *testing.T) {
 	a, b := catalogFixtureSource("A", "anim"), catalogFixtureSource("B", "tv")
 	b.Schema.Layout.Slots[pluginui.SlotWelcomeLibraryFilters] = b.Schema.Layout.Slots[pluginui.SlotWelcomeLibraryFilters][:1]
 	l := buildCatalogLayout([]CatalogSource{a, b}, nil, nil, "")
-	if len(l.bindings["shared:anime"]) != 2 || l.options[2].id != "shared:anime" {
+	var gotIDs []string
+	for _, o := range l.options {
+		gotIDs = append(gotIDs, o.id)
+	}
+	if len(l.bindings["shared:anime"]) != 2 || !slices.Equal(gotIDs, []string{"all", "movies", "shared:anime"}) {
 		t.Fatalf("layout: %+v", l.options)
 	}
 	fields := l.controls("shared:anime")
+	hasDecade := func(c catalogControl) bool { return c.Field == "decade" }
 	hasYear := func(c catalogControl) bool { return c.Field == "year" }
-	if !slices.ContainsFunc(fields, hasYear) || len(fields) != 7 {
+	hasRating := func(c catalogControl) bool { return c.Field == "rating" }
+	if !slices.ContainsFunc(fields, hasDecade) || !slices.ContainsFunc(fields, hasYear) || !slices.ContainsFunc(fields, hasRating) || len(fields) != 9 {
 		t.Fatalf("shared controls: %+v", fields)
 	}
 	if slices.ContainsFunc(buildCatalogLayout([]CatalogSource{a, b}, nil, nil, a.ID).controls("shared:anime"), hasYear) {
@@ -115,7 +126,11 @@ func TestCatalogLayoutPresetsAndFields(t *testing.T) {
 	if len(targets) != 1 || targets[0].Request.Category != "category:anim" || targets[0].Request.Query != "One" || targets[0].Request.Sort != "rating" || !slices.Equal(targets[0].Request.Filters["status"], []string{"old", "new"}) {
 		t.Fatalf("bad request %+v", targets)
 	}
-	for _, s := range []catalogSelection{{scope: indexScope}, {scope: "emby"}, {order: SortRecentlyAdded}, {filter: FilterUnwatched}, {filter: FilterOffline}} {
+	for _, s := range []catalogSelection{
+		{scope: indexScope}, {scope: "emby"}, {order: SortRecentlyAdded},
+		{libraryMediaFilters: libraryMediaFilters{filter: FilterUnwatched}},
+		{libraryMediaFilters: libraryMediaFilters{filter: FilterOffline}},
+	} {
 		if got := s.targets(l.bindings["shared:anime"], "private"); len(got) > 0 {
 			t.Fatalf("personal search leaked: %+v", got)
 		}
@@ -141,13 +156,85 @@ func TestCatalogLayoutPresetsAndFields(t *testing.T) {
 	}
 }
 
+func TestLibraryTabsOrderOmitsFavoritesRecentsAndAppendsPlugins(t *testing.T) {
+	optionIDs := func(opts []tvTabOption) []string {
+		ids := make([]string, 0, len(opts))
+		for _, o := range opts {
+			ids = append(ids, o.id)
+		}
+		return ids
+	}
+
+	// 1. Non-catalog fallback path (local + legacy plugin category):
+	//    all, movies, series, videos, [plugin tabs...] (Favorites & Recents live in Me)
+	legacyCard := MediaCard{
+		ID:       "local:1",
+		SourceID: "local",
+		PluginLibrary: &vfs.PluginClassification{
+			Provider:   "org.example/streams",
+			Categories: []vfs.PluginLibraryField{{ID: "live", Label: "电视直播"}},
+		},
+	}
+	w := New(WelcomeDeps{Library: &stubLibrary{cards: []MediaCard{legacyCard}, details: map[string]*MediaDetail{}}})
+	t.Cleanup(w.Close)
+	gotFallback := optionIDs(w.libraryTabs().options)
+	wantFallback := []string{"all", "movies", "series", "videos", pluginCategoryPrefix + "org.example/streams/live"}
+	if !slices.Equal(gotFallback, wantFallback) {
+		t.Fatalf("fallback libraryTabs = %v, want %v", gotFallback, wantFallback)
+	}
+
+	// 2. Mixed local + catalog sources:
+	//    all, movies, series, videos, [plugin tabs...]
+	src := catalogFixtureSource("A", "anim")
+	src.Schema.Catalog.Categories = []string{"movies", "series", "category:anim", "category:shows"}
+	src.Schema.Layout.Slots[pluginui.SlotWelcomeLibraryTabs] = []vfs.LibraryMutation{
+		{Kind: "insert", ID: "anime", Category: "category:anim", Label: "Anime", SharedKey: "anime", Placement: vfs.LibraryPlacement{Position: "after", Anchor: "builtin:welcome.library.tabs.movies"}},
+		{Kind: "insert", ID: "shows", Category: "category:shows", Label: "Shows", SharedKey: "shows"},
+	}
+	mixed := buildCatalogLayout([]CatalogSource{src}, []MediaCard{legacyCard}, nil, "")
+	gotMixed := optionIDs(mixed.options)
+	wantMixed := []string{"all", "movies", "series", "videos", pluginCategoryPrefix + "org.example/streams/live", "shared:anime", "shared:shows"}
+	if !slices.Equal(gotMixed, wantMixed) {
+		t.Fatalf("mixed buildCatalogLayout = %v, want %v", gotMixed, wantMixed)
+	}
+
+	// 3. Catalog-only (no videos tab):
+	//    all, movies, series, [plugin tabs...]
+	catalogOnly := buildCatalogLayout([]CatalogSource{src}, nil, nil, "")
+	gotCatalogOnly := optionIDs(catalogOnly.options)
+	wantCatalogOnly := []string{"all", "movies", "series", "shared:anime", "shared:shows"}
+	if !slices.Equal(gotCatalogOnly, wantCatalogOnly) {
+		t.Fatalf("catalog-only buildCatalogLayout = %v, want %v", gotCatalogOnly, wantCatalogOnly)
+	}
+
+	// 4. Empty preset without an "all" tab keeps only custom plugin tabs (no Favorites/Recents injected).
+	noAll := CatalogSource{
+		ID: "C", Name: "Feed C", Provider: "org.example/custom", Browse: true,
+		Schema: vfs.PluginLibrarySchema{
+			Layout: &vfs.LibraryLayout{
+				Preset: "empty",
+				Slots: map[string][]vfs.LibraryMutation{
+					pluginui.SlotWelcomeLibraryTabs: {
+						{Kind: "insert", ID: "live", Category: "category:live", Label: "Live"},
+					},
+				},
+			},
+		},
+	}
+	gotNoAll := optionIDs(buildCatalogLayout([]CatalogSource{noAll}, nil, nil, "").options)
+	wantNoAll := []string{pluginCategoryPrefix + "org.example/custom/live"}
+	if !slices.Equal(gotNoAll, wantNoAll) {
+		t.Fatalf("no-all buildCatalogLayout = %v, want %v", gotNoAll, wantNoAll)
+	}
+}
+
 func TestLibraryOmitsBuiltInDemoTabs(t *testing.T) {
 	categories := []vfs.PluginLibraryField{
 		{ID: "cinema", Label: "开放电影"},
 		{ID: "hls", Label: "HLS"},
 		{ID: "live", Label: "电视直播"},
 	}
-	for _, provider := range []string{"org.beeplayer.openstream/openstream", "org.beeplayer.opencinema/opencinema", "org.example/streams"} {
+	for _, provider := range []string{"org.beeplayer.opencinema/opencinema", "org.example/streams"} {
 		t.Run(provider, func(t *testing.T) {
 			want := 1
 			if provider == "org.example/streams" {
@@ -174,7 +261,7 @@ func TestLibraryOmitsBuiltInDemoTabs(t *testing.T) {
 }
 
 func TestCatalogSharedSearchAndSlotNarrow(t *testing.T) {
-	w, f, tt := catalogFixture(t, 390, []CatalogSource{catalogFixtureSource("A", "anim"), catalogFixtureSource("B", "tv")}, nil)
+	w, f, tt := catalogFixture(t, 480, []CatalogSource{catalogFixtureSource("A", "anim"), catalogFixtureSource("B", "tv")}, nil)
 	r1, r2 := nextCatalogCall(t, f.requests), nextCatalogCall(t, f.requests)
 	if err := tt.Click("Anime"); err != nil {
 		t.Fatal(err)
@@ -225,6 +312,8 @@ func TestCatalogSharedSearchAndSlotNarrow(t *testing.T) {
 }
 
 func TestCatalogPageRetryScrollAndReload(t *testing.T) {
+	// user browses the library without a refresh button and can retry a failed page.
+	// Given local and online titles in the same library.
 	w, f, tt := catalogFixture(t, 1080, []CatalogSource{catalogFixtureSource("A", "anim")}, []MediaCard{{ID: "local", Title: "Local", SourceID: "nas", Kind: MediaMovie}})
 	first := nextCatalogCall(t, f.requests)
 	if !tt.HasText("Local") {
@@ -234,8 +323,15 @@ func TestCatalogPageRetryScrollAndReload(t *testing.T) {
 	for i := range 24 {
 		p.Items = append(p.Items, MediaCard{ID: fmt.Sprintf("catalog:%d", i), SourceID: "A", Title: fmt.Sprintf("Film %d", i), Kind: MediaMovie})
 	}
+	// When the first online page loads.
 	first.reply <- p
 	waitUntilWelcome(t, tt, func() bool { return tt.HasText("Film 21") }, "online cards")
+	// Then the library offers search and Add Source without manual refresh.
+	findUnclipped(t, tt, "Library Search Bar")
+	findUnclipped(t, tt, "Add Source")
+	if _, ok := tt.Find("Refresh catalog"); ok {
+		t.Error("unexpected refresh button in the library")
+	}
 	if len(f.detailsRequested) > 0 {
 		t.Fatal("preloaded details")
 	}
@@ -280,19 +376,19 @@ func TestCatalogPageRetryScrollAndReload(t *testing.T) {
 	assertReactiveClean(t, tt)
 }
 
-func TestCatalogDetailOnDemand(t *testing.T) {
+func TestCatalogDetailAutomaticallyLoadsAllEpisodePages(t *testing.T) {
 	w, f, tt := catalogFixture(t, 1080, []CatalogSource{catalogFixtureSource("A", "anim")}, nil)
 	card := MediaCard{ID: "catalog:1", Title: "One Piece", SourceID: "A", Kind: MediaSeries}
 	first := nextCatalogCall(t, f.requests)
 	first.reply <- CatalogPage{Items: []MediaCard{card}}
 	waitUntilWelcome(t, tt, func() bool { return tt.HasText(card.Title) }, "catalog card")
-	f.details[card.ID] = &MediaDetail{MediaCard: card, RemotePath: "season2/9"}
+	f.details[card.ID] = &MediaDetail{MediaCard: card, RemotePath: "season2/1243"}
 	if err := tt.Click(card.Title); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	req := nextCatalogCall(t, f.detailsRequested)
-	if req.anchor != "season2/9" {
+	if req.anchor != "season2/1243" {
 		t.Fatalf("missing resume anchor %q", req.anchor)
 	}
 	close(req.reply)
@@ -305,11 +401,50 @@ func TestCatalogDetailOnDemand(t *testing.T) {
 	if !req.refresh {
 		t.Fatal("retry did not bypass cached detail")
 	}
-	ep := Episode{ID: "ep9", Title: "Arrival", SeasonNum: 2, EpisodeNum: 9, RemotePath: req.anchor, PlayURL: "default", Versions: []MediaVersion{{Label: "A", PlayURL: "first"}, {Label: "B", PlayURL: "second"}}}
-	req.reply <- CatalogDetailPage{Detail: MediaDetail{MediaCard: card, Seasons: []Season{{Number: 2, Episodes: []Episode{ep}}}}, NextCursor: "s2"}
-	waitUntilWelcome(t, tt, func() bool { return tt.HasText("More episodes") }, "episode cursor")
+	ep := Episode{ID: "ep1243", Title: "Arrival", SeasonNum: 2, EpisodeNum: 1243, RemotePath: req.anchor, PlayURL: "default", Versions: []MediaVersion{{Label: "A", PlayURL: "first"}, {Label: "B", PlayURL: "second"}}}
+	page := func(cursor string, episodes ...Episode) CatalogDetailPage {
+		return CatalogDetailPage{Detail: MediaDetail{MediaCard: card, Seasons: []Season{{Number: 2, Episodes: episodes}}}, NextCursor: cursor}
+	}
+	// The anchor resolves straight to the final page.
+	req.reply <- page("", ep)
+	start := nextCatalogCall(t, f.detailsRequested)
+	if start.cursor != "" || start.anchor != "" {
+		t.Fatalf("did not restart at the first page: %+v", start)
+	}
+	early := Episode{ID: "ep1", Title: "Departure", SeasonNum: 2, EpisodeNum: 1, RemotePath: "season2/1", PlayURL: "earlier"}
+	firstEpisodes := []Episode{early}
+	for n := 2; n <= largeEpisodeThreshold; n++ {
+		firstEpisodes = append(firstEpisodes, Episode{
+			ID: fmt.Sprintf("ep%d", n), SeasonNum: 2, EpisodeNum: n,
+			RemotePath: fmt.Sprintf("season2/%d", n), PlayURL: "earlier",
+		})
+	}
+	start.reply <- page("s2", firstEpisodes...)
+	more := nextCatalogCall(t, f.detailsRequested)
+	if more.cursor != "s2" || more.anchor != "" {
+		t.Fatalf("wrong episode request %+v", more)
+	}
+	middle := Episode{ID: "ep966", Title: "Crossing", SeasonNum: 2, EpisodeNum: 966, RemotePath: "season2/966", PlayURL: "middle"}
+	firstTwoPages := append(slices.Clone(firstEpisodes), middle)
+	more.reply <- page("s3", firstTwoPages...)
+	last := nextCatalogCall(t, f.detailsRequested)
+	if last.cursor != "s3" || last.anchor != "" {
+		t.Fatalf("wrong final episode request %+v", last)
+	}
+	last.reply <- page("", append(slices.Clone(firstTwoPages), ep)...)
+	waitUntilWelcome(t, tt, func() bool {
+		return tt.HasText("Departure") && tt.HasText("Crossing") && tt.HasText("Arrival")
+	}, "all episode pages")
+	if tt.HasText("More episodes") || tt.HasText("加载更多分集") {
+		t.Fatal("manual pagination button is still visible")
+	}
 	if w.detailSeason.Peek() != 2 {
 		t.Fatal("incorrect season")
+	}
+	w.detailEpisodeQuery.Set("966")
+	tt.Frame()
+	if !tt.HasText("Crossing") || tt.HasText("Departure") || tt.HasText("Arrival") {
+		t.Fatal("episode search did not find the match on an earlier page")
 	}
 	var played string
 	w.OnOpenURL = func(url string) { played = url }
@@ -317,19 +452,26 @@ func TestCatalogDetailOnDemand(t *testing.T) {
 	if played != "default" {
 		t.Fatal("automatic routing should not pin an episode route")
 	}
-	w.episodeRoute.Set("B")
+	pinned := catalogChoiceKey(ep.Versions[1], true)
+	w.episodeRoute.Set(pinned)
 	w.playEpisode(&ep)
 	if played != "second" {
 		t.Fatal("route ignored")
 	}
-	if err := tt.Click("More episodes"); err != nil {
-		t.Fatal(err)
+	played = ""
+	w.playEpisode(&early)
+	if played != "" || w.episodeRoute.Peek() != pinned {
+		t.Fatal("missing pinned source silently opened another route")
 	}
+	w.PopDetail()
 	tt.Frame()
-	more := nextCatalogCall(t, f.detailsRequested)
-	if more.cursor != "s2" || more.anchor != "" {
-		t.Fatalf("wrong episode request %+v", more)
-	}
+	w.OpenDetail(card.ID)
+	tt.Frame()
+	req = nextCatalogCall(t, f.detailsRequested)
+	req.reply <- page("", ep)
+	start = nextCatalogCall(t, f.detailsRequested)
+	start.reply <- page("s2", early)
+	more = nextCatalogCall(t, f.detailsRequested)
 	w.PopDetail()
 	tt.Frame()
 	if more.ctx.Err() == nil || !tt.HasText(card.Title) || len(f.requests) != 0 {
@@ -409,43 +551,64 @@ func TestCatalogSDUIAndSourceScope(t *testing.T) {
 	assertReactiveClean(t, tt)
 }
 
-func TestCatalogMergedOriginSelection(t *testing.T) {
-	local := MediaCard{ID: "local", Title: "Film", SourceName: "My NAS", SourceID: "nas", Kind: MediaMovie, Year: 2020}
-	online := local
-	online.ID = "catalog:1"
-	online.SourceID = "A"
-	online.SourceName = "Feed A"
-	w, f, tt := catalogFixture(t, 1080, []CatalogSource{catalogFixtureSource("A", "animation")}, []MediaCard{local})
-	f.details[local.ID] = &MediaDetail{MediaCard: local}
-	first := nextCatalogCall(t, f.requests)
-	first.reply <- CatalogPage{Items: []MediaCard{online}}
-	waitUntilWelcome(t, tt, func() bool { return len(w.catalogWall.origins[local.ID]) == 2 }, "grouped poster")
-	if err := tt.Click("Film"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if w.detailID.Peek() != local.ID || len(f.detailsRequested) > 0 {
-		t.Fatal("opening primary origin queried another source")
-	}
-	if err := tt.Click("Source"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	tt.Frame()
-	if err := tt.Click("Feed A · Online"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	d := nextCatalogCall(t, f.detailsRequested)
-	if d.id != online.ID {
-		t.Fatal("selector did not switch origin")
-	}
-	d.reply <- CatalogDetailPage{Detail: MediaDetail{MediaCard: online}, UnavailableReason: "No legal playback route"}
-	waitUntilWelcome(t, tt, func() bool { return tt.HasText("No legal playback route") }, "unavailable reason")
-	if _, ok := tt.Find(detailPlayCTALabelForSeason(&MediaDetail{MediaCard: online}, nil)); ok {
-		t.Fatal("showed play button for unavailable work")
-	}
-	assertReactiveClean(t, tt)
+func TestCatalogMergedDetail(t *testing.T) {
+	t.Run("user opens one work and changes playback without switching details", func(t *testing.T) {
+		// Given a film available both locally and online.
+		local := MediaCard{ID: "local", Title: "Film", SourceName: "My NAS", SourceID: "nas", Kind: MediaMovie, Year: 2020}
+		online := local
+		online.ID, online.SourceID, online.SourceName = "catalog:1", "A", "Feed A"
+		w, f, tt := catalogFixture(t, 1080, []CatalogSource{catalogFixtureSource("A", "animation")}, []MediaCard{local})
+		local.PlayURL = "beeplayer-file:local"
+		f.details[local.ID] = &MediaDetail{MediaCard: local, Versions: []MediaVersion{
+			{ID: "local", Label: "Local file", SourceID: local.SourceID, PlayURL: "beeplayer-file:local"},
+			{ID: "online", Label: "Route A", SourceID: online.SourceID, PlayURL: "beeplayer-vfs:online"},
+		}}
+		first := nextCatalogCall(t, f.requests)
+		first.reply <- CatalogPage{Items: []MediaCard{online}}
+		waitUntilWelcome(t, tt, func() bool { return len(w.catalogWall.origins[local.ID]) == 2 }, "grouped poster")
+
+		// When the user opens the grouped poster.
+		if err := tt.Click("Film"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+
+		// Then the playback menu is the only selector, even when the other card was evicted.
+		if _, ok := tt.Find("Source"); ok || tt.HasText("Feed A · Online") {
+			t.Fatal("detail asks the user to choose a source")
+		}
+		if f.restored.ID != online.ID {
+			t.Fatal("the online sibling was not made available for automatic discovery")
+		}
+		if err := tt.Click("Version"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		tt.Frame()
+		if err := tt.Click("Route A"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if w.detailID.Peek() != local.ID || w.detailVersion.Peek() != "online" || len(f.detailsRequested) > 0 {
+			t.Fatal("changing playback reopened the work")
+		}
+		assertReactiveClean(t, tt)
+	})
+
+	t.Run("user sees why a work without a route cannot play", func(t *testing.T) {
+		online := MediaCard{ID: "catalog:1", SourceID: "A", Title: "Film", Kind: MediaMovie}
+		w, f, tt := catalogFixture(t, 1080, []CatalogSource{catalogFixtureSource("A", "animation")}, nil)
+		f.details[online.ID] = &MediaDetail{MediaCard: online}
+		w.OpenDetail(online.ID)
+		tt.Frame()
+		d := nextCatalogCall(t, f.detailsRequested)
+		d.reply <- CatalogDetailPage{Detail: MediaDetail{MediaCard: online}, UnavailableReason: "No legal playback route"}
+		waitUntilWelcome(t, tt, func() bool { return tt.HasText("No legal playback route") }, "unavailable reason")
+		if _, ok := tt.Find(detailPlayCTALabelForSeason(&MediaDetail{MediaCard: online}, nil)); ok {
+			t.Fatal("showed play button for unavailable work")
+		}
+		assertReactiveClean(t, tt)
+	})
 }
 
 func TestCatalogSourceFormScopes(t *testing.T) {
@@ -511,28 +674,20 @@ func TestCatalogEmptyPresetIndexedAndLegacy(t *testing.T) {
 	assertReactiveClean(t, tt)
 }
 
-func TestCatalogRefreshAndMissingEpisode(t *testing.T) {
+func TestCatalogMissingEpisode(t *testing.T) {
 	w, f, tt := catalogFixture(t, 1080, []CatalogSource{catalogFixtureSource("A", "anim")}, nil)
 	first := nextCatalogCall(t, f.requests)
 	card := MediaCard{ID: "catalog:one", Title: "Novel", SourceID: "A", Kind: MediaSeries}
 	first.reply <- CatalogPage{Items: []MediaCard{card}}
-	waitUntilWelcome(t, tt, func() bool { return tt.HasText("Refresh catalog") }, "refresh control")
-	if err := tt.Click("Refresh catalog"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	retry := nextCatalogCall(t, f.requests)
-	if !retry.refresh || retry.req.Cursor != "" {
-		t.Fatal("manual refresh reused a cached page")
-	}
-	retry.reply <- CatalogPage{Items: []MediaCard{card}}
-	waitUntilWelcome(t, tt, func() bool { return tt.HasText("Novel") }, "refreshed page")
+	waitUntilWelcome(t, tt, func() bool { return tt.HasText(card.Title) }, "catalog series")
 	f.details[card.ID] = &MediaDetail{MediaCard: card, RemotePath: "removed"}
 	w.OpenDetail(card.ID)
 	tt.Frame()
 	d := nextCatalogCall(t, f.detailsRequested)
 	det := MediaDetail{MediaCard: card, RemotePath: "removed", Seasons: []Season{{Number: 1, Episodes: []Episode{{ID: "first", SeasonNum: 1, EpisodeNum: 1, Title: "A", PlayURL: "wrong", RemotePath: "1"}}}}}
 	d.reply <- CatalogDetailPage{Detail: det}
+	start := nextCatalogCall(t, f.detailsRequested)
+	start.reply <- CatalogDetailPage{Detail: det}
 	waitUntilWelcome(t, tt, func() bool { return tt.HasText("Previous episode unavailable") }, "missing episode warning")
 	if _, ok := tt.Find(detailPlayCTALabelForSeason(&det, &det.Seasons[0])); ok {
 		t.Fatal("missing episode enabled default playback")
@@ -591,7 +746,7 @@ func TestCatalogSubscriptionRecoveryInEditForm(t *testing.T) {
 		t.Fatalf("missing recovery help: %v", tt.Texts())
 	}
 	w.closeSourceModal()
-	w.openAddSourceModal()
+	w.openAddSourceModalForKind(SourceLocal)
 	tt.Frame()
 	if tt.HasText(item.LastError) {
 		t.Fatal("editing status leaked into add-source dialog")
@@ -629,6 +784,259 @@ func TestCatalogCloseAndScopeRemoval(t *testing.T) {
 	w.Close()
 	if active.ctx.Err() == nil {
 		t.Fatal("closing the window left a query running")
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestCatalogDetailMultiSeasonLazyLoad(t *testing.T) {
+	src := catalogFixtureSource("os", "shows")
+	w, f, tt := catalogFixture(t, 1280, []CatalogSource{src}, nil)
+	nextCatalogCall(t, f.requests)
+
+	card := MediaCard{
+		ID: "catalog:os:douban:37090480", CatalogID: "catalog:os:douban:37090480", CatalogItemID: "douban:37090480",
+		CatalogRevision: 1, SourceID: src.ID, SourceName: src.Name, Kind: MediaSeries, Title: "十三邀 第九季", Year: 2026,
+	}
+	f.details[card.ID] = &MediaDetail{MediaCard: card}
+	w.OpenDetail(card.ID)
+	tt.Frame()
+
+	first := nextCatalogCall(t, f.detailsRequested)
+	if first.season != 0 {
+		t.Fatalf("expected initial season 0, got %d", first.season)
+	}
+	s9Ep := Episode{ID: "ep9-1", SeasonNum: 9, EpisodeNum: 1, Title: "第01集", PlayURL: "beeplayer-vfs:?s=9&e=1", RemotePath: "catalog/douban:37090480/ep-1"}
+	first.reply <- CatalogDetailPage{
+		DefaultSeason: 9,
+		Detail: MediaDetail{
+			MediaCard: MediaCard{ID: card.ID, CatalogID: card.ID, SourceID: src.ID, SourceName: src.Name, Kind: MediaSeries, Title: "十三邀", Year: 2026},
+			Seasons: []Season{
+				{Number: 1, DisplayTitle: "十三邀 第一季", Year: 2016, CatalogUnloaded: true},
+				{Number: 8, DisplayTitle: "十三邀 第八季", Year: 2024, CatalogUnloaded: true},
+				{Number: 9, DisplayTitle: "十三邀 第九季", Year: 2026, Overview: "第九季简介", Episodes: []Episode{s9Ep}},
+			},
+		},
+	}
+	waitUntilWelcome(t, tt, func() bool { return tt.HasText("十三邀 第九季") && w.detailSeason.Peek() == 9 }, "season 9 default")
+	if tt.HasText("Season 0") || tt.HasText("第 0 季") {
+		t.Fatal("unexpected Season 0 tab")
+	}
+
+	// Switch to Season 8 and verify lazy season request & hero update.
+	tab8 := "Season 8"
+	if !tt.HasText(tab8) {
+		tab8 = "第 8 季"
+	}
+	if err := tt.Click(tab8); err != nil {
+		t.Fatalf("click %q: %v", tab8, err)
+	}
+	tt.Frame()
+	second := nextCatalogCall(t, f.detailsRequested)
+	if second.season != 8 {
+		t.Fatalf("expected lazy load for season 8, got %d", second.season)
+	}
+	s8Ep := Episode{ID: "ep8-1", SeasonNum: 8, EpisodeNum: 1, Title: "许知远重访许倬云", PlayURL: "beeplayer-vfs:?s=8&e=1", RemotePath: "catalog/douban:36969257/ep-1"}
+	s8Page := CatalogDetailPage{
+		DefaultSeason: 9,
+		NextCursor:    "season-8-next",
+		Detail: MediaDetail{
+			MediaCard: MediaCard{ID: card.ID, CatalogID: card.ID, SourceID: src.ID, SourceName: src.Name, Kind: MediaSeries, Title: "十三邀", Year: 2026},
+			Seasons: []Season{
+				{Number: 1, DisplayTitle: "十三邀 第一季", Year: 2016, CatalogUnloaded: true},
+				{Number: 8, DisplayTitle: "十三邀 第八季", Year: 2024, Overview: "第八季简介", Episodes: []Episode{s8Ep}},
+				{Number: 9, DisplayTitle: "十三邀 第九季", Year: 2026, Overview: "第九季简介", Episodes: []Episode{s9Ep}},
+			},
+		},
+	}
+	second.reply <- s8Page
+	next := nextCatalogCall(t, f.detailsRequested)
+	if next.season != 8 || next.cursor != s8Page.NextCursor {
+		t.Fatalf("unexpected next request for Season 8: %+v", next)
+	}
+	next.reply <- s8Page
+	waitUntilWelcome(t, tt, func() bool { return tt.HasText("Retry") && tt.HasText("1. 许知远重访许倬云") }, "cyclic cursor error with partial episodes")
+	if err := tt.Click("Retry"); err != nil {
+		t.Fatal(err)
+	}
+	retry := nextCatalogCall(t, f.detailsRequested)
+	if retry.season != 8 || retry.cursor != "" || !retry.refresh {
+		t.Fatalf("unexpected retry for Season 8: %+v", retry)
+	}
+	retry.reply <- s8Page
+	next = nextCatalogCall(t, f.detailsRequested)
+	lastPage := s8Page
+	lastPage.NextCursor = ""
+	lastPage.Detail.Seasons = slices.Clone(s8Page.Detail.Seasons)
+	lastPage.Detail.Seasons[1].Episodes = []Episode{s8Ep, {ID: "ep8-2", SeasonNum: 8, EpisodeNum: 2, Title: "重逢", PlayURL: "beeplayer-vfs:?s=8&e=2"}}
+	next.reply <- lastPage
+	waitUntilWelcome(t, tt, func() bool {
+		return tt.HasText("十三邀 第八季") && tt.HasText("第八季简介") && tt.HasText("1. 许知远重访许倬云") && tt.HasText("2. 重逢") && !tt.HasText("Retry")
+	}, "season 8 loaded")
+	assertReactiveClean(t, tt)
+}
+
+func TestCatalogDetailLoadingCapsuleAlignsSpinnerAndText(t *testing.T) {
+	tt := ui.NewTester(func() {
+		renderDetailActionLoadingSkeleton(nil, false, func() studio.Colors { return studio.LightColors }, "Loading…")
+	}, 360, 80)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+
+	spinner, ok := tt.AccessByRole(ui.RoleProgress, "")
+	if !ok {
+		t.Fatal("missing loading spinner")
+	}
+	text := findUnclipped(t, tt, "Catalog Detail Status")
+	icon := spinner.UnclippedBounds
+	if icon.X+icon.W >= text.X {
+		t.Fatalf("spinner must be to the left of the loading text: spinner=%+v text=%+v", icon, text)
+	}
+	assertDIPNear(t, "loading text center Y", text.Y+text.H/2, icon.Y+icon.H/2, 1)
+}
+
+func TestCatalogDetailZeroCLS(t *testing.T) {
+	src := catalogFixtureSource("os", "shows")
+	w, f, tt := catalogFixture(t, 1280, []CatalogSource{src}, nil)
+	nextCatalogCall(t, f.requests)
+
+	// Preview card mirrors a Douban search/ranking card: no overview, no seasons yet, already has top cast.
+	card := MediaCard{
+		ID: "catalog:os:douban:37090480", CatalogID: "catalog:os:douban:37090480", CatalogItemID: "douban:37090480",
+		CatalogRevision: 1, SourceID: src.ID, SourceName: src.Name, Kind: MediaSeries, Title: "十三邀 第九季", Year: 2026,
+		Genres: []string{"纪录片", "历史", "脱口秀"}, Countries: []string{"中国大陆"}, Rating: 8.8,
+	}
+	f.details[card.ID] = &MediaDetail{
+		MediaCard: card,
+		Genres:    card.Genres,
+		Countries: card.Countries,
+		Cast:      []string{"许知远", "姚明", "金国威"},
+	}
+	w.OpenDetail(card.ID)
+	tt.Frame()
+
+	first := nextCatalogCall(t, f.detailsRequested)
+	// Frame 0: Initial loading state must render skeletons for overview, play capsule, route pill, and season/episode shelf.
+	for _, label := range []string{"Detail Overview Skeleton", "Detail Play Loading Capsule", "Detail Route Loading Pill", "Detail Season Section Skeleton", "Detail Episodes Skeleton"} {
+		if _, ok := tt.Find(label); !ok {
+			t.Fatalf("missing loading skeleton %q", label)
+		}
+	}
+	mustBounds := func(label string) (float32, float32, float32, float32) {
+		t.Helper()
+		el, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("missing element %q", label)
+		}
+		return el.X, el.Y, el.W, el.H
+	}
+	favLabel := "Favorite"
+	if _, ok := tt.Find(favLabel); !ok {
+		favLabel = "收藏"
+	}
+	_, titleY0, _, _ := mustBounds("Detail Hero Title")
+	_, actionsY0, _, _ := mustBounds("Detail Hero Actions")
+	favX0, favY0, _, _ := mustBounds(favLabel)
+	_, castY0, _, _ := mustBounds("Detail Cast Row")
+
+	// Frame 1: Full Season 9 detail arrives (3-line overview, Play CTA + route selector, 9 seasons, 3 episodes).
+	s9Ep := Episode{
+		ID: "ep9-1", SeasonNum: 9, EpisodeNum: 1, Title: "第01集",
+		PlayURL: "beeplayer-vfs:?s=9&e=1", RemotePath: "catalog/douban:37090480/ep-1",
+		Versions: []MediaVersion{{ID: "v1", Label: "量子资源", PlayURL: "beeplayer-vfs:?s=9&e=1&r=1"}, {ID: "v2", Label: "非凡资源", PlayURL: "beeplayer-vfs:?s=9&e=1&r=2"}},
+	}
+	s9Overview := "第九季迎来崭新的开始。在时代巨变中，尝试打破思想的悬浮，深入世界粗砺而真实的肌理。许知远与那些对时代持有独特见解的嘉宾同行，在具体的行动中辨认方向。"
+	first.reply <- CatalogDetailPage{
+		DefaultSeason: 9,
+		Detail: MediaDetail{
+			MediaCard: MediaCard{ID: card.ID, CatalogID: card.ID, SourceID: src.ID, SourceName: src.Name, Kind: MediaSeries, Title: "十三邀", Year: 2026, Rating: 8.8},
+			Genres:    card.Genres,
+			Countries: card.Countries,
+			Cast:      []string{"许知远", "姚明", "金国威"},
+			Seasons: []Season{
+				{Number: 1, DisplayTitle: "十三邀 第一季", Year: 2016, CatalogUnloaded: true},
+				{Number: 8, DisplayTitle: "十三邀 第八季", Year: 2024, CatalogUnloaded: true},
+				{Number: 9, DisplayTitle: "十三邀 第九季", Year: 2026, Overview: s9Overview, Episodes: []Episode{s9Ep}},
+			},
+		},
+	}
+	waitUntilWelcome(t, tt, func() bool { return tt.HasText("十三邀 第九季") && !tt.HasText("Detail Episodes Skeleton") }, "season 9 loaded")
+
+	_, titleY1, _, _ := mustBounds("Detail Hero Title")
+	_, actionsY1, _, _ := mustBounds("Detail Hero Actions")
+	favX1, favY1, _, _ := mustBounds(favLabel)
+	_, castY1, _, _ := mustBounds("Detail Cast Row")
+
+	absDiff := func(a, b float32) float32 {
+		if a > b {
+			return a - b
+		}
+		return b - a
+	}
+	if d := absDiff(titleY0, titleY1); d > 24 {
+		t.Errorf("Hero Title shifted vertically on load: before=%.1f after=%.1f (delta=%.1f)", titleY0, titleY1, d)
+	}
+	if d := absDiff(actionsY0, actionsY1); d > 24 {
+		t.Errorf("Hero Actions shifted vertically on load: before=%.1f after=%.1f (delta=%.1f)", actionsY0, actionsY1, d)
+	}
+	if d := absDiff(favX0, favX1); d > 40 {
+		t.Errorf("Favorite button shifted horizontally on load: before=%.1f after=%.1f (delta=%.1f)", favX0, favX1, d)
+	}
+	if d := absDiff(favY0, favY1); d > 24 {
+		t.Errorf("Favorite button shifted vertically on load: before=%.1f after=%.1f (delta=%.1f)", favY0, favY1, d)
+	}
+	if d := absDiff(castY0, castY1); d > 24 {
+		t.Errorf("Cast Row shifted vertically on load: before=%.1f after=%.1f (delta=%.1f)", castY0, castY1, d)
+	}
+
+	// Frame 2: Switch to unloaded Season 8 — episode shelf & overview skeletons keep Cast Row & Favorite button locked in place!
+	tab8 := "Season 8"
+	if !tt.HasText(tab8) {
+		tab8 = "第 8 季"
+	}
+	if err := tt.Click(tab8); err != nil {
+		t.Fatalf("click %q: %v", tab8, err)
+	}
+	tt.Frame()
+	second := nextCatalogCall(t, f.detailsRequested)
+	if _, ok := tt.Find("Detail Episodes Skeleton"); !ok {
+		t.Fatal("expected episode skeleton while lazy-loading Season 8")
+	}
+	if _, ok := tt.Find("Detail Overview Skeleton"); !ok {
+		t.Fatal("expected overview skeleton while lazy-loading Season 8")
+	}
+	favX2, _, _, _ := mustBounds(favLabel)
+	_, castY2, _, _ := mustBounds("Detail Cast Row")
+	if d := absDiff(favX1, favX2); d > 40 {
+		t.Errorf("Favorite button shifted horizontally during season switch: before=%.1f during=%.1f (delta=%.1f)", favX1, favX2, d)
+	}
+	if d := absDiff(castY1, castY2); d > 24 {
+		t.Errorf("Cast Row shifted vertically during season switch: before=%.1f during=%.1f (delta=%.1f)", castY1, castY2, d)
+	}
+
+	// Frame 3: Season 8 finishes loading.
+	s8Ep := Episode{
+		ID: "ep8-1", SeasonNum: 8, EpisodeNum: 1, Title: "第01集",
+		PlayURL: "beeplayer-vfs:?s=8&e=1", RemotePath: "catalog/douban:36969257/ep-1",
+		Versions: []MediaVersion{{ID: "v81", Label: "量子资源", PlayURL: "beeplayer-vfs:?s=8&e=1&r=1"}, {ID: "v82", Label: "非凡资源", PlayURL: "beeplayer-vfs:?s=8&e=1&r=2"}},
+	}
+	second.reply <- CatalogDetailPage{
+		DefaultSeason: 9,
+		Detail: MediaDetail{
+			MediaCard: MediaCard{ID: card.ID, CatalogID: card.ID, SourceID: src.ID, SourceName: src.Name, Kind: MediaSeries, Title: "十三邀", Year: 2026, Rating: 8.8},
+			Genres:    card.Genres,
+			Countries: card.Countries,
+			Cast:      []string{"许知远", "姚明", "金国威"},
+			Seasons: []Season{
+				{Number: 1, DisplayTitle: "十三邀 第一季", Year: 2016, CatalogUnloaded: true},
+				{Number: 8, DisplayTitle: "十三邀 第八季", Year: 2024, Overview: s9Overview, Episodes: []Episode{s8Ep}},
+				{Number: 9, DisplayTitle: "十三邀 第九季", Year: 2026, Overview: s9Overview, Episodes: []Episode{s9Ep}},
+			},
+		},
+	}
+	waitUntilWelcome(t, tt, func() bool { return tt.HasText("十三邀 第八季") && !tt.HasText("Detail Episodes Skeleton") }, "season 8 loaded")
+	_, castY3, _, _ := mustBounds("Detail Cast Row")
+	if d := absDiff(castY2, castY3); d > 24 {
+		t.Errorf("Cast Row shifted vertically after season 8 loaded: during=%.1f after=%.1f (delta=%.1f)", castY2, castY3, d)
 	}
 	assertReactiveClean(t, tt)
 }

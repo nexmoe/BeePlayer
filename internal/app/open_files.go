@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/egoist/mygo"
+	"github.com/nexmoe/BeePlayer/internal/compat"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/player"
@@ -59,8 +60,8 @@ func isDroppedSubtitleFile(path string) bool {
 }
 
 func isPluginDirPath(path string) bool {
-	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(strings.TrimSpace(path)), "."))
-	return ext == "beeplugin" || ext == "iinaplugin"
+	ext := strings.ToLower(filepath.Ext(strings.TrimSpace(path)))
+	return ext == ".beeplugin" || ext == compat.LegacyBundleExtension
 }
 
 func expandLocalMediaDir(dir string) []string {

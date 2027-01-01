@@ -429,6 +429,8 @@ func (m *MiniPlayerWindow) Show() *mygo.Window {
 		w.Focus()
 		return w
 	}
+	m.mu.Unlock()
+
 	h := m.targetHeightForWidth(DefaultWidth)
 	onTop := m.alwaysOnTop.Peek()
 	w := mygo.NewWindow(mygo.WindowOptions{
@@ -444,10 +446,9 @@ func (m *MiniPlayerWindow) Show() *mygo.Window {
 		StateKey:          "beeplayer.miniplayer",
 		Content:           ui.View(m.View),
 	})
+	m.mu.Lock()
 	m.win = w
 	m.mu.Unlock()
-
-	m.syncWindowHeight()
 
 	if m.core != nil && m.core.Info != nil {
 		m.core.Info.Update(func(sn *player.Snapshot) { sn.InMiniPlayer = true })
@@ -463,6 +464,7 @@ func (m *MiniPlayerWindow) Show() *mygo.Window {
 			m.core.Info.Update(func(sn *player.Snapshot) { sn.InMiniPlayer = false })
 		}
 	})
+	m.syncWindowHeight()
 	return w
 }
 

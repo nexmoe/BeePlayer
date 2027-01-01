@@ -1,9 +1,12 @@
 package app
 
 import (
+	"context"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -13,6 +16,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/library"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/ui/welcome"
+	"github.com/nexmoe/BeePlayer/internal/vfs"
 )
 
 func TestResolveVFSPlaybackMergesLocalOriginSidecarsForOfflineCopy(t *testing.T) {
@@ -387,5 +391,69 @@ func TestWriteMediaProgressSkipsRoutineMidPlaybackRefresh(t *testing.T) {
 	}))
 	if got := notifies.Load(); got != 5 {
 		t.Fatalf("starting a previously played episode sent %d total notifications, want 5", got)
+	}
+}
+
+func TestBuildTrackedMediaStableMediaKey(t *testing.T) {
+	ctx := t.Context()
+	a := newV2App(t, t.TempDir())
+	checkPluginE2E(t, a.ensureMediaPlatform())
+
+	// 1. Remote plugin source with changing transient stream URLs must keep a stable origin file ID.
+	var call atomic.Int32
+	ps, err := vfs.NewPluginSource(vfs.PluginSourceOptions{
+		ID:   "test.catalog",
+		Name: "OnlineCatalog",
+		List: func(context.Context, string) ([]vfs.Entry, error) { return nil, nil },
+		Stat: func(context.Context, string) (vfs.Entry, error) { return vfs.Entry{Name: "第965集"}, nil },
+		ResolveStream: func(context.Context, string) (vfs.PluginStream, error) {
+			n := call.Add(1)
+			return vfs.PluginStream{
+				URL:    fmt.Sprintf("https://cdn-%d.example.com/ep-965/index.m3u8?sig=%d", n, n),
+				Direct: true,
+				Format: "hls",
+			}, nil
+		},
+		AllowsURL: func(raw string) bool { return strings.HasPrefix(raw, "https://cdn-") },
+	})
+	checkPluginE2E(t, err)
+	checkPluginE2E(t, a.VFSRegistry.Register(ps))
+
+	remoteFile := library.MediaFile{SourceID: ps.ID(), Path: "anime/conan/ep-965"}
+	wantRemoteKey := library.MediaFileID(ps.ID(), remoteFile.Path)
+
+	m1, err := a.buildTrackedMedia(ctx, remoteFile)
+	checkPluginE2E(t, err)
+	defer m1.Close()
+	m2, err := a.buildTrackedMedia(ctx, remoteFile)
+	checkPluginE2E(t, err)
+	defer m2.Close()
+
+	if m1.URL == m2.URL {
+		t.Fatalf("expected different transient URLs, both were %q", m1.URL)
+	}
+	if m1.MediaKey != wantRemoteKey || m2.MediaKey != wantRemoteKey {
+		t.Fatalf("remote MediaKey = (%q, %q), want %q", m1.MediaKey, m2.MediaKey, wantRemoteKey)
+	}
+
+	// 2. Local library source keeps the canonical local filesystem path so Library and Finder opens share chats.
+	disableV2BuiltinMetadata(t, a)
+	localDir := t.TempDir()
+	localPath := filepath.Join(localDir, "talk.mp4")
+	checkPluginE2E(t, os.WriteFile(localPath, []byte("fixture"), 0600))
+	wantLocalPath, err := filepath.EvalSymlinks(localPath)
+	checkPluginE2E(t, err)
+	localSrc, err := (welcomeSources{welcomeBridge{app: a}}).AddSource(welcome.SourceConfig{
+		Kind:      welcome.SourceLocal,
+		Name:      "VidBee",
+		LocalPath: localDir,
+	})
+	checkPluginE2E(t, err)
+
+	mLocal, err := a.buildTrackedMedia(ctx, library.MediaFile{SourceID: localSrc.ID, Path: "talk.mp4"})
+	checkPluginE2E(t, err)
+	defer mLocal.Close()
+	if mLocal.MediaKey != wantLocalPath {
+		t.Fatalf("local MediaKey = %q, want %q", mLocal.MediaKey, wantLocalPath)
 	}
 }

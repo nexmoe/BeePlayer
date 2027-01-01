@@ -86,7 +86,7 @@ func TestResponsiveCompactNavigationAndBack(t *testing.T) {
 			}
 
 			// Group headers and categories are visible on Level 1.
-			for _, label := range []string{"General", "Media & Sync", "Playback", "Video", "Audio"} {
+			for _, label := range []string{"General", "Library", "Playback", "Video", "Audio"} {
 				if !tt.HasText(label) {
 					t.Errorf("expected Level 1 to display %q", label)
 				}

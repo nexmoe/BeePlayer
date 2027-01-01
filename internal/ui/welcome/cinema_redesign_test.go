@@ -2,12 +2,14 @@ package welcome
 
 import (
 	"context"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -116,17 +118,23 @@ func TestHomeExpandingShowcaseAndDetailSidebarHiddenLeftAlignment(t *testing.T) 
 	card1 := findButtonUnclipped(t, tt, "Continue Severance")
 	card2 := findButtonUnclipped(t, tt, "Continue LocalClip.mp4")
 
-	assertDIPNear(t, "home.hero.X", hero.X, SidebarRailWidth, tol)
+	assertDIPNear(t, "home.hero.X", hero.X, 0, tol)
 	assertDIPNear(t, "home.hero.Y", hero.Y, 0, tol)
-	assertDIPNear(t, "home.hero.W", hero.W, 1200-SidebarRailWidth, 1.0)
+	assertDIPNear(t, "home.hero.W", hero.W, 1200, 1.0)
 	assertDIPNear(t, "home.spotTitle.X", spotTitle.X, wantHomeX, tol)
-	if spotTitle.Y < 110 {
-		t.Errorf("expected generous top whitespace above Spotlight Title (Y >= 110), got %.1f", spotTitle.Y)
+	if spotTitle.Y < 170 {
+		t.Errorf("expected generous top whitespace above Spotlight Title (Y >= 170), got %.1f", spotTitle.Y)
 	}
 	assertDIPNear(t, "home.contHeading.X", contHeading.X, wantHomeX, tol)
 	assertDIPNear(t, "home.card1.X", card1.X, wantHomeX, tol)
-	assertDIPNear(t, "home.card1.expandedW", card1.W, 332, 1.5)
-	assertDIPNear(t, "home.card2.collapsedW", card2.W, 130, 1.5)
+	assertDIPNear(t, "home.card1.expandedW", card1.W, 395, 1.5)
+	assertDIPNear(t, "home.card2.collapsedW", card2.W, 148, 1.5)
+
+	// Continue Watching cover height (and collapsed 2:3 width) must match the poster-wall cover below.
+	posterThumb := findUnclipped(t, tt, "Poster Thumb Dune: Part Two")
+	assertDIPNear(t, "home.card1.heightMatchesPoster", card1.H, posterThumb.H, 1.0)
+	assertDIPNear(t, "home.card2.heightMatchesPoster", card2.H, posterThumb.H, 1.0)
+	assertDIPNear(t, "home.card2.widthMatchesPoster", card2.W, posterThumb.W, 1.0)
 
 	// Home must NOT render the old Spotlight Showcase Heading or multi-row tabbed Home Poster Wall Grid.
 	if _, exists := tt.Find("Spotlight Showcase Heading"); exists {
@@ -156,8 +164,8 @@ func TestHomeExpandingShowcaseAndDetailSidebarHiddenLeftAlignment(t *testing.T) 
 
 	card1After := findButtonUnclipped(t, tt, "Continue Severance")
 	card2After := findButtonUnclipped(t, tt, "Continue LocalClip.mp4")
-	assertDIPNear(t, "home.card1.collapsedAfter", card1After.W, 130, 1.5)
-	assertDIPNear(t, "home.card2.expandedAfter", card2After.W, 332, 1.5)
+	assertDIPNear(t, "home.card1.collapsedAfter", card1After.W, 148, 1.5)
+	assertDIPNear(t, "home.card2.expandedAfter", card2After.W, 395, 1.5)
 
 	// Home must NOT render numeric rank badges ("01", "02") on Continue cards.
 	if tt.HasExactText("01") || tt.HasExactText("02") {
@@ -183,6 +191,37 @@ func TestHomeExpandingShowcaseAndDetailSidebarHiddenLeftAlignment(t *testing.T) 
 	if _, ok := tt.Find("Continue Episode Severance"); !ok {
 		t.Fatal("expected expanded Continue Watching series card to display Continue Episode Severance")
 	}
+
+	// Home horizontal shelves span full width [0..1200] so scrolling left glides cards
+	// smoothly underneath the floating sidebar rail (X < SidebarRailWidth).
+	recentShelf := findUnclipped(t, tt, "Recently Added Row")
+	assertDIPNear(t, "home.recentShelf.X", recentShelf.X, 0, tol)
+	assertDIPNear(t, "home.recentShelf.W", recentShelf.W, 1200, 1.0)
+	// Ensure enough cards exist in Recently Added Row to scroll past SidebarRailWidth.
+	for i := 0; i < 8; i++ {
+		lib.mu.Lock()
+		lib.cards = append(lib.cards, MediaCard{
+			ID: fmt.Sprintf("extra-scroll-%d", i), Title: fmt.Sprintf("Extra Film %d", i),
+			Kind: MediaMovie, Year: 2024, AddedAt: time.Now().Add(-time.Duration(i+10) * time.Minute),
+		})
+		lib.mu.Unlock()
+	}
+	w.Refresh()
+	tt.Frame()
+	tt.Frame()
+	recentScroll := w.scrollFor("shelf:home:recently-added")
+	if recentScroll.MaxX() <= 0 {
+		t.Fatalf("expected Recently Added shelf MaxX > 0 for scroll test, got %.1f", recentScroll.MaxX())
+	}
+	recentScroll.ScrollTo(140, 0)
+	tt.Frame()
+	scrolledPoster := findButtonUnclipped(t, tt, "Dune: Part Two")
+	if scrolledPoster.X >= SidebarRailWidth {
+		t.Errorf("expected horizontally scrolled Home poster to pass underneath floating sidebar (X < %.1f), got %.1f (scrollX=%.1f, maxX=%.1f)",
+			SidebarRailWidth, scrolledPoster.X, recentScroll.X(), recentScroll.MaxX())
+	}
+	recentScroll.ScrollTo(0, 0)
+	tt.Frame()
 
 	// 2. Clicking a Continue Watching card plays DIRECTLY in the player (no detour to Detail).
 	if err := tt.Click("Continue Severance"); err != nil {
@@ -246,13 +285,13 @@ func TestHomeExpandingShowcaseAndDetailSidebarHiddenLeftAlignment(t *testing.T) 
 		t.Fatal("Detail Episode Indicator should be omitted so SxEx does not conflict with Play CTA button")
 	}
 
-	assertDIPNear(t, "detail.hero.X", detHero.X, SidebarRailWidth, tol)
+	assertDIPNear(t, "detail.hero.X", detHero.X, 0, tol)
 	assertDIPNear(t, "detail.hero.Y", detHero.Y, 0, tol)
-	assertDIPNear(t, "detail.hero.W", detHero.W, 1200-SidebarRailWidth, 1.0)
+	assertDIPNear(t, "detail.hero.W", detHero.W, 1200, 1.0)
 	assertDIPNear(t, "detail.back.X (flush with content rail)", detBack.X, wantDetailX, tol)
 	assertDIPNear(t, "detail.title.X", detTitle.X, wantDetailX, tol)
-	if detTitle.Y < 115 {
-		t.Errorf("expected generous top whitespace above Detail Hero Title (Y >= 115), got %.1f", detTitle.Y)
+	if detTitle.Y < 180 {
+		t.Errorf("expected generous top whitespace above Detail Hero Title (Y >= 180), got %.1f", detTitle.Y)
 	}
 	assertDIPNear(t, "detail.meta1.X", detMeta1.X, wantDetailX, tol)
 	assertDIPNear(t, "detail.meta2.X", detMeta2.X, wantDetailX, tol)
@@ -977,6 +1016,110 @@ func TestMergedContinueItemsEnrichesHistoryAndDedupsLocalPath(t *testing.T) {
 	}
 }
 
+func TestMergedContinueItemsDeduplicatesSeriesToMostRecentEpisode(t *testing.T) {
+	tt := ui.NewTester(func() { ui.Box() }, 100, 100)
+	defer tt.Close()
+
+	conan964 := "/Users/demo/Anime/Conan/S01E964.mkv"
+	conan965 := "/Users/demo/Anime/Conan/S01E965.mkv"
+	conan966 := "/Users/demo/Anime/Conan/S01E966.mkv"
+	frieren1 := "/Users/demo/Anime/Frieren/S01E01.mkv"
+	frieren2 := "/Users/demo/Anime/Frieren/S01E02.mkv"
+	hp2 := "/Users/demo/Anime/HP/S01E02.mkv"
+
+	now := time.Now()
+	hist, err := config.OpenHistoryStore("")
+	if err != nil {
+		t.Fatalf("OpenHistoryStore: %v", err)
+	}
+	for _, e := range []model.HistoryEntry{
+		{URL: conan966, Name: "Conan.S01E966.mkv", Progress: 20 * time.Minute, Duration: 24 * time.Minute, Date: now.Add(-time.Minute)},
+		{URL: conan965, Name: "Conan.S01E965.mkv", Progress: 21 * time.Minute, Duration: 24 * time.Minute, Date: now.Add(-20 * time.Minute)},
+		{URL: conan964, Name: "Conan.S01E964.mkv", Progress: 21 * time.Minute, Duration: 24 * time.Minute, Date: now.Add(-40 * time.Minute)},
+		{URL: hp2, Name: "HP.S01E02.mkv", Progress: 5 * time.Minute, Duration: 50 * time.Minute, Date: now.Add(-30 * time.Minute)},
+		// Frieren E02 in History is newer than E01 in Library; E02 should win.
+		{URL: frieren2, Name: "Frieren.S01E02.mkv", Progress: 12 * time.Minute, Duration: 24 * time.Minute, Date: now},
+		{URL: frieren1, Name: "Frieren.S01E01.mkv", Progress: 10 * time.Minute, Duration: 24 * time.Minute, Date: now.Add(-2 * time.Hour)},
+	} {
+		if err := hist.Add(e); err != nil {
+			t.Fatalf("hist.Add: %v", err)
+		}
+	}
+
+	baseLib := &stubLibrary{
+		cont: []ContinueItem{
+			{
+				ID:           "file-conan-966",
+				MediaID:      "series-conan",
+				EpisodeID:    "ep-conan-966",
+				SeasonNum:    1,
+				EpisodeNum:   966,
+				Title:        "名侦探柯南",
+				URL:          "beeplayer-file:file-conan-966",
+				LocalPath:    conan966,
+				Position:     20 * time.Minute,
+				Duration:     24 * time.Minute,
+				LastPlayedAt: now.Add(-time.Minute),
+			},
+			{
+				ID:           "file-conan-965",
+				MediaID:      "series-conan",
+				EpisodeID:    "ep-conan-965",
+				SeasonNum:    1,
+				EpisodeNum:   965,
+				Title:        "名侦探柯南",
+				URL:          "beeplayer-file:file-conan-965",
+				LocalPath:    conan965,
+				Position:     21 * time.Minute,
+				Duration:     24 * time.Minute,
+				LastPlayedAt: now.Add(-20 * time.Minute),
+			},
+			{
+				ID:           "file-frieren-1",
+				MediaID:      "series-frieren",
+				EpisodeID:    "ep-frieren-1",
+				SeasonNum:    1,
+				EpisodeNum:   1,
+				Title:        "葬送的芙莉莲",
+				URL:          "beeplayer-file:file-frieren-1",
+				LocalPath:    frieren1,
+				Position:     10 * time.Minute,
+				Duration:     24 * time.Minute,
+				LastPlayedAt: now.Add(-2 * time.Hour),
+			},
+		},
+	}
+	lib := &stubHistoryMetaLibrary{
+		stubLibrary: baseLib,
+		meta: map[string]HistoryMetadata{
+			conan966: {MediaID: "series-conan", EpisodeID: "ep-conan-966", SeasonNum: 1, EpisodeNum: 966, Title: "名侦探柯南", PlayURL: "beeplayer-file:file-conan-966"},
+			conan965: {MediaID: "series-conan", EpisodeID: "ep-conan-965", SeasonNum: 1, EpisodeNum: 965, Title: "名侦探柯南", PlayURL: "beeplayer-file:file-conan-965"},
+			conan964: {MediaID: "series-conan", EpisodeID: "ep-conan-964", SeasonNum: 1, EpisodeNum: 964, Title: "名侦探柯南", PlayURL: "beeplayer-file:file-conan-964"},
+			hp2:      {MediaID: "series-hp", EpisodeID: "ep-hp-2", SeasonNum: 1, EpisodeNum: 2, Title: "Harry Potter", PlayURL: "beeplayer-file:file-hp-2"},
+			frieren1: {MediaID: "series-frieren", EpisodeID: "ep-frieren-1", SeasonNum: 1, EpisodeNum: 1, Title: "葬送的芙莉莲", PlayURL: "beeplayer-file:file-frieren-1"},
+			frieren2: {MediaID: "series-frieren", EpisodeID: "ep-frieren-2", SeasonNum: 1, EpisodeNum: 2, Title: "葬送的芙莉莲", PlayURL: "beeplayer-file:file-frieren-2"},
+		},
+	}
+
+	w := &WelcomeWindow{deps: WelcomeDeps{
+		History: hist,
+		Library: lib,
+	}}
+	items := w.mergedContinueItems()
+	if len(items) != 3 {
+		t.Fatalf("mergedContinueItems() len = %d, want 3 (one per series): %+v", len(items), items)
+	}
+	if items[0].MediaID != "series-frieren" || items[0].EpisodeNum != 2 {
+		t.Fatalf("items[0] = %+v, want Frieren E02", items[0])
+	}
+	if items[1].MediaID != "series-conan" || items[1].EpisodeNum != 966 || items[1].ID != "file-conan-966" {
+		t.Fatalf("items[1] = %+v, want Conan E966 from library", items[1])
+	}
+	if items[2].MediaID != "series-hp" || items[2].EpisodeNum != 2 {
+		t.Fatalf("items[2] = %+v, want HP E02", items[2])
+	}
+}
+
 func TestDetailSeasonSwitchUpdatesMetadataCastAndArtwork(t *testing.T) {
 	cfg, _, _, srcs, dls := makeFullFixture(t)
 	lib := &stubLibrary{
@@ -1199,7 +1342,7 @@ func TestHomeSpotlightMetaRowNoWrapOrClipWithMultiRatings(t *testing.T) {
 				ID:           "c-conan",
 				MediaID:      "s-conan",
 				Title:        "名侦探柯南（中配）",
-				SourceName:   "OpenStream",
+				SourceName:   "OnlineCatalog",
 				SourceKind:   SourcePlugin,
 				SeasonNum:    1,
 				EpisodeNum:   1243,
@@ -1466,6 +1609,424 @@ func TestDetailHeroFramedPosterShadowNotClipped(t *testing.T) {
 	if ref-below < 20.0 {
 		t.Fatalf("expected visible drop shadow continuing below Detail Hero Stage bottom (y=%d): below=%.1f ref=%.1f",
 			stageBottomY, below, ref)
+	}
+
+	assertReactiveClean(t, tt)
+}
+
+func TestContinueWatchingPlayingDeviceStatus(t *testing.T) {
+	cfg, hist, _, srcs, dls := makeFullFixture(t)
+	now := time.Now()
+	lib := &stubLibrary{
+		cont: []ContinueItem{
+			{
+				ID:           "c-hp",
+				MediaID:      "s-hp",
+				Title:        "Harry Potter",
+				SourceName:   "OpenStream",
+				SourceKind:   SourcePlugin,
+				SeasonNum:    1,
+				EpisodeNum:   2,
+				Position:     10 * time.Minute,
+				Duration:     50 * time.Minute,
+				Remaining:    40 * time.Minute,
+				LastPlayedAt: now.Add(time.Hour), // newer timestamp, but not playing
+			},
+			{
+				ID:               "c-conan",
+				MediaID:          "s-conan",
+				Title:            "名侦探柯南（中配）",
+				SourceName:       "OpenStream",
+				SourceKind:       SourcePlugin,
+				SeasonNum:        1,
+				EpisodeNum:       966,
+				Position:         4 * time.Minute,
+				Duration:         25 * time.Minute,
+				Remaining:        21 * time.Minute,
+				LastPlayedAt:     now,
+				IsPlaying:        true,
+				PlayingUpdatedAt: now,
+				PlayingDevices: []ActivePlaybackDevice{
+					{DeviceID: "mac", DeviceName: "MacBook Pro", Platform: "darwin", IsCurrentDevice: true, UpdatedAt: now},
+				},
+			},
+			{
+				ID:               "c-stranger",
+				MediaID:          "s-stranger",
+				Title:            "Stranger Things",
+				SourceName:       "OpenStream",
+				SourceKind:       SourcePlugin,
+				SeasonNum:        1,
+				EpisodeNum:       1,
+				Position:         12 * time.Minute,
+				Duration:         50 * time.Minute,
+				Remaining:        38 * time.Minute,
+				LastPlayedAt:     now.Add(-time.Hour),
+				IsPlaying:        true,
+				PlayingUpdatedAt: now.Add(-time.Minute),
+				PlayingDevices: []ActivePlaybackDevice{
+					{DeviceID: "tv", DeviceName: "Living Room Apple TV", Platform: "tvos", UpdatedAt: now.Add(-time.Minute)},
+					{DeviceID: "ipad", DeviceName: "iPad Pro", Platform: "ios", UpdatedAt: now.Add(-2 * time.Minute)},
+				},
+			},
+		},
+	}
+
+	w := New(WelcomeDeps{Config: cfg, Library: lib, Sources: srcs, Downloads: dls})
+	_ = hist
+	merged := w.mergedContinueItems()
+	if len(merged) != 3 {
+		t.Fatalf("mergedContinueItems len = %d, want 3", len(merged))
+	}
+	if merged[0].ID != "c-conan" || merged[1].ID != "c-stranger" || merged[2].ID != "c-hp" {
+		t.Fatalf("expected playing items sorted first by PlayingUpdatedAt, got: %s, %s, %s", merged[0].ID, merged[1].ID, merged[2].ID)
+	}
+
+	tt := ui.NewTester(w.View(), 1280, 900)
+	defer tt.Close()
+	tt.SetLocale("zh-Hans")
+	tt.Frame()
+	tt.Frame()
+
+	texts := strings.Join(tt.Texts(), "\n")
+	if !strings.Contains(texts, "正在播放 · MacBook Pro") {
+		t.Fatalf("expected expanded playing badge '正在播放 · MacBook Pro', got:\n%s", texts)
+	}
+	if !strings.Contains(texts, "正在播放 · Living Room Apple TV +1") {
+		t.Fatalf("expected collapsed multi-device playing badge '正在播放 · Living Room Apple TV +1', got:\n%s", texts)
+	}
+	if _, ok := tt.Find("Spotlight Playing"); !ok {
+		t.Fatalf("expected Spotlight Playing indicator in hero metadata row")
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestRatingPlatformURL(t *testing.T) {
+	cases := []struct {
+		name   string
+		source string
+		kind   MediaKind
+		ids    map[string]string
+		want   string
+	}{
+		{
+			name:   "douban movie",
+			source: "douban",
+			kind:   MediaMovie,
+			ids:    map[string]string{"douban": " 35603727 "},
+			want:   "https://movie.douban.com/subject/35603727/",
+		},
+		{
+			name:   "imdb uppercase prefix",
+			source: "IMDb",
+			kind:   MediaSeries,
+			ids:    map[string]string{"imdb": "TT15239678"},
+			want:   "https://www.imdb.com/title/tt15239678/",
+		},
+		{
+			name:   "imdb via omdb fallback",
+			source: "imdb",
+			kind:   MediaMovie,
+			ids:    map[string]string{"omdb": "tt0111161"},
+			want:   "https://www.imdb.com/title/tt0111161/",
+		},
+		{
+			name:   "tmdb movie",
+			source: "tmdb",
+			kind:   MediaMovie,
+			ids:    map[string]string{"tmdb": "693134"},
+			want:   "https://www.themoviedb.org/movie/693134",
+		},
+		{
+			name:   "tmdb series",
+			source: "tmdb",
+			kind:   MediaSeries,
+			ids:    map[string]string{"tmdb": "1396"},
+			want:   "https://www.themoviedb.org/tv/1396",
+		},
+		{
+			name:   "tmdb unknown kind",
+			source: "tmdb",
+			kind:   MediaVideo,
+			ids:    map[string]string{"tmdb": "693134"},
+			want:   "",
+		},
+		{
+			name:   "bangumi",
+			source: "bangumi",
+			kind:   MediaSeries,
+			ids:    map[string]string{"bangumi": "309311"},
+			want:   "https://bgm.tv/subject/309311",
+		},
+		{
+			name:   "tvmaze",
+			source: "tvmaze",
+			kind:   MediaSeries,
+			ids:    map[string]string{"tvmaze": "25"},
+			want:   "https://www.tvmaze.com/shows/25",
+		},
+		{
+			name:   "rotten tomatoes unsupported",
+			source: "rotten_tomatoes",
+			kind:   MediaMovie,
+			ids:    map[string]string{"imdb": "tt15239678"},
+			want:   "",
+		},
+		{
+			name:   "metacritic unsupported",
+			source: "metacritic",
+			kind:   MediaMovie,
+			ids:    map[string]string{"imdb": "tt15239678"},
+			want:   "",
+		},
+		{
+			name:   "invalid numeric id rejected",
+			source: "douban",
+			kind:   MediaMovie,
+			ids:    map[string]string{"douban": "35603727?foo=1"},
+			want:   "",
+		},
+		{
+			name:   "invalid imdb id rejected",
+			source: "imdb",
+			kind:   MediaMovie,
+			ids:    map[string]string{"imdb": "nm12345"},
+			want:   "",
+		},
+	}
+
+	for _, tc := range cases {
+		if got := ratingPlatformURL(tc.source, tc.kind, tc.ids); got != tc.want {
+			t.Errorf("%s: ratingPlatformURL(%q, %q, %v) = %q, want %q", tc.name, tc.source, tc.kind, tc.ids, got, tc.want)
+		}
+	}
+}
+
+func TestDetailRatingBadgesClickOpensPlatformPage(t *testing.T) {
+	cfg, _, _, srcs, dls := makeFullFixture(t)
+	lib := &stubLibrary{
+		details: map[string]*MediaDetail{
+			"m-dune2": {
+				MediaCard: MediaCard{
+					ID:     "m-dune2",
+					Kind:   MediaMovie,
+					Title:  "沙丘2",
+					Year:   2024,
+					Rating: 8.2,
+					Ratings: []MediaRating{
+						{Source: "douban", Value: 8.2, Scale: 10},
+						{Source: "imdb", Value: 8.5, Scale: 10},
+						{Source: "rotten_tomatoes", Value: 92, Scale: 100, Label: "92%"},
+						{Source: "metacritic", Value: 79, Scale: 100, Label: "79"},
+						{Source: "tmdb", Value: 8.1, Scale: 10},
+					},
+				},
+				ExternalIDs: map[string]string{"douban": "35603727", "imdb": "tt15239678", "tmdb": "693134"},
+			},
+			"s-edge": {
+				MediaCard: MediaCard{
+					ID:          "s-edge",
+					Kind:        MediaSeries,
+					Title:       "赛博朋克：边缘行者",
+					Year:        2022,
+					Rating:      8.3,
+					ExternalIDs: map[string]string{"tmdb": "1002", "tvmaze": "42", "bangumi": "309311"},
+					Ratings: []MediaRating{
+						{Source: "bangumi", Value: 8.3, Scale: 10},
+						{Source: "tmdb", Value: 8.5, Scale: 10},
+						{Source: "tvmaze", Value: 8.1, Scale: 10},
+					},
+				},
+				Seasons: []Season{
+					{
+						Number:      1,
+						Rating:      8.3,
+						ExternalIDs: map[string]string{"bangumi": "309311"},
+						Ratings:     []MediaRating{{Source: "bangumi", Value: 8.3, Scale: 10}},
+						Episodes:    []Episode{{ID: "ep-101", SeasonNum: 1, EpisodeNum: 1, Title: "Ep 1", PlayURL: "play://s1e1"}},
+					},
+					{
+						Number:      2,
+						Rating:      7.4,
+						ExternalIDs: map[string]string{"bangumi": "513878"},
+						Ratings:     []MediaRating{{Source: "bangumi", Value: 7.4, Scale: 10}},
+						Episodes:    []Episode{{ID: "ep-201", SeasonNum: 2, EpisodeNum: 1, Title: "Ep 2", PlayURL: "play://s2e1"}},
+					},
+				},
+			},
+		},
+	}
+
+	var opened []string
+	w := New(WelcomeDeps{
+		Config:    cfg,
+		Library:   lib,
+		Sources:   srcs,
+		Downloads: dls,
+		Actions: WelcomeActions{
+			OpenExternalURL: func(rawURL string) { opened = append(opened, rawURL) },
+		},
+	})
+	tt := ui.NewTester(w.View(), 1280, 900)
+	defer tt.Close()
+	tt.SetLocale("zh-Hans")
+
+	// Movie ratings: clickable Douban, IMDb, TMDB; non-clickable RT, MC.
+	w.OpenDetail("m-dune2")
+	tt.Frame()
+	tt.Frame()
+
+	for _, clickText := range []string{"豆瓣", "IMDb", "TMDB", "RT", "MC"} {
+		if err := tt.Click(clickText); err != nil {
+			t.Fatalf("click %q on movie detail: %v", clickText, err)
+		}
+		tt.Frame()
+	}
+	wantMovie := []string{
+		"https://movie.douban.com/subject/35603727/",
+		"https://www.imdb.com/title/tt15239678/",
+		"https://www.themoviedb.org/movie/693134",
+	}
+	if !slices.Equal(opened, wantMovie) {
+		t.Fatalf("movie opened URLs = %v, want %v", opened, wantMovie)
+	}
+
+	// Series ratings: TMDB uses /tv/{id}, TVmaze uses /shows/{id}, and Bangumi updates per season.
+	opened = nil
+	w.OpenDetail("s-edge")
+	tt.Frame()
+	tt.Frame()
+
+	for _, clickText := range []string{"BGM", "TMDB", "TVmaze"} {
+		if err := tt.Click(clickText); err != nil {
+			t.Fatalf("click %q on series S1: %v", clickText, err)
+		}
+		tt.Frame()
+	}
+	if err := tt.Click("第 2 季"); err != nil {
+		t.Fatalf("click 第 2 季: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if err := tt.Click("BGM"); err != nil {
+		t.Fatalf("click BGM on series S2: %v", err)
+	}
+	tt.Frame()
+
+	wantSeries := []string{
+		"https://bgm.tv/subject/309311",
+		"https://www.themoviedb.org/tv/1002",
+		"https://www.tvmaze.com/shows/42",
+		"https://bgm.tv/subject/513878",
+	}
+	if !slices.Equal(opened, wantSeries) {
+		t.Fatalf("series opened URLs = %v, want %v", opened, wantSeries)
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestDetailHorizontalShelvesBleedUnderSidebarRail(t *testing.T) {
+	const tol float32 = 1.0
+	cfg, _, _, srcs, dls := makeFullFixture(t)
+	episodes := make([]Episode, 0, 8)
+	for i := 1; i <= 8; i++ {
+		episodes = append(episodes, Episode{
+			ID:         fmt.Sprintf("ep-%d", i),
+			SeasonNum:  1,
+			EpisodeNum: i,
+			Title:      fmt.Sprintf("Episode %d", i),
+			PlayURL:    fmt.Sprintf("http://127.0.0.1:9999/ep-%d.mkv", i),
+		})
+	}
+	cast := make([]CastMember, 0, 12)
+	for i := 1; i <= 12; i++ {
+		cast = append(cast, CastMember{Name: fmt.Sprintf("Actor %02d", i), Character: "Lead"})
+	}
+	stills := make([]string, 0, 8)
+	for i := 1; i <= 8; i++ {
+		stills = append(stills, fmt.Sprintf("still-%d", i))
+	}
+	lib := &stubLibrary{
+		details: map[string]*MediaDetail{
+			"s-bleed": {
+				MediaCard: MediaCard{
+					ID:    "s-bleed",
+					Kind:  MediaSeries,
+					Title: "Bleed Series",
+					Year:  2026,
+				},
+				Stills:      stills,
+				CastMembers: cast,
+				Seasons: []Season{
+					{Number: 1, Title: "Season 1", Episodes: episodes},
+				},
+			},
+		},
+	}
+
+	w := New(WelcomeDeps{
+		Config:    cfg,
+		Library:   lib,
+		Sources:   srcs,
+		Downloads: dls,
+	})
+	tt := ui.NewTester(w.View(), 1200, 900)
+	t.Cleanup(tt.Close)
+	tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78, Bottom: 30, ControlsLeft: 20})
+	tt.Frame()
+
+	w.OpenDetail("s-bleed")
+	tt.Frame()
+	tt.Advance(500 * time.Millisecond)
+	tt.Frame()
+
+	wantDetailX := SidebarRailWidth + studio.ContentPadX
+
+	// 1. Episodes shelf spans full width [0..1200] while first card starts at wantDetailX.
+	epShelf := findUnclipped(t, tt, "Detail Episodes Row")
+	assertDIPNear(t, "detail.epShelf.X", epShelf.X, 0, tol)
+	assertDIPNear(t, "detail.epShelf.W", epShelf.W, 1200, tol)
+	ep1 := findUnclipped(t, tt, "Episode Thumb S01E01")
+	assertDIPNear(t, "detail.ep1.X", ep1.X, wantDetailX, tol)
+
+	// Scrolling horizontally glides Episode 1 underneath the floating sidebar rail (X < SidebarRailWidth),
+	// while keeping the floating "<" nav button to the right of the sidebar rail.
+	epScroll := w.scrollFor("shelf:detail:episodes:s-bleed:s1")
+	if epScroll.MaxX() <= 0 {
+		t.Fatalf("expected Detail Episodes Row MaxX > 0, got %.1f", epScroll.MaxX())
+	}
+	epScroll.ScrollTo(140, 0)
+	tt.Frame()
+	scrolledEp1 := findUnclipped(t, tt, "Episode Thumb S01E01")
+	if scrolledEp1.X >= SidebarRailWidth {
+		t.Errorf("expected scrolled episode card to pass underneath floating sidebar (X < %.1f), got %.1f (scrollX=%.1f, maxX=%.1f)",
+			SidebarRailWidth, scrolledEp1.X, epScroll.X(), epScroll.MaxX())
+	}
+	prevEpBtn := findButtonUnclipped(t, tt, "Scroll Left Detail Episodes Row")
+	if prevEpBtn.X < SidebarRailWidth {
+		t.Errorf("expected Scroll Left Detail Episodes Row button outside sidebar rail (X >= %.1f), got %.1f", SidebarRailWidth, prevEpBtn.X)
+	}
+
+	// 2. Cast and Stills shelves also span full width [0..1200] and glide underneath the sidebar rail.
+	castShelf := findUnclipped(t, tt, "Detail Cast Row")
+	assertDIPNear(t, "detail.castShelf.X", castShelf.X, 0, tol)
+	assertDIPNear(t, "detail.castShelf.W", castShelf.W, 1200, tol)
+
+	stillsShelf := findUnclipped(t, tt, "Detail Stills Row")
+	assertDIPNear(t, "detail.stillsShelf.X", stillsShelf.X, 0, tol)
+	assertDIPNear(t, "detail.stillsShelf.W", stillsShelf.W, 1200, tol)
+
+	// 3. Floating sidebar rail remains interactive (ZIndex 5 > Detail Stage ZIndex 4) while Detail is open.
+	if err := tt.Click("Library"); err != nil {
+		t.Fatalf("click sidebar Library from Detail: %v", err)
+	}
+	tt.Advance(500 * time.Millisecond)
+	tt.Frame()
+	if w.detailID.Peek() != "" {
+		t.Fatalf("expected Detail closed after clicking sidebar Library, got %q", w.detailID.Peek())
+	}
+	if got := w.selectedNav.Peek(); got != NavAllMedia {
+		t.Fatalf("selectedNav = %q, want %q", got, NavAllMedia)
 	}
 
 	assertReactiveClean(t, tt)

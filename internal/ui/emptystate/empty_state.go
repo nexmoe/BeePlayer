@@ -58,7 +58,7 @@ func Render(cfg Config) {
 
 	illusW, illusH := float32(168), float32(110)
 	illusMB := float32(14)
-	padV, padH := float32(20), float32(24)
+	padTop, padBottom, padH := float32(20), float32(20), float32(24)
 	titleSize := float32(15)
 	descSize := float32(12.5)
 	descLH := float32(1.55)
@@ -78,12 +78,12 @@ func Render(cfg Config) {
 	}
 
 	if cfg.MinHeight != nil && !cfg.Compact {
-		padV, padH = 12, 4
+		padTop, padBottom, padH = 12, 12, 4
 	}
 	if cfg.Compact {
 		illusW, illusH = 124, 82
 		illusMB = 10
-		padV, padH = 12, 16
+		padTop, padBottom, padH = 16, 16, 16
 		titleSize = 13.5
 		descSize = 12
 		descLH = 1.48
@@ -97,13 +97,23 @@ func Render(cfg Config) {
 		btnPadH = 12
 		primaryMinW = 92
 		secondaryMinW = 88
+		// Inline / card-embedded empty states need generous vertical breathing room
+		// so the illustration and action buttons don't feel cramped against card edges.
+		// Slight bottom bias compensates for transparent top whitespace in the 164×108 SVG viewBox.
+		if !cfg.FillHeight {
+			padTop, padBottom, padH = 30, 38, 24
+			illusMB = 12
+			descMT = 6
+			descMaxW = 320
+			actionsMT = 16
+		}
 	}
 
 	attrs := []s.Attr{
 		s.Width(s.Fill),
 		s.Align(s.Center),
 		s.Justify(s.Center),
-		s.Padding(padV, padH),
+		s.Padding(padTop, padH, padBottom, padH),
 		s.Gap(0),
 	}
 	if cfg.FillHeight {
@@ -125,19 +135,17 @@ func Render(cfg Config) {
 	col.Children(func() {
 		if cfg.Illustration != nil {
 			illus := cfg.Illustration
-			ui.Box().
+			ui.Image(func() ui.ImageSource {
+				return resolveIllustration(illus, colors().Light)
+			}).
+				Fit(ui.Contain).
 				Style(
 					s.Width(illusW),
 					s.MaxWidth(s.Fill),
 					s.Height(illusH),
 					s.Margin(0, 0, illusMB, 0),
-					s.Align(s.Center),
-					s.Justify(s.Center),
 					s.NoShrink(true),
-				).
-				Draw(func(p *ui.Painter, r ui.Rect) {
-					p.Image(illus, r, ui.Contain)
-				})
+				)
 		} else if cfg.Icon != nil {
 			ui.Icon(cfg.Icon).Style(
 				s.Width(28), s.Height(28),
@@ -205,11 +213,17 @@ func Render(cfg Config) {
 							btnStyle = append(btnStyle,
 								s.TextColor(s.RGB(255, 255, 255)),
 								s.Dynamic(func() s.Attr {
-									tint := theme.BrandBlue
 									if colors().Light {
-										tint = theme.BrandBluePressed
+										return s.Of(
+											s.Background(theme.BrandBluePressed),
+											s.Shadow(s.BoxShadow{Y: 1, Blur: 3, Color: s.RGBA(37, 99, 235, 0.22)}),
+											s.Hover(s.Background(s.Hex("#1D4ED8"))),
+										)
 									}
-									return s.Of(s.Background(tint), s.Hover(s.Background(tint.Alpha(0.90))))
+									return s.Of(
+										s.Background(theme.BrandBlue),
+										s.Hover(s.Background(theme.BrandBlue.Alpha(0.90))),
+									)
 								}),
 							)
 						} else {
@@ -217,10 +231,19 @@ func Render(cfg Config) {
 								s.BorderWidth(1),
 								s.Dynamic(func() s.Attr {
 									palette := colors()
-									ink := s.RGB(255, 255, 255)
 									if palette.Light {
-										ink = s.RGB(0, 0, 0)
+										return s.Of(
+											s.TextColor(palette.Title),
+											s.Background(s.Hex("#FFFFFF")),
+											s.BorderColor(s.RGBA(0, 0, 0, 0.14)),
+											s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: s.RGBA(0, 0, 0, 0.05)}),
+											s.Hover(
+												s.Background(s.Hex("#F5F6F8")),
+												s.BorderColor(s.RGBA(0, 0, 0, 0.22)),
+											),
+										)
 									}
+									ink := s.RGB(255, 255, 255)
 									return s.Of(
 										s.TextColor(palette.Title),
 										s.Background(ink.Alpha(0.06)),

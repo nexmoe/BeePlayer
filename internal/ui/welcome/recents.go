@@ -2,6 +2,8 @@ package welcome
 
 import (
 	"context"
+	"net/url"
+	"path"
 	"strings"
 	"time"
 
@@ -86,6 +88,7 @@ func (w *WelcomeWindow) renderRecentsFilterStrip(colors func() studio.Colors) {
 		Children(func() {
 			filterPill := func(val RecentsFilter, label string) {
 				ui.ButtonBase().
+					FocusRing(false).
 					Label(label).
 					OnClick(func() { w.recentsFilter.Set(val) }).
 					Style(tvSecondaryChipStyle(colors, func() bool { return w.recentsFilter.Get() == val })).
@@ -93,13 +96,16 @@ func (w *WelcomeWindow) renderRecentsFilterStrip(colors func() studio.Colors) {
 						ui.Text(label).
 							Role(ui.RoleNone).
 							Style(
-								s.FontSize(12),
 								s.SingleLine(true),
 								s.Dynamic(func() s.Attr {
-									if w.recentsFilter.Get() == val {
-										return s.FontWeight(s.Semibold)
+									fs := float32(12)
+									if tk := w.layoutTokens(); tk.BigScreen {
+										fs = tk.Type.Meta
 									}
-									return s.FontWeight(s.Medium)
+									if w.recentsFilter.Get() == val {
+										return s.Of(s.FontSize(fs), s.FontWeight(s.Semibold))
+									}
+									return s.Of(s.FontSize(fs), s.FontWeight(s.Medium))
 								}),
 							)
 					})
@@ -114,12 +120,12 @@ func (w *WelcomeWindow) renderRecentsHeaderRight(colors func() studio.Colors) {
 	ui.Row().Style(
 		s.Align(s.Center),
 		s.Justify(s.Start),
-		s.Gap(10),
+		s.NoShrink(true),
 		s.Dynamic(func() s.Attr {
 			if isCompactLayout() {
-				return s.Of(s.Width(s.Fill), s.MinWidth(0))
+				return s.Gap(8)
 			}
-			return s.NoShrink(true)
+			return s.Gap(10)
 		}),
 	).Children(func() {
 		filterOptions := []tvTabOption{
@@ -147,6 +153,7 @@ func (w *WelcomeWindow) renderRecentsHeaderRight(colors func() studio.Colors) {
 			return len(w.recentEntries()) > 0
 		}, func() {
 			ui.ButtonBase().
+				FocusRing(false).
 				Label(i18n.T("welcome.recents.clearAll")).
 				OnClick(func() {
 					w.clearPosters()
@@ -156,10 +163,6 @@ func (w *WelcomeWindow) renderRecentsHeaderRight(colors func() studio.Colors) {
 					w.Refresh()
 				}).
 				Style(
-					s.Height(36),
-					s.MinHeight(36),
-					s.Padding(0, 14),
-					s.Radius(18),
 					s.BorderWidth(0),
 					s.Align(s.Center),
 					s.Justify(s.Center),
@@ -168,56 +171,86 @@ func (w *WelcomeWindow) renderRecentsHeaderRight(colors func() studio.Colors) {
 					ui.Animate(studio.RowTransition),
 					s.Dynamic(func() s.Attr {
 						sc := colors()
+						tk := w.layoutTokens()
+						h := headerControlHeight(tk)
+						padX := float32(14)
+						if tk.BigScreen {
+							padX = 20
+						} else if h >= 44 {
+							padX = 16
+						}
+						dim := s.Of(s.Height(h), s.MinHeight(h), s.Padding(0, padX), s.Radius(h/2))
 						bg, _, _ := studio.PillSurfaceColors(sc)
 						if sc.Dark {
 							return s.Of(
+								dim,
 								s.Background(bg),
 								s.TextColor(sc.TextSecondary),
 								s.Hover(s.Background(sc.Danger.Alpha(0.16)), s.TextColor(sc.Danger)),
 								s.Focused(s.Background(sc.Danger.Alpha(0.20)), s.TextColor(sc.Danger), s.Scale(1.03)),
+								bigScreenFocusPillAttr(sc, tk),
 							)
 						}
 						return s.Of(
+							dim,
 							s.Background(bg),
 							s.TextColor(sc.TextSecondary),
 							s.Hover(s.Background(sc.Danger.Alpha(0.11)), s.TextColor(sc.Danger)),
 							s.Focused(s.Background(sc.Danger.Alpha(0.15)), s.TextColor(sc.Danger), s.Scale(1.03)),
+							bigScreenFocusPillAttr(sc, tk),
 						)
 					}),
 				).
 				Children(func() {
-					ui.Text(i18n.T("welcome.recents.clearAll")).Style(s.FontSize(13), s.FontWeight(s.Medium), s.SingleLine(true))
+					ui.Text(i18n.T("welcome.recents.clearAll")).Style(
+						s.SingleLine(true),
+						s.Dynamic(func() s.Attr {
+							tk := w.layoutTokens()
+							if tk.BigScreen {
+								return s.Of(s.FontSize(tk.Type.Control), s.FontWeight(s.Semibold))
+							}
+							return s.Of(s.FontSize(13), s.FontWeight(s.Medium))
+						}),
+					)
 				})
 		})
 	})
 }
 
-func (w *WelcomeWindow) renderRecentsContent(viewCtx context.Context, query string, colors func() studio.Colors) {
-	entries := filterRecentEntries(w.recentEntries(), w.recentsFilter.Get())
+func (w *WelcomeWindow) recentMetadata(entries []model.HistoryEntry) map[string]HistoryMetadata {
 	urls := make([]string, 0, len(entries))
 	for _, e := range entries {
 		if e.URL != "" {
 			urls = append(urls, e.URL)
 		}
 	}
-	resolvedMeta := w.resolveHistoryMetadata(urls)
+	return w.resolveHistoryMetadata(urls)
+}
 
-	q := strings.TrimSpace(query)
-	if q != "" {
-		ql := strings.ToLower(q)
-		filtered := make([]model.HistoryEntry, 0, len(entries))
-		for _, e := range entries {
-			meta := resolvedMeta[e.URL]
-			if strings.Contains(strings.ToLower(e.Name), ql) ||
-				strings.Contains(strings.ToLower(e.URL), ql) ||
-				strings.Contains(strings.ToLower(meta.Title), ql) ||
-				strings.Contains(strings.ToLower(meta.Subtitle), ql) {
+func searchRecentEntries(entries []model.HistoryEntry, metadata map[string]HistoryMetadata, query string) []model.HistoryEntry {
+	if query == "" {
+		return entries
+	}
+	query = strings.ToLower(query)
+	var filtered []model.HistoryEntry
+	for _, e := range entries {
+		meta := metadata[e.URL]
+		title, subtitle, _ := recentDisplayInfo(e, meta)
+		for _, value := range []string{title, subtitle, meta.SourceName, e.SourceName, e.Name, e.URL} {
+			if strings.Contains(strings.ToLower(value), query) {
 				filtered = append(filtered, e)
+				break
 			}
 		}
-		entries = filtered
 	}
+	return filtered
+}
 
+func (w *WelcomeWindow) renderRecentsContent(viewCtx context.Context, query string, colors func() studio.Colors) {
+	entries := filterRecentEntries(w.recentEntries(), w.recentsFilter.Get())
+	resolvedMeta := w.recentMetadata(entries)
+	q := strings.TrimSpace(query)
+	entries = searchRecentEntries(entries, resolvedMeta, q)
 	if len(entries) == 0 {
 		if q != "" {
 			emptystate.Render(emptystate.Config{
@@ -256,11 +289,16 @@ func (w *WelcomeWindow) renderRecentsContent(viewCtx context.Context, query stri
 			ui.Text(i18n.Tf("welcome.search.totalCount", map[string]any{"count": len(entries)})).
 				Label("Welcome Search Results Count").
 				Style(
-					s.FontSize(12),
 					s.FontWeight(s.Medium),
 					s.FontFeatures("tnum"),
 					s.TextAlign(s.Start),
-					s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+					s.Dynamic(func() s.Attr {
+						fs := float32(12)
+						if tk := w.layoutTokens(); tk.BigScreen {
+							fs = tk.Type.Meta
+						}
+						return s.Of(s.FontSize(fs), s.TextColor(colors().TextSecondary))
+					}),
 				)
 		})
 	}
@@ -268,45 +306,31 @@ func (w *WelcomeWindow) renderRecentsContent(viewCtx context.Context, query stri
 	groups := GroupRecentsByTime(entries, time.Now())
 	for _, grp := range groups {
 		g := grp
-		ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
-			w.sectionHeader(g.Title, len(g.Entries), "", nil, colors)
-			ui.Box().
-				Label("Recents Grid "+g.Key).
-				Style(
-					s.Width(s.Fill),
-					s.Align(s.Start),
-					s.Dynamic(func() s.Attr {
-						if isCompactLayout() {
-							return s.Of(
-								s.Columns(s.RepeatAutoFill(s.Fr(1).Min(150))),
-								s.GapX(10),
-								s.GapY(12),
-							)
-						}
-						return s.Of(
-							s.Columns(s.RepeatAutoFill(s.Fr(1).Min(190))),
-							s.GapX(12),
-							s.GapY(12),
-						)
-					}),
-				).Children(func() {
-				for _, entry := range g.Entries {
-					w.recentGridCard(viewCtx, entry, resolvedMeta[entry.URL], colors)
-				}
-			})
+		w.renderMeMediaGrid("Recents Grid "+g.Key, g.Title, len(g.Entries), "", nil, colors, func() {
+			for _, entry := range g.Entries {
+				w.recentGridCard(viewCtx, entry, resolvedMeta[entry.URL], colors)
+			}
 		})
 	}
 }
 
 func recentDisplayInfo(entry model.HistoryEntry, meta HistoryMetadata) (title, subtitle, playURL string) {
 	title = entry.Name
+	if isSourceHistoryURL(entry.URL) && (title == "" || isSourceHistoryURL(title)) {
+		title = i18n.T("common.untitled")
+		if u, err := url.Parse(entry.URL); err == nil {
+			if name := u.Query().Get("path"); name != "" {
+				title = path.Base(name)
+			}
+		}
+	}
 	subtitle = formatRecentHint(entry)
 	playURL = entry.URL
-	if meta.MediaID == "" {
-		return title, subtitle, playURL
-	}
 	if strings.TrimSpace(meta.Title) != "" {
 		title = meta.Title
+	}
+	if meta.SourceName != "" {
+		subtitle = meta.SourceName
 	}
 	if meta.PlayURL != "" {
 		playURL = meta.PlayURL
@@ -323,6 +347,10 @@ func recentDisplayInfo(entry model.HistoryEntry, meta HistoryMetadata) (title, s
 		subtitle = strings.TrimSpace(meta.Subtitle)
 	}
 	return title, subtitle, playURL
+}
+
+func isSourceHistoryURL(raw string) bool {
+	return strings.HasPrefix(raw, "beeplayer-file:") || strings.HasPrefix(raw, "beeplayer-vfs:")
 }
 
 func recentIconName(entry model.HistoryEntry) string {
@@ -345,244 +373,63 @@ func (w *WelcomeWindow) recentGridCard(viewCtx context.Context, entry model.Hist
 		}
 	}
 
-	var initialBmp *ui.Bitmap
-	resolved := true
-	useHeroArt := meta.BackdropKey != ""
-	usePosterArt := !useHeroArt && meta.PosterKey != ""
-	switch {
-	case useHeroArt:
-		initialBmp, resolved = w.peekHeroPoster(meta.BackdropKey)
-	case usePosterArt:
-		initialBmp, resolved = w.peekPoster("art:" + meta.PosterKey)
-	default:
-		initialBmp, resolved = w.peekPoster("hist:" + entry.URL)
-	}
-	thumbSig := ui.NewSignal(initialBmp)
-	if !resolved {
-		disposed := false
-		ui.OnCleanup(func() { disposed = true })
-		switch {
-		case useHeroArt && w.deps.ArtworkLoader != nil:
-			w.requestHeroArtwork(viewCtx, meta.BackdropKey, func(loaded *ui.Bitmap) {
-				w.poster.post(func() {
-					if !disposed && loaded != nil {
-						thumbSig.Set(loaded)
-					}
-				})
-			})
-		case usePosterArt && w.deps.ArtworkLoader != nil:
-			w.requestArtwork(viewCtx, meta.PosterKey, func(loaded *ui.Bitmap) {
-				w.poster.post(func() {
-					if !disposed && loaded != nil {
-						thumbSig.Set(loaded)
-					}
-				})
-			})
-		case w.canLoadHistoryPoster(entry):
-			w.requestHistoryPoster(viewCtx, entry, func(loaded *ui.Bitmap) {
-				w.poster.post(func() {
-					if !disposed && loaded != nil {
-						thumbSig.Set(loaded)
-					}
-				})
-			})
+	entryCopy := entry
+	thumbSig := w.resolveMeCardArtwork(viewCtx, meta.BackdropKey, meta.PosterKey, &entryCopy)
+
+	var durationBadge *meMediaCardBadge
+	if entry.Duration > 0 {
+		durationBadge = &meMediaCardBadge{
+			Text: model.FormatVideoTime(entry.Duration.Seconds(), false),
 		}
 	}
 
-	cardHovered := ui.NewSignal(false)
-	ui.Box().
-		OnHover(cardHovered.Set).
-		Style(
-			s.Position(s.Relative),
-			s.Width(s.Fill),
-			s.MinWidth(0),
-		).Children(func() {
-		ui.ButtonBase().
-			Label(title).
-			Tooltip(entry.URL).
-			OnClick(func() { w.playURL(playURL) }).
-			Style(
-				s.Direction(s.Vertical),
-				s.Align(s.Stretch),
-				s.Justify(s.Start),
-				s.Width(s.Fill),
-				s.MinWidth(0),
-				s.Gap(6),
-				s.Cursor(s.CursorPointer),
-			).Children(func() {
-			// 16:9 Thumbnail preview surface
-			ui.Box().
-				Role(ui.RoleNone).
-				Label("Recent Thumb "+title).
-				Style(
-					s.Position(s.Relative),
-					s.Width(s.Fill),
-					s.AspectRatio(16.0/9.0),
-					s.Radius(8),
-					s.BorderWidth(1),
-					s.Overflow(s.Clip),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-					ui.Animate(studio.RowTransition),
-					s.Dynamic(func() s.Attr {
-						sc := colors()
-						if cardHovered.Get() {
-							return s.Of(
-								s.Background(sc.TileSurface),
-								s.BorderColor(sc.WellHoverBorder),
-								s.Shadow(s.BoxShadow{Y: 4, Blur: 12, Color: sc.Shadow}),
-							)
-						}
-						return s.Of(
-							s.Background(sc.TileSurface),
-							s.BorderColor(sc.CardBorder),
-						)
-					}),
-				).Children(func() {
-				ui.Show(func() bool { return thumbSig.Get() != nil }, func() {
-					ui.Image(func() ui.ImageSource { return thumbSig.Get() }).
-						Fit(ui.Cover).
-						Style(s.Position(s.Absolute), s.Insets(0), s.ZIndex(0))
-				}, func() {
-					welcomeLineIcon(recentIconName(entry), 20, 1.5, studio.SubtleIconColor)
-				})
-
-				if entry.Duration > 0 {
-					bottomInset := float32(5)
-					if ratio > 0 {
-						bottomInset = 7
-					}
-					ui.Box().
-						PassThrough(true).
-						Style(
-							s.Position(s.Absolute),
-							s.Right(5),
-							s.Bottom(bottomInset),
-							s.ZIndex(2),
-							s.Padding(1.5, 5),
-							s.Radius(4),
-							s.Background(s.RGBA(0, 0, 0, 0.58)),
-						).Children(func() {
-						ui.Text(model.FormatVideoTime(entry.Duration.Seconds(), false)).Style(
-							s.FontSize(10),
-							s.FontWeight(s.Medium),
-							s.FontFeatures("tnum"),
-							s.TextColor(s.RGBA(255, 255, 255, 0.94)),
-						)
-					})
-				}
-
-				if ratio > 0 {
-					pct := max(ratio*100, float32(3))
-					ui.Box().
-						PassThrough(true).
-						Style(
-							s.Position(s.Absolute),
-							s.Left(0),
-							s.Right(0),
-							s.Bottom(0),
-							s.ZIndex(3),
-							s.Height(2.5),
-							s.Background(s.RGBA(0, 0, 0, 0.35)),
-						).Children(func() {
-						ui.Box().Style(
-							s.Width(s.Percent(pct)),
-							s.Height(2.5),
-							s.Background(studio.AccentBlue),
-						)
-					})
-				}
-			})
-
-			ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Align(s.Start), s.Gap(2)).Children(func() {
-				ui.Text(title).
-					Role(ui.RoleNone).
-					Label("Recent Grid Title "+title).
-					Style(
-						s.FontSize(12.5),
-						s.LineHeight(1.32),
-						s.MaxLines(2),
-						s.Ellipsis("…"),
-						s.TextAlign(s.Start),
-						s.Dynamic(func() s.Attr {
-							if cardHovered.Get() {
-								return s.Of(s.FontWeight(s.Semibold), s.TextColor(colors().TextPrimary))
-							}
-							return s.Of(s.FontWeight(s.Medium), s.TextColor(colors().TextPrimary))
-						}),
-					)
-				if hint != "" {
-					ui.Text(hint).Style(
-						s.FontSize(11),
-						s.SingleLine(true),
-						s.Ellipsis("…"),
-						s.TextAlign(s.Start),
-						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextMuted) }),
-					)
-				}
-			})
+	var actions []meMediaCardAction
+	if !entry.IsNetwork && !isSourceHistoryURL(entry.URL) {
+		revealURL := entry.URL
+		actions = append(actions, meMediaCardAction{
+			Label:   i18n.T("welcome.recents.reveal") + " " + title,
+			Tooltip: i18n.T("welcome.recents.reveal"),
+			Icon:    "folder-open",
+			OnClick: func() { w.triggerReveal(revealURL) },
 		})
-
-		// Hover actions: Reveal (local only) & Remove
-		ui.Row().
-			Style(
-				s.Position(s.Absolute),
-				s.Top(6),
-				s.Right(6),
-				s.ZIndex(2),
-				s.Gap(4),
-				ui.Animate(studio.RowTransition),
-				s.Dynamic(func() s.Attr {
-					if cardHovered.Get() {
-						return s.Opacity(1)
-					}
-					return s.Opacity(0)
-				}),
-			).Children(func() {
-			if !entry.IsNetwork {
-				ui.ButtonBase().
-					Label(i18n.T("welcome.recents.reveal")+" "+entry.Name).
-					Tooltip(i18n.T("welcome.recents.reveal")).
-					OnClick(func() { w.triggerReveal(entry.URL) }).
-					Style(
-						s.Width(20),
-						s.Height(20),
-						s.Radius(10),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-						s.Background(s.RGBA(0, 0, 0, 0.60)),
-						s.Cursor(s.CursorPointer),
-					).Children(func() {
-					welcomeLineIcon("folder-open", 11, 1.8, func(bool) s.Color { return s.Hex("#FFFFFF") })
-				})
+	}
+	removeURL := entry.URL
+	actions = append(actions, meMediaCardAction{
+		Label:   i18n.Tf("welcome.recents.removeEntry", map[string]any{"name": title}),
+		Tooltip: i18n.T("welcome.recents.removeTooltip"),
+		Icon:    "x",
+		OnClick: func() {
+			w.dropPoster("hist:" + removeURL)
+			if w.deps.History != nil {
+				_ = w.deps.History.Remove(removeURL)
 			}
-			ui.ButtonBase().
-				Label(i18n.Tf("welcome.recents.removeEntry", map[string]any{"name": entry.Name})).
-				Tooltip(i18n.T("welcome.recents.removeTooltip")).
-				OnClick(func() {
-					w.dropPoster("hist:" + entry.URL)
-					if w.deps.History != nil {
-						_ = w.deps.History.Remove(entry.URL)
-					}
-					w.Refresh()
-				}).
-				Style(
-					s.Width(20),
-					s.Height(20),
-					s.Radius(10),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-					s.Background(s.RGBA(0, 0, 0, 0.60)),
-					s.Cursor(s.CursorPointer),
-				).Children(func() {
-				welcomeLineIcon("x", 11, 1.8, func(bool) s.Color { return s.Hex("#FFFFFF") })
-			})
-		})
+			w.Refresh()
+		},
 	})
+
+	w.renderMeMediaCard(meMediaCardConfig{
+		Label:            title,
+		Tooltip:          title,
+		ThumbLabel:       "Recent Thumb " + title,
+		TitleLabel:       "Recent Grid Title " + title,
+		PlayOverlayLabel: "Recent Play Overlay " + title,
+		ShowPlayOverlay:  playURL != "",
+		OnClick: func(cardBtn ui.Element) {
+			w.capturePlayerLaunchOrigin(cardBtn, 12)
+			w.playURL(playURL)
+		},
+		Thumb:            thumbSig,
+		FallbackIcon:     recentIconName(entry),
+		BottomRightBadge: durationBadge,
+		ProgressRatio:    ratio,
+		Title:            title,
+		Subtitle:         hint,
+		Actions:          actions,
+	}, colors)
 }
 
-func (w *WelcomeWindow) recentListRow(entry model.HistoryEntry, colors func() studio.Colors) {
-	hint := formatRecentHint(entry)
+func (w *WelcomeWindow) recentListRow(entry model.HistoryEntry, meta HistoryMetadata, colors func() studio.Colors) {
+	title, hint, playURL := recentDisplayInfo(entry, meta)
 	var progStr string
 	if entry.Duration > 0 {
 		progStr = model.FormatVideoTime(entry.Progress.Seconds(), false) + " / " + model.FormatVideoTime(entry.Duration.Seconds(), false)
@@ -591,18 +438,23 @@ func (w *WelcomeWindow) recentListRow(entry model.HistoryEntry, colors func() st
 	ui.Row().
 		Style(
 			s.Width(s.Fill),
-			s.MinHeight(46),
 			s.Padding(8, studio.CardPadX),
 			s.Align(s.Center),
 			s.Gap(12),
 			ui.Animate(studio.RowTransition),
 			s.Dynamic(func() s.Attr {
-				return s.Hover(s.Background(colors().HoverBg))
+				tk := w.layoutTokens()
+				return s.Of(s.MinHeight(tk.Chrome.RowMinHeight), s.Hover(s.Background(colors().HoverBg)))
 			}),
 		).Children(func() {
-		ui.ButtonBase().
-			Label(entry.Name).
-			OnClick(func() { w.playURL(entry.URL) }).
+		var rowBtn ui.Element
+		rowBtn = ui.ButtonBase().
+			FocusRing(false).
+			Label(title).
+			OnClick(func() {
+				w.capturePlayerLaunchOrigin(rowBtn, 10)
+				w.playURL(playURL)
+			}).
 			Style(
 				s.Grow(1),
 				s.MinWidth(0),
@@ -610,10 +462,13 @@ func (w *WelcomeWindow) recentListRow(entry model.HistoryEntry, colors func() st
 				s.Justify(s.Start),
 				s.Gap(studio.CardIconGap),
 				s.Cursor(s.CursorPointer),
+				s.Dynamic(func() s.Attr {
+					return studio.BigScreenFocusCardAttr(colors(), w.layoutTokens())
+				}),
 			).Children(func() {
 			ui.Box().
 				Role(ui.RoleNone).
-				Label("Recent Row Icon "+entry.Name).
+				Label("Recent Row Icon "+title).
 				Style(
 					s.Width(studio.CardIconBoxSize),
 					s.Height(studio.CardIconBoxSize),
@@ -624,24 +479,36 @@ func (w *WelcomeWindow) recentListRow(entry model.HistoryEntry, colors func() st
 				welcomeLineIcon(recentIconName(entry), 16, 1.65, studio.MutedIconColor)
 			})
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Start), s.Gap(2)).Children(func() {
-				ui.Text(entry.Name).
+				ui.Text(title).
 					Role(ui.RoleNone).
-					Label("Recent Row Title "+entry.Name).
+					Label("Recent Row Title "+title).
 					Style(
-						s.FontSize(13),
-						s.FontWeight(s.Medium),
 						s.SingleLine(true),
 						s.Ellipsis("…"),
 						s.TextAlign(s.Start),
-						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+						s.Dynamic(func() s.Attr {
+							tk := w.layoutTokens()
+							fs := float32(13)
+							weight := s.Medium
+							if tk.BigScreen {
+								fs = tk.Type.CardTitle
+								weight = s.Semibold
+							}
+							return s.Of(s.FontSize(fs), s.FontWeight(weight), s.TextColor(colors().TextPrimary))
+						}),
 					)
 				if hint != "" {
 					ui.Text(hint).Style(
-						s.FontSize(11.5),
 						s.SingleLine(true),
 						s.Ellipsis("…"),
 						s.TextAlign(s.Start),
-						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+						s.Dynamic(func() s.Attr {
+							fs := float32(11.5)
+							if tk := w.layoutTokens(); tk.BigScreen {
+								fs = tk.Type.Meta
+							}
+							return s.Of(s.FontSize(fs), s.TextColor(colors().TextSecondary))
+						}),
 					)
 				}
 			})
@@ -649,16 +516,22 @@ func (w *WelcomeWindow) recentListRow(entry model.HistoryEntry, colors func() st
 
 		if progStr != "" {
 			ui.Text(progStr).Style(
-				s.FontSize(11.5),
 				s.FontFeatures("tnum"),
 				s.NoShrink(true),
-				s.Dynamic(func() s.Attr { return s.TextColor(colors().TextMuted) }),
+				s.Dynamic(func() s.Attr {
+					fs := float32(11.5)
+					if tk := w.layoutTokens(); tk.BigScreen {
+						fs = tk.Type.Meta
+					}
+					return s.Of(s.FontSize(fs), s.TextColor(colors().TextMuted))
+				}),
 			)
 		}
 
-		if !entry.IsNetwork && strings.TrimSpace(entry.URL) != "" {
+		if !entry.IsNetwork && !isSourceHistoryURL(entry.URL) && strings.TrimSpace(entry.URL) != "" {
 			ui.ButtonBase().
-				Label(i18n.T("welcome.recents.reveal")+" "+entry.Name).
+				FocusRing(false).
+				Label(i18n.T("welcome.recents.reveal")+" "+title).
 				Tooltip(i18n.T("welcome.recents.reveal")).
 				OnClick(func() { w.triggerReveal(entry.URL) }).
 				Style(
@@ -676,7 +549,8 @@ func (w *WelcomeWindow) recentListRow(entry model.HistoryEntry, colors func() st
 		}
 
 		ui.ButtonBase().
-			Label(i18n.Tf("welcome.recents.removeEntry", map[string]any{"name": entry.Name})).
+			FocusRing(false).
+			Label(i18n.Tf("welcome.recents.removeEntry", map[string]any{"name": title})).
 			Tooltip(i18n.T("welcome.recents.removeTooltip")).
 			OnClick(func() {
 				w.dropPoster("hist:" + entry.URL)

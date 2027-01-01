@@ -129,7 +129,13 @@ func (c *Controller) SetPreInitOptionsWithOptional(options, optional map[string]
 func NewController(b Backend) *Controller {
 	return &Controller{backend: b, hooks: map[uint64]hook{}, cleanups: map[uint64]func(){}, shutdownDone: make(chan struct{})}
 }
-func NewNativeController(l *Library) *Controller     { return NewController(&nativeBackend{lib: l}) }
+func NewNativeController(l *Library) *Controller { return NewController(&nativeBackend{lib: l}) }
+
+// NewLazyNativeController loads libmpv on the first Start call.
+func NewLazyNativeController(load func() (*Library, error)) *Controller {
+	return NewController(&nativeBackend{load: load})
+}
+
 func (c *Controller) SetEventCallback(f func(Event)) { c.mu.Lock(); c.eventCallback = f; c.mu.Unlock() }
 func (c *Controller) Start() error {
 	c.mu.Lock()
@@ -496,6 +502,7 @@ func (c *Controller) AttachNative(create func(*Library, uintptr) error, cleanup 
 
 type nativeBackend struct {
 	lib      *Library
+	load     func() (*Library, error)
 	handle   uintptr
 	options  map[string]string
 	optional map[string]string
@@ -514,6 +521,13 @@ func (b *nativeBackend) err(rc int32) error {
 }
 func (b *nativeBackend) Start() error {
 	const optionNotFound = -5 // MPV_ERROR_OPTION_NOT_FOUND
+	if b.lib == nil && b.load != nil {
+		lib, err := b.load()
+		if err != nil {
+			return err
+		}
+		b.lib = lib
+	}
 	if b.lib == nil {
 		return errors.New("nil library")
 	}

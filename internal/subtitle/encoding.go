@@ -30,7 +30,7 @@ type EncodingInfo struct {
 	Supported bool
 }
 
-// Encodings returns IINA's selection list with local conversion availability.
+// Encodings lists subtitle encodings and their local conversion availability.
 func Encodings() []EncodingInfo {
 	out := slices.Clone(encodings)
 	for i := range out {

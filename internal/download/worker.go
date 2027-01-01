@@ -131,8 +131,14 @@ func (m *Manager) download(ctx context.Context, p vfs.Provider, task *library.Do
 	if err != nil {
 		return err
 	}
-	if e.IsDir {
+	if e.IsDir || e.Live {
 		return fs.ErrInvalid
+	}
+	_, plugin := p.(*vfs.PluginSource)
+	if plugin && task.ParentID == "" {
+		// A virtual entry can have size zero in Stat. The validated HTTP
+		// response is authoritative and is checked again during transfer.
+		pluginObject(&e, task.Route, task.TotalBytes)
 	}
 	if _, err = m.root.Lstat(final); err == nil {
 		return fs.ErrExist
@@ -187,7 +193,13 @@ func (m *Manager) download(ctx context.Context, p vfs.Provider, task *library.Do
 			if err := checkpoint(); err != nil {
 				return err
 			}
-			return m.db.PutDownload(ctx, *task)
+			if err := m.db.PutDownload(ctx, *task); err != nil {
+				return err
+			}
+			if m.opts.OnProgress != nil {
+				m.opts.OnProgress()
+			}
+			return nil
 		})
 		if err != nil {
 			return errors.Join(err, checkpoint())
@@ -197,7 +209,10 @@ func (m *Manager) download(ctx context.Context, p vfs.Provider, task *library.Do
 	if err != nil {
 		return errors.Join(err, checkpoint())
 	}
-	if latest.ETag != e.ETag || latest.Size >= 0 && latest.Size != rec.DoneBytes {
+	if plugin && task.ParentID == "" {
+		pluginObject(&latest, task.Route, rec.Size)
+	}
+	if latest.Live || latest.IsDir || latest.ETag != e.ETag || latest.Size >= 0 && latest.Size != rec.DoneBytes {
 		rec.DoneBytes = 0
 		if err = f.Truncate(0); err != nil {
 			return err
@@ -309,7 +324,14 @@ func (m *Manager) complete(ctx context.Context, task *library.Download, final, s
 func copyID(id string) string { return "offline:" + id }
 
 func (m *Manager) transfer(ctx context.Context, p vfs.Provider, task *library.Download, f *os.File, rec *partial, shared *tokenBucket, checkpoint func() error) (err error) {
-	stream, size, err := p.OpenRange(vfs.WithExpectedETag(ctx, rec.ETag), task.RemotePath, rec.DoneBytes, -1)
+	var stream vfs.ReadSeekCloser
+	var size int64
+	ctx = vfs.WithExpectedETag(ctx, rec.ETag)
+	if ps, ok := p.(*vfs.PluginSource); ok && task.ParentID == "" {
+		stream, size, err = ps.OpenDownloadRange(ctx, task.RemotePath, task.Route, rec.DoneBytes, -1)
+	} else {
+		stream, size, err = p.OpenRange(ctx, task.RemotePath, rec.DoneBytes, -1)
+	}
 	if err != nil {
 		return err
 	}

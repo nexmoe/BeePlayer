@@ -1,7 +1,6 @@
 package welcome
 
 import (
-	"context"
 	"errors"
 	"image"
 	"slices"
@@ -12,8 +11,75 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
+	"github.com/nexmoe/BeePlayer/internal/plugin"
+	"github.com/nexmoe/BeePlayer/internal/sourceplugin"
+	"github.com/nexmoe/BeePlayer/internal/ui/settings"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
+
+func TestLibraryAddSourceOpensSourcesPage(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		emptyCard bool
+		kinds     func() []SourceKind
+	}{
+		{"user opens Sources from the Library toolbar without providers", false, nil},
+		{"user opens Sources from the empty Library without providers", true, nil},
+		{"user returns to the Sources overview from the Library toolbar after browsing providers", false, testBuiltinSourceKinds},
+		{"user returns to the Sources overview from the empty Library after browsing providers", true, testBuiltinSourceKinds},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Given an empty Library with an Add Source button in the toolbar and the empty card.
+			w := New(WelcomeDeps{BuiltinSourceKinds: tc.kinds})
+			tt := ui.NewTester(w.View(), 1080, 720)
+			t.Cleanup(tt.Close)
+			tt.Frame()
+			click := func(label string) {
+				t.Helper()
+				if err := tt.Click(label); err != nil {
+					t.Fatal(err)
+				}
+				tt.Frame()
+			}
+			if tc.kinds != nil {
+				// Leave Sources scrolled to the available providers.
+				click("Sources")
+				click("Add Source")
+			}
+			click("Library")
+			card := findUnclipped(t, tt, "Library Empty Card")
+
+			// When the user clicks the chosen Add Source button.
+			controls := tt.AccessAll()
+			idx := slices.IndexFunc(controls, func(button ui.AccessInfo) bool {
+				return button.Role == ui.RoleButton && button.Name == "Add Source" &&
+					!button.Offscreen && card.Contains(button.Bounds.Center()) == tc.emptyCard
+			})
+			if idx < 0 {
+				t.Fatal("Add Source button missing")
+			}
+			tt.ClickAt(controls[idx].Bounds.Center())
+			tt.Frame()
+
+			// Then the Sources overview is visible without a settings detour or a configuration sheet.
+			hub := findUnclipped(t, tt, "Welcome Sources Hub")
+			intro := findUnclipped(t, tt, "Sources Page Intro")
+			if !hub.Contains(intro.Center()) {
+				t.Fatalf("Sources overview was scrolled out of view: intro=%v hub=%v", intro, hub)
+			}
+			if _, open := tt.Find("Add Source Sheet"); open {
+				t.Fatal("a source form opened before the user chose a provider")
+			}
+			if tc.kinds == nil {
+				// With no providers, settings are available from the Sources page itself.
+				click("Add Source")
+				if _, ok := tt.Find("Welcome Settings Page"); !ok {
+					t.Fatal("could not reach settings to install a source provider")
+				}
+			}
+		})
+	}
+}
 
 func TestSourcesViewEmptyGuideAndPluginCard(t *testing.T) {
 	cfg, _, _, _, _ := makeFullFixture(t)
@@ -22,9 +88,21 @@ func TestSourcesViewEmptyGuideAndPluginCard(t *testing.T) {
 	var openedSettings []string
 	var openedURLs []string
 
+	entries := sourceplugin.Store().StoreCatalog()
 	w := New(WelcomeDeps{
 		BuiltinSourceKinds: testBuiltinSourceKinds,
-		Config:             cfg,
+		SourcePluginIcon: func(kind SourceKind, id string) image.Image {
+			if id == "" {
+				id = "io.beeplayer.source." + string(kind)
+			}
+			for _, entry := range entries {
+				if entry.ID == id {
+					return entry.IconImage()
+				}
+			}
+			return nil
+		},
+		Config: cfg,
 		Actions: WelcomeActions{
 			OpenSettingsWindow: func(pageID string) { openedSettings = append(openedSettings, pageID) },
 			OpenExternalURL:    func(rawURL string) { openedURLs = append(openedURLs, rawURL) },
@@ -34,6 +112,7 @@ func TestSourcesViewEmptyGuideAndPluginCard(t *testing.T) {
 				{
 					PluginID: "org.community.alist",
 					Label:    "Alist Cloud",
+					Category: "cloud",
 					Fields: []PluginSourceField{
 						{Key: "endpoint", Label: "Endpoint", Type: "url", Default: "https://alist.local"},
 					},
@@ -60,11 +139,12 @@ func TestSourcesViewEmptyGuideAndPluginCard(t *testing.T) {
 		"Section Header Enabled Sources",
 		"Section Count Enabled Sources",
 		"Sources Page Intro",
-		"Sources Quick Connect Grid",
+		"Source Choices Grid protocol",
+		"Source Choices Grid media-server",
+		"Source Choices Grid cloud",
 		"Quick Connect emby",
 		"Quick Connect nfs",
 		"Sources Plugin Ecosystem",
-		"Installed Source Plugins Grid",
 		"Sources Plugin Capabilities",
 	} {
 		if _, ok := tt.Find(lbl); !ok {
@@ -72,22 +152,39 @@ func TestSourcesViewEmptyGuideAndPluginCard(t *testing.T) {
 		}
 	}
 
+	for _, kind := range []string{"emby", "jellyfin", "plex", "fnos"} {
+		card, _ := tt.Find("Quick Connect " + kind)
+		icon, ok := tt.Find("Plugin Icon Quick Connect " + kind)
+		if !ok || !card.Contains(icon.Center()) || icon.W != 32 || icon.H != 32 {
+			t.Fatalf("missing App Store icon for %s: card=%v icon=%v", kind, card, icon)
+		}
+	}
+
 	if !tt.HasText("0") || !tt.HasText("No enabled sources yet") {
 		t.Fatalf("expected the enabled list to show zero sources and onboarding, texts=%v", tt.Texts())
 	}
+	for card, group := range map[string]string{
+		"Quick Connect nfs": "protocol", "Quick Connect emby": "media-server", "Quick Connect fnos": "media-server",
+		"Quick Connect s3": "cloud", "Plugin Source Provider org.community.alist": "cloud",
+	} {
+		bounds, found := tt.Find(card)
+		grid, hasGrid := tt.Find("Source Choices Grid " + group)
+		if !found || !hasGrid || !grid.Contains(bounds.Center()) {
+			t.Fatalf("%s is outside %s: card=%+v grid=%+v", card, group, bounds, grid)
+		}
+	}
 	list := findUnclipped(t, tt, "Sources Connected Grid")
-	quickConnect := findUnclipped(t, tt, "Sources Quick Connect Grid")
+	quickConnect := findUnclipped(t, tt, "Source Choices Grid protocol")
 	if list.Y+list.H > quickConnect.Y {
 		t.Errorf("enabled sources should appear above quick connect, list=%+v, quick connect=%+v", list, quickConnect)
 	}
 	if err := tt.Click("Add Source"); err != nil {
 		t.Fatalf("click Add Source in enabled list: %v", err)
 	}
-	if !w.sourceModalOpen.Peek() {
-		t.Fatal("expected Add Source to open the source setup form")
-	}
-	w.closeSourceModal()
 	tt.Frame()
+	if w.sourceModalOpen.Peek() || w.selectedNav.Peek() != NavSources {
+		t.Fatal("expected Add Source to reveal the source cards")
+	}
 
 	// Clicking a Quick Connect tile opens Add Source modal pre-selected to that protocol.
 	if err := tt.Click("Quick Connect s3"); err != nil {
@@ -99,6 +196,12 @@ func TestSourcesViewEmptyGuideAndPluginCard(t *testing.T) {
 	}
 	if got := w.sourceForm.kind.Peek(); got != string(SourceS3) {
 		t.Fatalf("sourceForm.kind = %q, want %q", got, SourceS3)
+	}
+	if tt.HasText(i18n.T("welcome.sourceForm.smbShare")) || !tt.HasText(i18n.T("welcome.sourceForm.s3Endpoint")) {
+		t.Fatal("expected the selected source form fields")
+	}
+	if _, ok := tt.Find("Source Type SMB"); ok {
+		t.Fatal("the add dialog still contains a protocol selector")
 	}
 	w.closeSourceModal()
 	tt.Frame()
@@ -139,6 +242,8 @@ func TestSourcesViewEmptyGuideAndPluginCard(t *testing.T) {
 }
 
 func TestSourcesViewConnectedGrid(t *testing.T) {
+	// user manages connected sources without refresh buttons.
+	// Given both idle and scanning sources.
 	cfg, hist, lib, srcs, dls := makeFullFixture(t)
 	_ = cfg.Set(config.KeyThemeMaterial, config.ThemeLight)
 
@@ -166,6 +271,7 @@ func TestSourcesViewConnectedGrid(t *testing.T) {
 		Sources:   srcs,
 		Downloads: dls,
 	})
+	// When the user opens Sources.
 	w.SelectNav(NavSources)
 
 	tt := ui.NewTester(w.View(), 1160, 900)
@@ -173,6 +279,14 @@ func TestSourcesViewConnectedGrid(t *testing.T) {
 	tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78, Bottom: 30, ControlsLeft: 20})
 	tt.Frame()
 
+	// Then search and Add Source remain available without bulk or per-row refresh buttons.
+	findUnclipped(t, tt, "Search Sources")
+	findUnclipped(t, tt, "Add Source")
+	for _, label := range []string{"Rescan All", "Refresh Scan Cloudflare R2", "Refresh Scan Home NAS"} {
+		if _, ok := tt.Find(label); ok {
+			t.Errorf("unexpected refresh button %q in Sources", label)
+		}
+	}
 	if _, ok := tt.Find("Sources Page Intro"); ok {
 		t.Fatal("did not expect empty page intro when sources are configured")
 	}
@@ -216,11 +330,12 @@ func TestSourcesViewIndependentSectionsAndSpacing(t *testing.T) {
 	_ = cfg.Set(config.KeyThemeMaterial, config.ThemeDark)
 
 	w := New(WelcomeDeps{
-		Config:    cfg,
-		History:   hist,
-		Library:   lib,
-		Sources:   srcs,
-		Downloads: dls,
+		BuiltinSourceKinds: testBuiltinSourceKinds,
+		Config:             cfg,
+		History:            hist,
+		Library:            lib,
+		Sources:            srcs,
+		Downloads:          dls,
 		PluginSourceSchemas: func() []PluginSourceSchema {
 			return []PluginSourceSchema{
 				{
@@ -239,8 +354,10 @@ func TestSourcesViewIndependentSectionsAndSpacing(t *testing.T) {
 
 	secNames := []string{
 		"Sources Connected Section",
-		"Sources Quick Connect Section",
-		"Sources Installed Plugins Section",
+		"Source Choices protocol",
+		"Source Choices media-server",
+		"Source Choices cloud",
+		"Source Choices plugin",
 		"Sources Plugin Guide Section",
 	}
 	rects := make([]ui.Rect, len(secNames))
@@ -296,9 +413,11 @@ func TestSourcesViewCRUDAndSearchFilter(t *testing.T) {
 	tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78, Bottom: 30, ControlsLeft: 20})
 	tt.Frame()
 
-	// 1. Header Left has category tabs aligned to content rail; Header Right has Search Sources
+	// 1. Header Left has brand lettering aligned to content rail followed by category tabs; Header Right has Search Sources
+	letterRect := findUnclipped(t, tt, "BeePlayer Brand Lettering")
+	assertDIPNear(t, "sources.headerLettering.X", letterRect.X, SidebarRailWidth+studio.ContentPadX, 1.0)
 	tabsRect := findUnclipped(t, tt, "Sources Category Tabs")
-	assertDIPNear(t, "sources.headerTabs.X", tabsRect.X, SidebarRailWidth+studio.ContentPadX, 1.0)
+	assertDIPNear(t, "sources.headerTabs.X", tabsRect.X, letterRect.X+letterRect.W+28, 1.0)
 	if _, ok := tt.Find("Search Sources"); !ok {
 		t.Fatal("expected Search Sources input in Sources Header")
 	}
@@ -347,7 +466,7 @@ func TestSourcesViewCRUDAndSearchFilter(t *testing.T) {
 	}
 	tt.Frame()
 
-	// 2. Update: click Edit on a source card, verify read-only protocol badge, save in place on NavSources
+	// 2. Update: click Edit on a source card, verify source settings, save in place on NavSources
 	if err := tt.Click(i18n.T("welcome.sources.editBtn") + " Cloudflare R2"); err != nil {
 		t.Fatalf("click Edit Cloudflare R2: %v", err)
 	}
@@ -355,8 +474,8 @@ func TestSourcesViewCRUDAndSearchFilter(t *testing.T) {
 	if !w.sourceModalOpen.Peek() {
 		t.Fatal("expected Edit Source modal to open")
 	}
-	if _, ok := tt.Find("Source Type ReadOnly"); !ok {
-		t.Fatal("expected read-only protocol indicator when editing an existing source")
+	if _, ok := tt.Find("Source Type ReadOnly"); ok {
+		t.Fatal("the edit dialog still contains a protocol badge")
 	}
 	if _, ok := tt.Find("Modal Remove Source"); !ok {
 		t.Fatal("expected Remove button in Edit Source modal footer")
@@ -408,10 +527,7 @@ func TestSourcesViewCRUDAndSearchFilter(t *testing.T) {
 	if err := tt.Click("Confirm Remove Source"); err != nil {
 		t.Fatalf("click Confirm Remove Source: %v", err)
 	}
-	tt.Frame()
-	if w.deleteSourceOpen.Peek() {
-		t.Fatal("expected Delete Source dialog to close after confirm")
-	}
+	waitUntilWelcome(t, tt, func() bool { return !w.deleteSourceOpen.Peek() }, "Delete Source dialog closes after confirm")
 	if _, ok := tt.Find("Source Row src-err"); ok {
 		t.Fatal("expected Broken WebDAV to be removed after confirmation")
 	}
@@ -434,7 +550,7 @@ func TestSourcesViewCRUDAndSearchFilter(t *testing.T) {
 	if err := tt.Click("Confirm Remove Source"); err != nil {
 		t.Fatalf("confirm delete from Edit modal: %v", err)
 	}
-	tt.Frame()
+	waitUntilWelcome(t, tt, func() bool { return !w.deleteSourceOpen.Peek() }, "Delete Source dialog closes after confirm from edit modal")
 	if _, ok := tt.Find("Source Row src-r2"); ok {
 		t.Fatal("expected Cloudflare R2 Studio to be removed")
 	}
@@ -511,7 +627,7 @@ func TestSourcesViewBrowserDeleteConfirmAndErrorSurfacing(t *testing.T) {
 	if err := tt.Click("Confirm Remove Source"); err != nil {
 		t.Fatalf("click Confirm Remove Source (failing): %v", err)
 	}
-	tt.Frame()
+	waitUntilWelcome(t, tt, func() bool { return !w.deleteSourceBusy.Peek() && w.deleteSourceErr.Peek() != "" }, "delete source error surfaced")
 	if !w.deleteSourceOpen.Peek() {
 		t.Fatal("expected Delete Source dialog to stay open when RemoveSource fails")
 	}
@@ -524,15 +640,81 @@ func TestSourcesViewBrowserDeleteConfirmAndErrorSurfacing(t *testing.T) {
 	if err := tt.Click("Confirm Remove Source"); err != nil {
 		t.Fatalf("click Confirm Remove Source (succeeding): %v", err)
 	}
-	tt.Frame()
-	if w.deleteSourceOpen.Peek() {
-		t.Fatal("expected Delete Source dialog to close after successful delete")
-	}
+	waitUntilWelcome(t, tt, func() bool { return !w.deleteSourceOpen.Peek() }, "Delete Source dialog closes after retry")
 	if got := w.selectedNav.Peek(); got != NavSources {
 		t.Fatalf("selectedNav after deleting active browsed source = %q, want %q", got, NavSources)
 	}
 	if _, ok := tt.Find("Source Row src-r2"); ok {
 		t.Fatal("expected src-r2 to be removed from Sources Hub")
+	}
+	assertReactiveClean(t, tt)
+}
+
+type blockingRemoveSources struct {
+	*stubSources
+	started chan struct{}
+	release chan struct{}
+	calls   int
+}
+
+func (b *blockingRemoveSources) RemoveSource(id string) error {
+	b.calls++
+	select {
+	case b.started <- struct{}{}:
+	default:
+	}
+	<-b.release
+	return b.stubSources.RemoveSource(id)
+}
+
+func TestSourcesViewDeleteSourceAsyncNonBlocking(t *testing.T) {
+	cfg, hist, lib, baseSrcs, dls := makeFullFixture(t)
+	_ = cfg.Set(config.KeyThemeMaterial, config.ThemeLight)
+
+	srcs := &blockingRemoveSources{
+		stubSources: baseSrcs,
+		started:     make(chan struct{}, 1),
+		release:     make(chan struct{}),
+	}
+	w := New(WelcomeDeps{
+		Config:    cfg,
+		History:   hist,
+		Library:   lib,
+		Sources:   srcs,
+		Downloads: dls,
+	})
+	w.SelectNav(NavSources)
+
+	tt := ui.NewTester(w.View(), 1160, 900)
+	t.Cleanup(tt.Close)
+	tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78, Bottom: 30, ControlsLeft: 20})
+	tt.Frame()
+
+	if err := tt.Click(i18n.T("welcome.sources.removeBtn") + " Cloudflare R2"); err != nil {
+		t.Fatalf("click Remove Cloudflare R2: %v", err)
+	}
+	tt.Frame()
+
+	// Confirming returns immediately without blocking the UI thread while RemoveSource runs.
+	if err := tt.Click("Confirm Remove Source"); err != nil {
+		t.Fatalf("click Confirm Remove Source: %v", err)
+	}
+	<-srcs.started
+	tt.Frame()
+	if !w.deleteSourceBusy.Peek() || !w.deleteSourceOpen.Peek() {
+		t.Fatalf("expected dialog open and busy while RemoveSource is running: open=%v busy=%v", w.deleteSourceOpen.Peek(), w.deleteSourceBusy.Peek())
+	}
+	// Closing or re-confirming while busy is ignored.
+	w.closeDeleteSourceDialog()
+	w.confirmDeleteSource()
+	if !w.deleteSourceOpen.Peek() || srcs.calls != 1 {
+		t.Fatalf("expected busy dialog to ignore cancel/duplicate confirm: open=%v calls=%d", w.deleteSourceOpen.Peek(), srcs.calls)
+	}
+
+	close(srcs.release)
+	waitUntilWelcome(t, tt, func() bool { return !w.deleteSourceOpen.Peek() && !w.deleteSourceBusy.Peek() }, "async delete completes")
+	if _, ok := tt.Find("Source Row src-r2"); ok {
+		t.Fatal("expected Cloudflare R2 to be removed after async delete completes")
 	}
 	assertReactiveClean(t, tt)
 }
@@ -717,54 +899,154 @@ func TestSourcesViewRevalidatesRestoredOnDemandSource(t *testing.T) {
 }
 
 func testBuiltinSourceKinds() []SourceKind {
-	return []SourceKind{SourceLocal, SourceS3, SourceSMB, SourceWebDAV, SourceNFS, SourceSFTP, SourceFTP, SourceJellyfin, SourceEmby, SourcePlex}
+	return []SourceKind{SourceLocal, SourceS3, SourceSMB, SourceWebDAV, SourceNFS, SourceSFTP, SourceFTP, SourceJellyfin, SourceEmby, SourcePlex, SourceFnOS}
 }
 
-func TestSourcePluginCardPreparesThenOpensConfiguration(t *testing.T) {
-	const id = "org.example.uninstalled"
+func TestSourcesViewShowsStoreMediaServerCards(t *testing.T) {
+	var plexEnabled atomic.Bool
+	var settingsPage string
+	manager, err := plugin.NewManager(t.TempDir(), plugin.InstanceOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = manager.Close() })
+	w := New(WelcomeDeps{
+		BuiltinSourceKinds: func() []SourceKind {
+			kinds := []SourceKind{SourceLocal}
+			if plexEnabled.Load() {
+				kinds = append(kinds, SourcePlex)
+			}
+			return kinds
+		},
+		StoreSourceKinds: func() []SourceKind { return []SourceKind{SourceEmby, SourcePlex} },
+		Actions:          WelcomeActions{OpenSettingsWindow: func(page string) { settingsPage = page }},
+	})
+	host := settings.New(settings.SettingsDeps{
+		Plugins: manager, PluginStore: sourceplugin.Store(),
+		OnPluginsChanged: func() {
+			installed := manager.Plugin("io.beeplayer.source.plex")
+			plexEnabled.Store(installed != nil && installed.Enabled)
+			w.RefreshPluginLayout()
+		},
+	})
+	t.Cleanup(host.Close)
+	w.SetSettingsHost(host)
+	w.SelectNav(NavSources)
+	view := ui.NewTester(w.View(), 1160, 900)
+	t.Cleanup(view.Close)
+	view.Frame()
+
+	for _, kind := range []string{"emby", "plex"} {
+		card, found := view.Find("Store Source " + kind)
+		badge, tagged := view.Find("Store Badge " + kind)
+		group, hasGroup := view.Find("Source Choices Grid media-server")
+		if !found || !tagged || !hasGroup || !card.Contains(badge.Center()) || !group.Contains(card.Center()) {
+			t.Fatalf("expected a tagged %s card in Media Servers", kind)
+		}
+	}
+	if err := view.Click("Store Source plex"); err != nil {
+		t.Fatal(err)
+	}
+	if settingsPage != "" || w.selectedNav.Peek() != NavSources || w.sourceModalOpen.Peek() {
+		t.Fatal("opening a store plugin should leave the Sources page in place")
+	}
+	if _, ok := view.Find("Plugin Dialog"); !ok {
+		t.Fatal("expected a store card to open the plugin dialog")
+	}
+	wait := func(predicate func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for !predicate() && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+			view.Frame()
+		}
+		if !predicate() {
+			t.Fatalf("plugin dialog did not update: %v", view.Texts())
+		}
+	}
+	wait(func() bool { return view.HasText("Connect your library") })
+	if err := view.Click("Install Plex"); err != nil {
+		t.Fatal(err)
+	}
+	wait(func() bool { return plexEnabled.Load() && w.sourceModalOpen.Peek() })
+	if w.sourceForm.kind.Peek() != string(SourcePlex) {
+		t.Fatal("expected installation to open the Plex connection form")
+	}
+	view.Advance(200 * time.Millisecond)
+	if _, found := view.Find("Plugin Dialog"); found {
+		t.Fatal("expected the plugin dialog to close when the connection form opens")
+	}
+	w.closeSourceModal()
+	view.Advance(200 * time.Millisecond)
+	if _, found := view.Find("Store Source plex"); found {
+		t.Fatal("the enabled provider left a duplicate storefront card")
+	}
+	if err := view.Click("Quick Connect plex"); err != nil {
+		t.Fatal(err)
+	}
+	if !w.sourceModalOpen.Peek() || w.sourceForm.kind.Peek() != string(SourcePlex) {
+		t.Fatal("expected the enabled card to open the Plex connection form")
+	}
+
+	w.closeSourceModal()
+	if err := manager.Disable("io.beeplayer.source.plex"); err != nil {
+		t.Fatal(err)
+	}
+	plexEnabled.Store(false)
+	host.Plugins().RefreshInstalled()
+	w.RefreshPluginLayout()
+	view.Advance(200 * time.Millisecond)
+	if err := view.Click("Store Source plex"); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Click("Enable Plex"); err != nil {
+		t.Fatal(err)
+	}
+	wait(func() bool { return plexEnabled.Load() && w.sourceModalOpen.Peek() })
+	if w.sourceForm.kind.Peek() != string(SourcePlex) {
+		t.Fatal("expected enabling to open the Plex connection form")
+	}
+}
+
+func TestSourcePluginCardTracksRegisteredProviders(t *testing.T) {
+	const id = "org.example.catalog"
+	const providerCard = "Plugin Source Provider " + id
 	schema := PluginSourceSchema{PluginID: id, ProviderKey: "catalog", Label: "Test Catalog",
 		Fields: []PluginSourceField{{Key: "endpoint", Label: "Catalog Address", Type: "text"}}}
-	var attempts atomic.Int32
+	var registered atomic.Bool
 	w := New(WelcomeDeps{
 		BuiltinSourceKinds: testBuiltinSourceKinds,
-		AvailableSourcePlugins: func() []PluginSourceSchema {
-			if attempts.Load() < 2 {
-				return []PluginSourceSchema{{PluginID: id, Label: schema.Label, NeedsSetup: true}}
-			}
-			return nil
-		},
 		PluginSourceSchemas: func() []PluginSourceSchema {
-			if attempts.Load() >= 2 {
+			if registered.Load() {
 				return []PluginSourceSchema{schema}
 			}
 			return nil
 		},
-		PrepareSourcePlugin: func(_ context.Context, got string) ([]PluginSourceSchema, error) {
-			if got != id {
-				return nil, errors.New("unexpected source choice")
-			}
-			if attempts.Add(1) == 1 {
-				return nil, errors.New("setup fixture failed")
-			}
-			return []PluginSourceSchema{schema}, nil
-		},
 	})
 	w.SelectNav(NavSources)
-	tt := ui.NewTester(w.View(), 1160, 900)
+	tt := ui.NewTester(w.View(), 1160, 960)
 	t.Cleanup(tt.Close)
 	tt.Frame()
-	if attempts.Load() != 0 {
-		t.Fatal("view prepared a plugin before the user chose it")
+	if _, ok := tt.Find(providerCard); ok {
+		t.Fatal("a card appeared without a registered provider")
 	}
-	if err := tt.Click("Plugin Source Provider " + id); err != nil {
+
+	registered.Store(true)
+	w.RefreshPluginLayout()
+	tt.Frame()
+	if err := tt.Click(providerCard); err != nil {
 		t.Fatal(err)
 	}
-	waitUntilCondition(t, tt, func() bool { return tt.HasText("setup fixture failed") })
-	if err := tt.Click(i18n.T("common.retry")); err != nil {
-		t.Fatal(err)
+	tt.Frame()
+	if !tt.HasText("Catalog Address") || w.sourceForm.pluginID.Peek() != id || w.sourceForm.providerKey.Peek() != "catalog" {
+		t.Fatal("the card did not open its registered source configuration")
 	}
-	waitUntilCondition(t, tt, func() bool { return tt.HasText("Catalog Address") })
-	if attempts.Load() != 2 || w.sourceForm.pluginID.Peek() != id || w.sourceForm.providerKey.Peek() != "catalog" {
-		t.Fatal("setup did not open the registered source configuration")
+
+	w.closeSourceModal()
+	registered.Store(false)
+	w.RefreshPluginLayout()
+	tt.Frame()
+	if _, ok := tt.Find(providerCard); ok {
+		t.Fatal("a card remained after the provider was removed")
 	}
 }

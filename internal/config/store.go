@@ -11,10 +11,12 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/compat"
 )
 
 const (
@@ -136,11 +138,53 @@ func OpenStore(path string) (*Store, error) {
 	} else if unlock := s.values[KeyUnlockWindowAspectRatio]; len(unlock) != 0 {
 		s.values[KeyLockViewportToVideoSize] = inverseBool(unlock)
 	}
-	if migrateLegacyDefaults(s.values) {
+	if migratedDefaults := migrateLegacyDefaults(s.values); migrateRenamedPreferences(s.values) || migratedDefaults {
 		_ = writeJSON(path, s.values)
 	}
 	s.snapshot.Store(newStoreSnapshot(s.values))
 	return s, nil
+}
+
+func migrateRenamedPreferences(values map[Key]json.RawMessage) bool {
+	changed := false
+	oldKey := Key(compat.LegacySubtitlePreference)
+	if raw, exists := values[oldKey]; exists {
+		if _, exists := values[KeySubtitleMatching]; !exists {
+			values[KeySubtitleMatching] = raw
+		}
+		delete(values, oldKey)
+		changed = true
+	}
+	if _, exists := values[Key(compat.LegacyPluginToggle)]; exists {
+		delete(values, Key(compat.LegacyPluginToggle))
+		changed = true
+	}
+	for _, key := range []Key{KeySubtitleMatching, KeyCurrentInputConfigName} {
+		if raw := values[key]; len(raw) > 0 {
+			canonical := canonicalPreferenceValue(key, raw)
+			if !bytes.Equal(raw, canonical) {
+				values[key] = canonical
+				changed = true
+			}
+		}
+	}
+	return changed
+}
+
+func canonicalPreferenceValue(key Key, data json.RawMessage) json.RawMessage {
+	if len(data) == 0 || data[0] != '"' {
+		return data
+	}
+	var code string
+	_ = json.Unmarshal(data, &code)
+	switch {
+	case key == KeySubtitleMatching && strings.EqualFold(code, compat.LegacyNamespace):
+		return json.RawMessage(strconv.Itoa(int(SubtitleMatchingBeePlayer)))
+	case key == KeyCurrentInputConfigName && strings.EqualFold(code, compat.LegacyDefaultProfile):
+		return preferenceDefaults[KeyCurrentInputConfigName]
+	default:
+		return data
+	}
 }
 
 func preferencesSchemaVersion(values map[Key]json.RawMessage) int {
@@ -307,6 +351,7 @@ func (s *Store) Set(key Key, value any) error {
 		if err != nil {
 			return err
 		}
+		data = canonicalPreferenceValue(key, data)
 	}
 	return s.commit(func(old map[Key]json.RawMessage) (map[Key]json.RawMessage, []Key) {
 		if bytes.Equal(old[key], data) {

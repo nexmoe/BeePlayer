@@ -8,8 +8,18 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
+	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
+
+type playerLaunchOrigin struct {
+	rect     ui.Rect
+	winSize  ui.Size
+	radius   float32
+	captured time.Time
+}
+
+const playerOriginFreshWindow = 2500 * time.Millisecond
 
 var playerRouteTransition = &ui.Transition{
 	Animation: ui.Animation{
@@ -23,6 +33,173 @@ var playerRouteTransition = &ui.Transition{
 	Pose:         true,
 }
 
+var mobilePlayerRouteTransition = &ui.Transition{
+	Animation: ui.Animation{
+		Spring: ui.SpringOptions{
+			Duration:  360 * time.Millisecond,
+			Bounce:    0.08,
+			Precision: 0.008,
+		},
+		Oklab: true,
+	},
+	Opacity: true,
+	Pose:    true,
+	Radius:  true,
+}
+
+// mobilePlayerCardExpandTransition uses Apple-style non-linear spring physics
+// (fast initial impulse with silky deceleration and crisp Precision=0.008 so
+// the exit layer unmounts promptly at ~380ms instead of lingering sub-pixel)
+// for both card-to-fullscreen expand and fullscreen-to-card collapse.
+var mobilePlayerCardExpandTransition = &ui.Transition{
+	Animation: ui.Animation{
+		Spring: ui.SpringOptions{
+			Duration:  360 * time.Millisecond,
+			Bounce:    0.08,
+			Precision: 0.008,
+		},
+		Oklab: true,
+	},
+	ClipInset: true,
+	Opacity:   true,
+	Pose:      true,
+}
+
+type playerCardExpandPose struct {
+	clip  s.Inset
+	dx    float32
+	dy    float32
+	scale float32
+}
+
+// capturePlayerLaunchOrigin records the screen-space bounds of the tapped card/button
+// so the embedded player expands directly out of that card and collapses back into it.
+func (w *WelcomeWindow) capturePlayerLaunchOrigin(el ui.Element, radius float32) {
+	if w == nil || !el.Valid() {
+		return
+	}
+	w.capturePlayerLaunchRect(el.Bounds(), viewportSizePeek(), radius)
+}
+
+func (w *WelcomeWindow) capturePlayerLaunchRect(rect ui.Rect, winSize ui.Size, radius float32) {
+	if w == nil || rect.W <= 4 || rect.H <= 4 || winSize.Width <= 0 || winSize.Height <= 0 {
+		return
+	}
+	if radius <= 0 {
+		radius = 12
+	}
+	w.playerMu.Lock()
+	w.pendingPlayerOrigin = playerLaunchOrigin{
+		rect:     rect,
+		winSize:  winSize,
+		radius:   radius,
+		captured: time.Now(),
+	}
+	w.playerMu.Unlock()
+}
+
+func (w *WelcomeWindow) activePlayerOriginSnapshot() playerLaunchOrigin {
+	w.playerMu.RLock()
+	defer w.playerMu.RUnlock()
+	return w.activePlayerOrigin
+}
+
+func computePlayerCardExpandPose(origin playerLaunchOrigin, curSize ui.Size) (playerCardExpandPose, bool) {
+	if origin.rect.W <= 4 || origin.rect.H <= 4 || curSize.Width <= 0 || curSize.Height <= 0 {
+		return playerCardExpandPose{}, false
+	}
+	origW := origin.winSize.Width
+	origH := origin.winSize.Height
+	if origW <= 0 || origH <= 0 {
+		origW, origH = curSize.Width, curSize.Height
+	}
+	// If orientation flipped between open and close (e.g. portrait -> landscape),
+	// fall back to a centered transition rather than collapsing to a mismatched corner.
+	if (origW >= origH) != (curSize.Width >= curSize.Height) {
+		return playerCardExpandPose{}, false
+	}
+
+	sx := curSize.Width / origW
+	sy := curSize.Height / origH
+	x1 := origin.rect.X * sx
+	y1 := origin.rect.Y * sy
+	x2 := (origin.rect.X + origin.rect.W) * sx
+	y2 := (origin.rect.Y + origin.rect.H) * sy
+
+	x1 = max(float32(0), min(curSize.Width-16, x1))
+	y1 = max(float32(0), min(curSize.Height-16, y1))
+	x2 = max(x1+16, min(curSize.Width, x2))
+	y2 = max(y1+16, min(curSize.Height, y2))
+
+	cardW := x2 - x1
+	cardH := y2 - y1
+	cx := (x1 + x2) / 2
+	cy := (y1 + y2) / 2
+
+	// Choose a natural zoom scale >= max(cardW/curW, cardH/curH) so the pre-scale
+	// centered clip rect stays strictly inside the viewport while the scaled &
+	// translated frame aligns pixel-exact with the tapped card on all 4 edges.
+	minScale := max(cardW/curSize.Width, cardH/curSize.Height)
+	scale0 := max(float32(0.68), min(float32(0.86), max(minScale, float32(0.72))))
+	if scale0 < minScale {
+		scale0 = min(float32(1), minScale)
+	}
+
+	unscaledW := min(curSize.Width, cardW/scale0)
+	unscaledH := min(curSize.Height, cardH/scale0)
+	insetX := max(float32(0), (curSize.Width-unscaledW)/2)
+	insetY := max(float32(0), (curSize.Height-unscaledH)/2)
+
+	rad := origin.radius
+	if rad <= 0 {
+		rad = 12
+	}
+
+	return playerCardExpandPose{
+		clip: s.Inset{
+			Top:    insetY,
+			Bottom: insetY,
+			Left:   insetX,
+			Right:  insetX,
+			Radius: rad / scale0,
+		},
+		dx:    cx - curSize.Width/2,
+		dy:    cy - curSize.Height/2,
+		scale: scale0,
+	}, true
+}
+
+func playerRouteMotion(mobile bool) (tr *ui.Transition, enterAttr, exitAttr s.Attr) {
+	if mobile {
+		return mobilePlayerRouteTransition,
+			s.Enter(s.Opacity(0), s.Scale(0.94), s.Y(48), s.Radius(24)),
+			s.Exit(s.Opacity(0), s.Scale(0.94), s.Y(48), s.Radius(24))
+	}
+	return playerRouteTransition,
+		s.Enter(s.Opacity(0), s.Y(18)),
+		s.Exit(s.Opacity(0), s.Y(18))
+}
+
+func playerRouteMotionWithOrigin(mobile bool, origin playerLaunchOrigin, curSize ui.Size) (tr *ui.Transition, enterAttr, exitAttr s.Attr, usedOrigin bool) {
+	if mobile {
+		if pose, ok := computePlayerCardExpandPose(origin, curSize); ok {
+			edge := s.Of(
+				s.X(pose.dx),
+				s.Y(pose.dy),
+				s.Scale(pose.scale),
+				s.ClipInset(pose.clip),
+				s.Opacity(0),
+			)
+			return mobilePlayerCardExpandTransition,
+				s.Enter(edge),
+				s.Exit(edge),
+				true
+		}
+	}
+	tr, enterAttr, exitAttr = playerRouteMotion(mobile)
+	return tr, enterAttr, exitAttr, false
+}
+
 func (w *WelcomeWindow) playerRouteHost() PlayerRouteHost {
 	w.playerMu.RLock()
 	defer w.playerMu.RUnlock()
@@ -30,13 +207,22 @@ func (w *WelcomeWindow) playerRouteHost() PlayerRouteHost {
 }
 
 // OpenPlayer mounts host as the full-screen embedded Player Route inside WelcomeWindow.
+// On iOS native tabs, it renders directly in-tab at ZIndex(20) covering the full screen
+// while hiding UIKit's native UITabBar via mobilebridge.SetTabBarHidden.
 func (w *WelcomeWindow) OpenPlayer(host PlayerRouteHost) {
 	if host == nil {
 		return
 	}
 	w.playerMu.Lock()
 	w.playerHost = host
+	if !w.pendingPlayerOrigin.captured.IsZero() && time.Since(w.pendingPlayerOrigin.captured) <= playerOriginFreshWindow {
+		w.activePlayerOrigin = w.pendingPlayerOrigin
+	} else {
+		w.activePlayerOrigin = playerLaunchOrigin{}
+	}
+	w.pendingPlayerOrigin = playerLaunchOrigin{}
 	w.playerMu.Unlock()
+	w.pushNativePlayerWindow(host)
 	w.poster.post(func() {
 		w.playerOpen.Set(true)
 		w.playerMinimized.Set(false)
@@ -50,6 +236,7 @@ func (w *WelcomeWindow) MinimizePlayer() {
 	if w.playerRouteHost() == nil {
 		return
 	}
+	w.popNativePlayerWindow(true)
 	w.poster.post(func() {
 		if w.playerOpen.Peek() {
 			w.playerMinimized.Set(true)
@@ -59,9 +246,11 @@ func (w *WelcomeWindow) MinimizePlayer() {
 
 // RestorePlayer expands a minimized embedded player back to full-screen route.
 func (w *WelcomeWindow) RestorePlayer() {
-	if w.playerRouteHost() == nil {
+	host := w.playerRouteHost()
+	if host == nil {
 		return
 	}
+	w.pushNativePlayerWindow(host)
 	w.poster.post(func() {
 		if w.playerOpen.Peek() {
 			w.playerMinimized.Set(false)
@@ -75,10 +264,12 @@ func (w *WelcomeWindow) ClosePlayer() {
 	host := w.playerHost
 	w.playerHost = nil
 	w.playerMu.Unlock()
+	w.popNativePlayerWindow(false)
 	w.poster.post(func() {
+		// Do not bump playerRev on close so the mounted player view stays intact
+		// while ui.Show plays its exit transition instead of flashing blank black.
 		w.playerOpen.Set(false)
 		w.playerMinimized.Set(false)
-		w.playerRev.Set(w.playerRev.Peek() + 1)
 	})
 	if host != nil {
 		host.ClosePlayerRoute()
@@ -95,10 +286,10 @@ func (w *WelcomeWindow) DetachPlayer(host PlayerRouteHost) {
 	}
 	w.playerHost = nil
 	w.playerMu.Unlock()
+	w.popNativePlayerWindow(false)
 	w.poster.post(func() {
 		w.playerOpen.Set(false)
 		w.playerMinimized.Set(false)
-		w.playerRev.Set(w.playerRev.Peek() + 1)
 	})
 }
 
@@ -168,21 +359,37 @@ func (w *WelcomeWindow) renderPlayerRouteOverlay() {
 	ui.Show(func() bool {
 		return w.playerOpen.Get() && !w.playerMinimized.Get()
 	}, func() {
+		mobile := platform.IsMobile() || isCompactLayoutPeek()
+		origin := w.activePlayerOriginSnapshot()
+		tr, enterAttr, exitAttr, usedOrigin := playerRouteMotionWithOrigin(mobile, origin, viewportSizePeek())
+		mountedHost := w.playerRouteHost()
+		boxStyle := []s.Attr{
+			s.Position(s.Absolute),
+			s.ZIndex(20),
+			s.Background(s.RGB(0, 0, 0)),
+			s.Radius(0),
+			s.Overflow(s.Clip),
+			ui.Animate(tr),
+			enterAttr,
+			exitAttr,
+			s.Dynamic(func() s.Attr {
+				return fullBleedSafeAreaAttr(viewportSafeArea())
+			}),
+		}
+		if usedOrigin {
+			boxStyle = append(boxStyle, s.ClipInset(s.Inset{}))
+		}
 		ui.Box().
 			Label("Welcome Player Route").
-			Style(
-				s.Position(s.Absolute),
-				s.Insets(0),
-				s.ZIndex(20),
-				s.Background(s.RGB(0, 0, 0)),
-				s.Overflow(s.Clip),
-				ui.Animate(playerRouteTransition),
-				s.Enter(s.Opacity(0), s.Y(18)),
-				s.Exit(s.Opacity(0), s.Y(18)),
-			).Children(func() {
+			Style(boxStyle...).Children(func() {
 			ui.Dynamic(func() {
 				_ = w.playerRev.Get()
 				host := w.playerRouteHost()
+				if host != nil {
+					mountedHost = host
+				} else {
+					host = mountedHost
+				}
 				if host == nil {
 					return
 				}
@@ -193,6 +400,9 @@ func (w *WelcomeWindow) renderPlayerRouteOverlay() {
 }
 
 func (w *WelcomeWindow) renderMiniPlayerBar(colors func() studio.Colors) {
+	if platform.IsMobile() {
+		return
+	}
 	ui.Show(func() bool {
 		return w.playerOpen.Get() && w.playerMinimized.Get()
 	}, func() {
@@ -211,7 +421,10 @@ func (w *WelcomeWindow) renderMiniPlayerBar(colors func() studio.Colors) {
 			})
 			ui.OnCleanup(unsub)
 
-			ui.Box().
+			dragY := ui.NewSignal(float32(0))
+			dragging := ui.NewSignal(false)
+
+			pill := ui.Box().
 				Label("Welcome MiniPlayer Bar").
 				Style(
 					s.Position(s.Absolute),
@@ -226,31 +439,49 @@ func (w *WelcomeWindow) renderMiniPlayerBar(colors func() studio.Colors) {
 						sc := colors()
 						bg := s.RGBA(24, 26, 32, 0.94)
 						border := s.RGBA(255, 255, 255, 0.14)
+						shadow := s.BoxShadow{Y: 8, Blur: 24, Color: s.RGBA(0, 0, 0, 0.42)}
 						if !sc.Dark {
-							bg = s.RGBA(255, 255, 255, 0.95)
+							bg = s.RGBA(255, 255, 255, 0.96)
 							border = s.RGBA(15, 23, 42, 0.10)
+							shadow = s.BoxShadow{Y: 8, Blur: 22, Color: s.RGBA(15, 23, 42, 0.14)}
 						}
+						var attrs []s.Attr
 						if isCompactLayout() {
-							padX := compactPagePadXForWidth(viewportWidth())
-							return s.Of(
+							vw := viewportWidth()
+							padX := compactPagePadXForWidth(vw)
+							if isFoldableUnfoldedPortrait() && vw > 560 {
+								// iPhone Duo unfolded portrait (669×951): sleek centered floating MiniPlayer pill.
+								padX = max(padX, (vw-520)/2)
+							}
+							attrs = append(attrs,
 								s.Left(padX),
 								s.Right(padX),
 								s.Bottom(bottomNavTotalHeight()+10),
-								s.Height(58),
+								s.Height(62),
 								s.Background(bg),
 								s.BorderColor(border),
+								s.Shadow(shadow),
+							)
+						} else {
+							rightOff := currentRailRightOffset() + 20
+							attrs = append(attrs,
+								s.Right(rightOff),
+								s.Bottom(20),
+								s.Width(352),
+								s.Height(62),
+								s.Background(bg),
+								s.BorderColor(border),
+								s.Shadow(shadow),
 							)
 						}
-						return s.Of(
-							s.Right(20),
-							s.Bottom(20),
-							s.Width(340),
-							s.Height(60),
-							s.Background(bg),
-							s.BorderColor(border),
-						)
+						if dy := dragY.Get(); dy != 0 {
+							attrs = append(attrs, s.Y(dy))
+						}
+						return s.Of(attrs...)
 					}),
-				).Children(func() {
+				)
+			attachMiniPlayerSwipe(pill, dragY, dragging, w.RestorePlayer, w.ClosePlayer)
+			pill.Children(func() {
 				ui.Column().
 					Style(s.Width(s.Fill), s.Height(s.Fill)).
 					Children(func() {
@@ -258,10 +489,35 @@ func (w *WelcomeWindow) renderMiniPlayerBar(colors func() studio.Colors) {
 							Style(
 								s.Grow(1),
 								s.Width(s.Fill),
-								s.Padding(0, 10, 0, 14),
+								s.Padding(0, 6, 0, 10),
 								s.Align(s.Center),
-								s.Gap(10),
+								s.Gap(8),
 							).Children(func() {
+							// Crisp artwork / playback-mode icon tile on leading edge.
+							ui.Box().
+								Role(ui.RoleNone).
+								Label("MiniPlayer Art Tile").
+								Style(
+									s.Width(38),
+									s.Height(38),
+									s.Radius(10),
+									s.NoShrink(true),
+									s.Align(s.Center),
+									s.Justify(s.Center),
+									s.Dynamic(func() s.Attr {
+										sc := colors()
+										return s.Background(sc.Brand.Alpha(0.14))
+									}),
+								).Children(func() {
+								ui.DynamicOn(func() bool { return snapSig.Get().AudioOnly }, func(audioOnly bool) {
+									iconName := "film"
+									if audioOnly {
+										iconName = "music"
+									}
+									welcomeLineIcon(iconName, 17, 1.85, func(bool) s.Color { return colors().Brand })
+								})
+							})
+
 							// Tapping the track title area restores the full-screen Player Route.
 							ui.ButtonBase().
 								Label("Restore Player").
@@ -304,20 +560,24 @@ func (w *WelcomeWindow) renderMiniPlayerBar(colors func() studio.Colors) {
 									return welcomeText("Paused", "已暂停")
 								}).Style(
 									s.FontSize(11.5),
+									s.FontFeatures("tnum"),
 									s.SingleLine(true),
 									s.Ellipsis("…"),
 									s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
 								)
 							})
 
-							// Play / Pause control button.
+							// Play / Pause control button (full 44×44 DIP touch hit target).
 							ui.ButtonBase().
 								Label("MiniPlayer Play Pause").
-								OnClick(host.TogglePlayPause).
+								OnClick(func() {
+									mobileHapticSelection()
+									host.TogglePlayPause()
+								}).
 								Style(
-									s.Width(36),
-									s.Height(36),
-									s.Radius(18),
+									s.Width(44),
+									s.Height(44),
+									s.Radius(22),
 									s.Align(s.Center),
 									s.Justify(s.Center),
 									s.NoShrink(true),
@@ -335,23 +595,27 @@ func (w *WelcomeWindow) renderMiniPlayerBar(colors func() studio.Colors) {
 									if playing {
 										name = "pause"
 									}
-									welcomeLineIcon(name, 16, 2.0, func(bool) s.Color { return colors().Brand })
+									welcomeLineIcon(name, 17, 2.0, func(bool) s.Color { return colors().Brand })
 								})
 							})
 
-							// Close player button.
+							// Close player button (44×44 touch target on compact/mobile).
 							ui.ButtonBase().
 								Label("MiniPlayer Close").
 								OnClick(w.ClosePlayer).
 								Style(
-									s.Width(32),
-									s.Height(32),
-									s.Radius(16),
 									s.Align(s.Center),
 									s.Justify(s.Center),
 									s.NoShrink(true),
 									s.Background(s.Transparent),
 									s.Cursor(s.CursorPointer),
+									s.Dynamic(func() s.Attr {
+										sz := float32(36)
+										if isCompactLayout() || platform.IsMobile() {
+											sz = 44
+										}
+										return s.Of(s.Width(sz), s.Height(sz), s.Radius(sz/2))
+									}),
 								).Children(func() {
 								welcomeLineIcon("x", 15, 1.9, func(dark bool) s.Color { return studio.MutedIconColor(dark) })
 							})
@@ -392,38 +656,94 @@ func (w *WelcomeWindow) renderMiniPlayerBar(colors func() studio.Colors) {
 
 func (w *WelcomeWindow) renderInlineOpenURLModal(colors func() studio.Colors) {
 	ui.Show(w.openURLModalOpen.Get, func() {
+		dragY := ui.NewSignal(float32(0))
+		draggingY := ui.NewSignal(false)
+
 		ui.Box().
 			Label("Inline Open URL Backdrop").
+			OnClick(w.closeInlineURLDialog).
 			Style(
 				s.Position(s.Absolute),
-				s.Insets(0),
 				s.ZIndex(25),
-				s.Align(s.Center),
-				s.Justify(s.Center),
-				s.Padding(16),
 				s.Background(s.RGBA(0, 0, 0, 0.52)),
+				s.Dynamic(func() s.Attr {
+					safe := viewportSafeArea()
+					sz := viewportSize()
+					pl := SplitSafeModalPlacement(viewportReserved(), sz.Width, sz.Height)
+					bleed := fullBleedSafeAreaAttr(safe)
+					compact := !w.isBigScreen() && isCompactLayout()
+					if compact {
+						topPad := max(safe.Top+24, pl.Top+12)
+						bottomPad := pl.Bottom
+						leftPad := max(safe.Left, pl.Left)
+						rightPad := max(safe.Right, pl.Right)
+						return s.Of(
+							bleed,
+							s.Align(s.Stretch),
+							s.Justify(s.End),
+							s.Padding(topPad, rightPad, bottomPad, leftPad),
+						)
+					}
+					padTop := max(safe.Top+16, pl.Top+16)
+					padBottom := max(safe.Bottom+16, pl.Bottom+16)
+					padLeft := max(safe.Left+16, pl.Left+16)
+					padRight := max(safe.Right+16, pl.Right+16)
+					return s.Of(
+						bleed,
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Padding(padTop, padRight, padBottom, padLeft),
+					)
+				}),
 			).Children(func() {
-			ui.Column().
+			dialog := ui.Column().
 				Label("Inline Open URL Dialog").
+				OnClick(func() {}).
 				Style(
-					s.Radius(18),
 					s.BorderWidth(1),
-					s.Padding(20),
 					s.Gap(16),
 					s.Dynamic(func() s.Attr {
 						sc := colors()
-						return s.Of(
-							s.Width(clampedModalWidth(440)),
-							s.Background(sc.CardBg),
-							s.BorderColor(sc.CardBorder),
-						)
+						safe := viewportSafeArea()
+						compact := !w.isBigScreen() && isCompactLayout()
+						var attrs []s.Attr
+						if compact {
+							attrs = append(attrs,
+								s.Width(s.Fill),
+								s.Radius(20, 20, 0, 0),
+								s.Padding(4, 20, max(float32(20), safe.Bottom+16), 20),
+								s.Background(sc.CardBg),
+								s.BorderColor(sc.CardBorder),
+							)
+						} else {
+							attrs = append(attrs,
+								s.Width(clampedModalWidth(440)),
+								s.Radius(18),
+								s.Padding(20),
+								s.Background(sc.CardBg),
+								s.BorderColor(sc.CardBorder),
+							)
+						}
+						if dy := dragY.Get(); dy != 0 {
+							attrs = append(attrs, s.Y(dy))
+						}
+						return s.Of(attrs...)
 					}),
-				).Children(func() {
-				ui.Text(i18n.T("welcome.action.openURL")).Style(
-					s.FontSize(17),
-					s.FontWeight(s.Semibold),
-					s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
 				)
+			dialog.Children(func() {
+				// Cupertino drag grabber pill on compact/mobile OpenURL bottom sheet.
+				ui.Show(func() bool { return !w.isBigScreen() && (isCompactLayout() || platform.IsMobile()) }, func() {
+					renderSheetGrabber("Open URL Grabber", colors, dragY, draggingY, w.closeInlineURLDialog)
+				})
+
+				titleRow := ui.Box().Style(s.Width(s.Fill)).Children(func() {
+					ui.Text(i18n.T("welcome.action.openURL")).Style(
+						s.FontSize(17),
+						s.FontWeight(s.Semibold),
+						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+					)
+				})
+				attachSheetSwipeDown(titleRow, dragY, draggingY, w.closeInlineURLDialog)
 
 				ui.Text(welcomeText(
 					"Enter a video or audio stream URL (HTTP, HLS .m3u8, RTSP, WebDAV, SMB).",
@@ -446,7 +766,7 @@ func (w *WelcomeWindow) renderInlineOpenURLModal(colors func() studio.Colors) {
 					}).
 					Style(
 						s.Width(s.Fill),
-						s.Height(42),
+						s.Height(44),
 						studio.InputStyle(colors),
 					)
 
@@ -461,7 +781,6 @@ func (w *WelcomeWindow) renderInlineOpenURLModal(colors func() studio.Colors) {
 						Label("Cancel Open URL").
 						OnClick(w.closeInlineURLDialog).
 						Style(
-							s.Height(38),
 							s.Padding(0, 16),
 							s.Radius(10),
 							s.Align(s.Center),
@@ -469,7 +788,13 @@ func (w *WelcomeWindow) renderInlineOpenURLModal(colors func() studio.Colors) {
 							s.Cursor(s.CursorPointer),
 							s.Dynamic(func() s.Attr {
 								sc := colors()
+								h := float32(38)
+								if isCompactLayout() || platform.IsMobile() {
+									h = 44
+								}
 								return s.Of(
+									s.Height(h),
+									s.MinWidth(44),
 									s.Background(sc.HoverBg),
 									s.TextColor(sc.TextPrimary),
 								)
@@ -482,14 +807,19 @@ func (w *WelcomeWindow) renderInlineOpenURLModal(colors func() studio.Colors) {
 						Label("Play URL").
 						OnClick(func() { w.submitInlineURL(false) }).
 						Style(
-							s.Height(38),
 							s.Padding(0, 18),
 							s.Radius(10),
 							s.Align(s.Center),
 							s.Justify(s.Center),
 							s.Cursor(s.CursorPointer),
 							s.Dynamic(func() s.Attr {
+								h := float32(38)
+								if isCompactLayout() || platform.IsMobile() {
+									h = 44
+								}
 								return s.Of(
+									s.Height(h),
+									s.MinWidth(44),
 									s.Background(colors().Brand),
 									s.TextColor(s.RGB(255, 255, 255)),
 								)

@@ -4,6 +4,7 @@ import (
 	"sync"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/ui/emptystate"
 )
 
 // ---------------------------------------------------------------------------
@@ -19,7 +20,7 @@ type cachedSVG struct {
 
 func (c *cachedSVG) get(raw string) *ui.SVG {
 	c.once.Do(func() {
-		c.svg = ui.MustParseSVG([]byte(raw))
+		c.svg = emptystate.ParseIllustration(raw)
 	})
 	return c.svg
 }

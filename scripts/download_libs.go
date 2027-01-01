@@ -222,16 +222,36 @@ func downloadWindows(ctx context.Context, work, stage, arch, mirror string) erro
 			return fmt.Errorf("invalid MSYS2 package filename %q", p.file)
 		}
 		return withPackage(ctx, work, base+p.file, p, func(in *os.File) error {
-			return readTar(ctx, in, "zst", func(h *tar.Header, r io.Reader) error {
-				name := path.Base(h.Name)
-				if path.Dir(strings.TrimPrefix(h.Name, "./")) == repo+"/bin" &&
-					strings.HasSuffix(strings.ToLower(name), ".dll") && h.Typeflag == tar.TypeReg && plainName(name) {
+			aliases := map[string]string{}
+			err := readTar(ctx, in, "zst", func(h *tar.Header, r io.Reader) error {
+				name, ok := windowsDLL(repo, h.Name)
+				if !ok {
+					return nil
+				}
+				switch h.Typeflag {
+				case tar.TypeReg:
 					return writeFile(filepath.Join(stage, name), r)
+				case tar.TypeLink:
+					// MSYS2 zlib-ng-compat ships zlib1.dll as a hard link to libz-1.dll.
+					target, ok := windowsDLL(repo, h.Linkname)
+					if !ok {
+						return fmt.Errorf("unexpected DLL hard link %s -> %s", h.Name, h.Linkname)
+					}
+					aliases[name] = target
 				}
 				return nil
 			})
+			if err != nil {
+				return err
+			}
+			return linkLibraryAliases(stage, aliases)
 		})
 	})
+}
+
+func windowsDLL(repo, filename string) (string, bool) {
+	dir, name := path.Split(strings.TrimPrefix(filename, "./"))
+	return name, dir == repo+"/bin/" && plainName(name) && strings.EqualFold(path.Ext(name), ".dll")
 }
 
 func msysFields(data string) map[string]string {
@@ -319,6 +339,10 @@ func downloadLinux(ctx context.Context, work, stage, arch, mirror string) error 
 	if err := patchRunpaths(ctx, stage); err != nil {
 		return err
 	}
+	return linkLibraryAliases(stage, aliases)
+}
+
+func linkLibraryAliases(stage string, aliases map[string]string) error {
 	for name, target := range aliases {
 		for range len(aliases) + 1 {
 			next, chained := aliases[target]
@@ -328,7 +352,7 @@ func downloadLinux(ctx context.Context, work, stage, arch, mirror string) error 
 			target = next
 		}
 		src, dst := filepath.Join(stage, target), filepath.Join(stage, name)
-		// Hard links preserve SONAME aliases without requiring Windows symlink privileges.
+		// Hard links preserve aliases without requiring Windows symlink privileges.
 		if err := os.Link(src, dst); err != nil {
 			in, err := os.Open(src)
 			if err != nil {
@@ -601,7 +625,78 @@ func verifyBundle(dir, targetOS, arch string) error {
 	if targetOS == "linux" {
 		return verifyLinuxDependencies(dir, roots)
 	}
+	if targetOS == "windows" {
+		return verifyWindowsDependencies(dir, roots)
+	}
 	return nil
+}
+
+func verifyWindowsDependencies(dir string, roots []string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	// The build host may have a case-sensitive filesystem, unlike Windows.
+	files := make(map[string]string)
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			files[strings.ToLower(entry.Name())] = filepath.Join(dir, entry.Name())
+		}
+	}
+	seen := make(map[string]bool)
+	for _, root := range roots {
+		seen[strings.ToLower(filepath.Base(root))] = true
+	}
+	for len(roots) > 0 {
+		name := roots[0]
+		roots = roots[1:]
+		f, err := pe.Open(name)
+		if err != nil {
+			return err
+		}
+		// debug/pe's ImportedLibraries is a stub. ImportedSymbols returns symbol:DLL.
+		symbols, err := f.ImportedSymbols()
+		f.Close()
+		if err != nil {
+			return fmt.Errorf("inspect imports of %s: %w", name, err)
+		}
+		for _, symbol := range symbols {
+			_, dep, ok := strings.Cut(symbol, ":")
+			if !ok || dep == "" {
+				continue
+			}
+			key := strings.ToLower(dep)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			if file, found := files[key]; found {
+				roots = append(roots, file)
+			} else if !windowsSystemDLL(key) {
+				return fmt.Errorf("%s requires missing %s", filepath.Base(name), dep)
+			}
+		}
+	}
+	return nil
+}
+
+func windowsSystemDLL(name string) bool {
+	if strings.HasPrefix(name, "api-ms-") || strings.HasPrefix(name, "ext-ms-") {
+		return true
+	}
+	switch name {
+	case "advapi32.dll", "avicap32.dll", "avrt.dll", "bcrypt.dll", "bcryptprimitives.dll",
+		"cfgmgr32.dll", "comctl32.dll", "comdlg32.dll", "crypt32.dll", "d3d9.dll", "d3d11.dll",
+		"d3d12.dll", "dcomp.dll", "dnsapi.dll", "dsound.dll", "dwmapi.dll", "dwrite.dll", "dxgi.dll",
+		"gdi32.dll", "gdiplus.dll", "imm32.dll", "iphlpapi.dll", "kernel32.dll", "msimg32.dll",
+		"msvcrt.dll", "ncrypt.dll", "ntdll.dll", "ole32.dll", "oleaut32.dll", "opengl32.dll",
+		"psapi.dll", "rpcrt4.dll", "secur32.dll", "setupapi.dll", "shcore.dll", "shell32.dll",
+		"shlwapi.dll", "ucrtbase.dll", "user32.dll", "userenv.dll", "usp10.dll", "uxtheme.dll",
+		"version.dll", "winhttp.dll", "wininet.dll", "winmm.dll", "wldap32.dll", "ws2_32.dll",
+		"wsock32.dll", "xmllite.dll":
+		return true
+	}
+	return false
 }
 
 func verifyLinuxDependencies(dir string, roots []string) error {

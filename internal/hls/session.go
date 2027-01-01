@@ -342,13 +342,7 @@ func (s *Session) mediaList(text string, base *url.URL, id int) (*playlist, erro
 			if err != nil || !s.allowed(u, base) {
 				return nil, ErrUnsupported
 			}
-			ext := strings.ToLower(path.Ext(u.Path))
-			switch ext {
-			case ".aac", ".mp4", ".m4s", ".m4a", ".mp3", ".vtt":
-			default:
-				ext = ".ts"
-			}
-			lines[i] = root + strconv.Itoa(len(p.segments)) + ext
+			lines[i] = root + strconv.Itoa(len(p.segments)) + segmentExtension(u)
 			p.segments = append(p.segments, u)
 			p.durations = append(p.durations, duration)
 			duration = 0
@@ -361,6 +355,15 @@ func (s *Session) mediaList(text string, base *url.URL, id int) (*playlist, erro
 	return p, nil
 }
 
+func segmentExtension(u *url.URL) string {
+	switch ext := strings.ToLower(path.Ext(u.Path)); ext {
+	case ".aac", ".mp4", ".m4s", ".m4a", ".mp3", ".vtt":
+		return ext
+	default:
+		return ".ts"
+	}
+}
+
 func (s *Session) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	route, ok := strings.CutPrefix(r.URL.Path, s.prefix)
 	if !ok || r.Host != s.host || r.Method != "GET" && r.Method != "HEAD" {
@@ -371,6 +374,10 @@ func (s *Session) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	previewRoute, preview := strings.CutPrefix(route, "preview/")
 	if preview {
 		route = previewRoute
+	}
+	if preview && route == "segment.m3u8" {
+		s.servePreviewPlaylist(w, r)
+		return
 	}
 	list := func(body []byte) {
 		if preview {

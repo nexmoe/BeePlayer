@@ -52,6 +52,9 @@ type ChaptersPopoverProps struct {
 	Palette             func() theme.Palette
 	OnHover             func(bool)
 	MaxWidth            func() float32
+	MaxHeight           func() float32
+	Embedded            bool // hosted inside an existing mobile right-side glass drawer (skip outer surface)
+	Touch               bool // use touch-friendly chapter row heights
 	OnSelectChapter     func(index int)
 }
 
@@ -87,7 +90,9 @@ func ResolveActiveChapterIndex(chapters []model.Chapter, pos float64, hasPos boo
 // dark-cinema Chapters list. Structural rows are memoized independently of playback
 // Position ticks so active highlight updates never rebuild buttons or swallow clicks.
 func ChaptersPopoverContent(panel ui.Element, props ChaptersPopoverProps) {
-	StyleCinemaPopoverSurface(panel, chaptersPopoverRadius, props.UseLiquidGlass)
+	if !props.Embedded {
+		StyleCinemaPopoverSurface(panel, chaptersPopoverRadius, props.UseLiquidGlass)
+	}
 
 	if props.OnHover != nil {
 		panel.OnHover(props.OnHover)
@@ -150,9 +155,25 @@ func ChaptersPopoverContent(panel ui.Element, props ChaptersPopoverProps) {
 		return fmt.Sprintf("%d", len(chs))
 	})
 
+	rowMinH := float32(36)
+	rowFontSize := float32(12.5)
+	tsFontSize := float32(11.5)
+	if props.Touch {
+		rowMinH = 46
+		rowFontSize = 14
+		tsFontSize = 12.5
+	}
+
 	panel.
 		Label("Chapters Popover").
 		Style(s.Dynamic(func() s.Attr {
+			if props.Embedded {
+				return s.Of(
+					s.Width(s.Fill),
+					s.Align(s.Stretch),
+					s.Overflow(s.Clip),
+				)
+			}
 			w := chaptersPopoverWidth
 			if props.MaxWidth != nil {
 				if mw := props.MaxWidth(); mw > 0 && mw < w {
@@ -238,11 +259,19 @@ func ChaptersPopoverContent(panel ui.Element, props ChaptersPopoverProps) {
 					ui.Show(hasChapters.Get, func() {
 						ui.ScrollView().
 							Label("Chapters List").
-							Style(s.Of(
-								s.Width(s.Fill),
-								s.MaxHeight(chaptersPopoverMaxListHeight),
-								s.MinHeight(0),
-							)).
+							Style(s.Dynamic(func() s.Attr {
+								maxH := chaptersPopoverMaxListHeight
+								if props.MaxHeight != nil {
+									if mh := props.MaxHeight(); mh > 100 {
+										maxH = max(float32(100), mh-48)
+									}
+								}
+								return s.Of(
+									s.Width(s.Fill),
+									s.MaxHeight(maxH),
+									s.MinHeight(0),
+								)
+							})).
 							Children(func() {
 								ui.Column().
 									Style(s.Of(
@@ -265,7 +294,7 @@ func ChaptersPopoverContent(panel ui.Element, props ChaptersPopoverProps) {
 													Label(title).
 													Style(s.Of(
 														s.Width(s.Fill),
-														s.MinHeight(36),
+														s.MinHeight(rowMinH),
 														s.Padding(7, chaptersRowPadX),
 														s.Radius(8),
 														s.Gap(chaptersRowGap),
@@ -333,7 +362,7 @@ func ChaptersPopoverContent(panel ui.Element, props ChaptersPopoverProps) {
 														ui.Text(title).Style(s.Of(
 															s.Grow(1),
 															s.MinWidth(0),
-															s.FontSize(12.5),
+															s.FontSize(rowFontSize),
 															s.SingleLine(true),
 															s.Ellipsis("…"),
 															s.Dynamic(func() s.Attr {
@@ -352,7 +381,7 @@ func ChaptersPopoverContent(panel ui.Element, props ChaptersPopoverProps) {
 
 														// Right-aligned tabular start timestamp
 														ui.Text(ts).Style(s.Of(
-															s.FontSize(11.5),
+															s.FontSize(tsFontSize),
 															s.FontFeatures("tnum"),
 															s.NoShrink(true),
 															s.NoWrap(true),

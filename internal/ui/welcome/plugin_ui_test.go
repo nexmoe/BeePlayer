@@ -318,19 +318,19 @@ func TestPluginSidebarNavGroupsBadgesAndCustomPages(t *testing.T) {
 		t.Fatalf("expected CSS design tokens in RenderedHTML, got %s", htmlDoc)
 	}
 
-	// Test hide on built-in sidebar item (e.g. hide Downloads)
+	// Test hide on built-in sidebar item (e.g. hide Me)
 	if err := slots.RegisterMutation(pluginui.SlotMutation{
-		ID:           "hide-downloads",
+		ID:           "hide-me",
 		PluginID:     "io.test.anime",
 		SlotID:       pluginui.SlotWelcomeSidebarNav,
 		Kind:         pluginui.MutationHide,
-		TargetAnchor: pluginui.AnchorWelcomeSidebarDownloads,
+		TargetAnchor: pluginui.AnchorWelcomeSidebarMe,
 	}); err != nil {
-		t.Fatalf("RegisterMutation hide downloads failed: %v", err)
+		t.Fatalf("RegisterMutation hide me failed: %v", err)
 	}
 	tt.Frame()
-	if _, ok := tt.Find("Downloads"); ok {
-		t.Fatal("expected Downloads nav item hidden by SlotWelcomeSidebarNav hide mutation")
+	if _, ok := tt.Find("Me"); ok {
+		t.Fatal("expected Me nav item hidden by SlotWelcomeSidebarNav hide mutation")
 	}
 
 	mu.Lock()
@@ -943,12 +943,14 @@ func TestPluginSourceModalSchemaSubmissionAndThemeOverride(t *testing.T) {
 		t.Fatalf("expected studioColorsToUITheme to adapt ui.Theme from PluginThemes, got %+v", uiTh)
 	}
 
-	// Open Add Source Modal -> select plugin source "Alist" -> fill fields -> submit
-	w.openAddSourceModal()
+	// Open the configuration for the registered Alist source card.
+	w.showSourceChoices()
 	tt.Frame()
-
-	if err := tt.Click("Source Type Alist"); err != nil {
-		t.Fatalf("Click Source Type Alist failed: %v", err)
+	if w.sourceModalOpen.Peek() {
+		t.Fatal("expected Add Source to reveal the source cards")
+	}
+	if err := tt.Click("Plugin Source Provider io.test.alist"); err != nil {
+		t.Fatal(err)
 	}
 	tt.Frame()
 

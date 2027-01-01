@@ -194,8 +194,8 @@ func (c *Core) autoLoadFilesInFolder(ctx context.Context, ticket uint64, path st
 		return
 	}
 	cfg := c.manager.Deps.Config
-	var mode config.IINAAutoLoadAction
-	if cfg.JSON(config.KeySubAutoLoadIINA, &mode) == nil && mode != config.IINAAutoLoadActionIina {
+	var mode config.SubtitleMatching
+	if cfg.JSON(config.KeySubtitleMatching, &mode) == nil && mode != config.SubtitleMatchingBeePlayer {
 		return
 	}
 	matcher := subtitle.AutoFileMatcher{SearchPaths: strings.Split(cfg.String(config.KeySubAutoLoadSearchPath), ":"), PreferredLanguages: strings.Split(cfg.String(config.KeySubLang), ","), PriorityStrings: strings.Split(cfg.String(config.KeySubAutoLoadPriorityString), ",")}
@@ -386,11 +386,9 @@ func (c *Core) generateThumbnails(ctx context.Context, ticket uint64, path strin
 	}
 	epoch := c.Info.currentThumbnailEpoch()
 	deps := c.manager.Deps
-	if deps.FFmpeg == nil {
-		return
-	}
 	local := localPath(path)
-	if local == "" && c.shouldSkipRemoteThumbnails(path) {
+	if deps.FFmpeg == nil || local == "" && c.shouldSkipRemoteThumbnails(path) {
+		c.Info.updateThumbnails(nil, 1, true, epoch, true, false)
 		return
 	}
 	const width = ffmpeg.TimelineThumbnailPixelWidth
@@ -400,13 +398,14 @@ func (c *Core) generateThumbnails(ctx context.Context, ticket uint64, path strin
 		if k, err := ffmpeg.NewCacheKey(local, width); err == nil {
 			key, cacheable = k, true
 		} else {
+			c.Info.updateThumbnails(nil, 1, true, epoch, true, true)
 			return
 		}
 		path = local
 	}
 	if cacheable && deps.ThumbnailCache != nil {
 		if ts, ok, _ := deps.ThumbnailCache.LookupContext(ctx, key); ok && c.ticketValid(ticket) {
-			c.Info.updateThumbnails(ts, 1, false, epoch, true)
+			c.Info.updateThumbnails(ts, 1, false, epoch, true, false)
 			return
 		}
 	}
@@ -425,12 +424,12 @@ func (c *Core) generateThumbnails(ctx context.Context, ticket uint64, path strin
 	}
 	batch, err := deps.FFmpeg.StreamThumbnails(ctx, path, width, 100, func(ts []model.Thumbnail, progress float64) {
 		if ctx.Err() == nil && c.ticketValid(ticket) {
-			c.Info.updateThumbnails(ts, progress, true, epoch, true)
+			c.Info.updateThumbnails(ts, progress, true, epoch, true, false)
 		}
 	})
-	if err == nil && ctx.Err() == nil && c.ticketValid(ticket) {
-		c.Info.updateThumbnails(nil, 1, true, epoch, true)
-		if cacheable && deps.ThumbnailCache != nil {
+	if c.ticketValid(ticket) {
+		c.Info.updateThumbnails(nil, 1, true, epoch, true, err != nil)
+		if err == nil && ctx.Err() == nil && cacheable && deps.ThumbnailCache != nil {
 			_ = deps.ThumbnailCache.StoreBatch(key, batch)
 		}
 	}
@@ -460,7 +459,7 @@ const (
 	maxSidecarJSONBytes   = 4 << 20
 )
 
-type ytdlMediaMeta struct {
+type mediaMetadata struct {
 	Title        string
 	Artist       string
 	Album        string
@@ -489,10 +488,10 @@ func (c *Core) activeArtworkKey() string {
 func (c *Core) loadMediaMetadata(ctx context.Context, ticket uint64, path string) {
 	local := localPath(path)
 	var (
-		info     *model.VideoInfo
-		art      []byte
-		ytdlMeta ytdlMediaMeta
-		artKey   = c.activeArtworkKey()
+		info      *model.VideoInfo
+		art       []byte
+		extraMeta mediaMetadata
+		artKey    = c.activeArtworkKey()
 	)
 
 	if local != "" {
@@ -514,13 +513,15 @@ func (c *Core) loadMediaMetadata(ctx context.Context, ticket uint64, path string
 		if len(art) == 0 {
 			art = readLocalSidecarArtwork(local)
 		}
-		if sidecarMeta, ok := readLocalSidecarYTDLInfo(local); ok {
-			ytdlMeta = sidecarMeta
+		if sidecarMeta, ok := readLocalSidecarInfo(local); ok {
+			extraMeta = sidecarMeta
 		}
-	} else if c.MPV != nil {
-		if raw, err := c.MPV.GetNode("user-data/mpv/ytdl/json-subprocess-result"); err == nil && raw != nil {
+	} else if c.MPV != nil && c.manager != nil && c.manager.Deps.Resolver != nil && c.manager.Deps.Resolver.Options().Enabled {
+		if resolved := c.resolvedMetadata.Load(); resolved != nil {
+			extraMeta = *resolved
+		} else if raw, err := c.MPV.GetNode("user-data/mpv/ytdl/json-subprocess-result"); err == nil && raw != nil {
 			if parsed, ok := parseYTDLNodeMetadata(raw); ok {
-				ytdlMeta = parsed
+				extraMeta = parsed
 			}
 		}
 	}
@@ -529,7 +530,7 @@ func (c *Core) loadMediaMetadata(ctx context.Context, ticket uint64, path string
 		return
 	}
 
-	// Fallback to TrackedMedia / Playlist ArtworkKey (e.g. Library, VFS, OpenStream).
+	// Fallback to TrackedMedia / Playlist ArtworkKey (e.g. Library, VFS, plugin catalogs).
 	if len(art) == 0 && artKey != "" && c.manager != nil && c.manager.Deps.LoadArtwork != nil {
 		if loaded, err := c.manager.Deps.LoadArtwork(ctx, artKey); err == nil && len(loaded) > 0 {
 			art = loaded
@@ -537,14 +538,14 @@ func (c *Core) loadMediaMetadata(ctx context.Context, ticket uint64, path string
 	}
 
 	// Fallback to remote thumbnail URL (e.g. yt-dlp podcast/video thumbnail or .info.json).
-	if len(art) == 0 && ytdlMeta.ThumbnailURL != "" {
+	if len(art) == 0 && extraMeta.ThumbnailURL != "" {
 		if c.manager != nil && c.manager.Deps.LoadArtwork != nil {
-			if loaded, err := c.manager.Deps.LoadArtwork(ctx, ytdlMeta.ThumbnailURL); err == nil && len(loaded) > 0 {
+			if loaded, err := c.manager.Deps.LoadArtwork(ctx, extraMeta.ThumbnailURL); err == nil && len(loaded) > 0 {
 				art = loaded
 			}
 		}
 		if len(art) == 0 && ctx.Err() == nil && c.ticketValid(ticket) {
-			if loaded, err := fetchRemoteArtworkBytes(ctx, ytdlMeta.ThumbnailURL); err == nil && len(loaded) > 0 {
+			if loaded, err := fetchRemoteArtworkBytes(ctx, extraMeta.ThumbnailURL); err == nil && len(loaded) > 0 {
 				art = loaded
 			}
 		}
@@ -554,7 +555,7 @@ func (c *Core) loadMediaMetadata(ctx context.Context, ticket uint64, path string
 		return
 	}
 
-	if info == nil && len(art) == 0 && ytdlMeta.Title == "" && ytdlMeta.Artist == "" && ytdlMeta.Album == "" {
+	if info == nil && len(art) == 0 && extraMeta.Title == "" && extraMeta.Artist == "" && extraMeta.Album == "" {
 		return
 	}
 
@@ -583,14 +584,14 @@ func (c *Core) loadMediaMetadata(ctx context.Context, ticket uint64, path string
 				s.HDRFormat, s.VideoHDR = info.HDRFormat, true
 			}
 		}
-		if ytdlMeta.Title != "" && strings.TrimSpace(s.Title) == "" {
-			s.Title = ytdlMeta.Title
+		if extraMeta.Title != "" && strings.TrimSpace(s.Title) == "" {
+			s.Title = extraMeta.Title
 		}
-		if ytdlMeta.Artist != "" && (strings.TrimSpace(s.Artist) == "" || looksLikeHostname(s.Artist)) {
-			s.Artist = ytdlMeta.Artist
+		if extraMeta.Artist != "" && (strings.TrimSpace(s.Artist) == "" || looksLikeHostname(s.Artist)) {
+			s.Artist = extraMeta.Artist
 		}
-		if ytdlMeta.Album != "" && strings.TrimSpace(s.Album) == "" {
-			s.Album = ytdlMeta.Album
+		if extraMeta.Album != "" && strings.TrimSpace(s.Album) == "" {
+			s.Album = extraMeta.Album
 		}
 		if len(art) > 0 {
 			s.Artwork = art
@@ -600,11 +601,11 @@ func (c *Core) loadMediaMetadata(ctx context.Context, ticket uint64, path string
 			if !s.Playlist[i].IsCurrent && !s.Playlist[i].IsPlaying {
 				continue
 			}
-			if ytdlMeta.Artist != "" && (strings.TrimSpace(s.Playlist[i].Artist) == "" || looksLikeHostname(s.Playlist[i].Artist)) {
-				s.Playlist[i].Artist = ytdlMeta.Artist
+			if extraMeta.Artist != "" && (strings.TrimSpace(s.Playlist[i].Artist) == "" || looksLikeHostname(s.Playlist[i].Artist)) {
+				s.Playlist[i].Artist = extraMeta.Artist
 			}
-			if ytdlMeta.ThumbnailURL != "" && strings.TrimSpace(s.Playlist[i].ArtworkKey) == "" {
-				s.Playlist[i].ArtworkKey = ytdlMeta.ThumbnailURL
+			if extraMeta.ThumbnailURL != "" && strings.TrimSpace(s.Playlist[i].ArtworkKey) == "" {
+				s.Playlist[i].ArtworkKey = extraMeta.ThumbnailURL
 			}
 		}
 	})
@@ -663,7 +664,7 @@ func readLocalSidecarArtwork(mediaPath string) []byte {
 	return nil
 }
 
-func readLocalSidecarYTDLInfo(mediaPath string) (ytdlMediaMeta, bool) {
+func readLocalSidecarInfo(mediaPath string) (mediaMetadata, bool) {
 	dir := filepath.Dir(mediaPath)
 	base := filepath.Base(mediaPath)
 	stem := strings.TrimSuffix(base, filepath.Ext(base))
@@ -685,32 +686,32 @@ func readLocalSidecarYTDLInfo(mediaPath string) (ytdlMediaMeta, bool) {
 		if err := json.Unmarshal(data, &obj); err != nil {
 			continue
 		}
-		if meta, ok := extractYTDLMapMetadata(obj); ok {
+		if meta, ok := extractMediaMetadata(obj); ok {
 			return meta, true
 		}
 	}
-	return ytdlMediaMeta{}, false
+	return mediaMetadata{}, false
 }
 
-func parseYTDLNodeMetadata(raw any) (ytdlMediaMeta, bool) {
+func parseYTDLNodeMetadata(raw any) (mediaMetadata, bool) {
 	m, ok := raw.(map[string]any)
 	if !ok {
-		return ytdlMediaMeta{}, false
+		return mediaMetadata{}, false
 	}
 	if stdout, ok := m["stdout"].(string); ok && strings.TrimSpace(stdout) != "" {
 		var parsed map[string]any
 		if err := json.Unmarshal([]byte(stdout), &parsed); err == nil {
-			if meta, ok := extractYTDLMapMetadata(parsed); ok {
+			if meta, ok := extractMediaMetadata(parsed); ok {
 				return meta, true
 			}
 		}
 	}
-	return extractYTDLMapMetadata(m)
+	return extractMediaMetadata(m)
 }
 
-func extractYTDLMapMetadata(m map[string]any) (ytdlMediaMeta, bool) {
+func extractMediaMetadata(m map[string]any) (mediaMetadata, bool) {
 	if len(m) == 0 {
-		return ytdlMediaMeta{}, false
+		return mediaMetadata{}, false
 	}
 	str := func(keys ...string) string {
 		for _, k := range keys {
@@ -722,7 +723,7 @@ func extractYTDLMapMetadata(m map[string]any) (ytdlMediaMeta, bool) {
 		}
 		return ""
 	}
-	var meta ytdlMediaMeta
+	var meta mediaMetadata
 	meta.Title = str("track", "title")
 	meta.Artist = str("artist", "creator", "channel", "uploader", "series")
 	meta.Album = str("album", "series", "playlist_title")

@@ -1,6 +1,6 @@
 package keybind
 
-// Localization keys for command, BeePlayer (#@iina), and property labels.
+// Localization keys for command, BeePlayer (#@beeplayer), and property labels.
 
 var commandLabelKeys = map[string]string{
 	"ignore":                   "keybind.cmd.ignore",
@@ -32,31 +32,31 @@ var commandLabelKeys = map[string]string{
 	"run":                      "keybind.cmd.run",
 }
 
-var iinaLabelKeys = map[string]string{
-	"flip":                        "keybind.iina.flip",
-	"mirror":                      "keybind.iina.mirror",
-	"toggle-pip":                  "keybind.iina.toggle-pip",
-	"toggle-music-mode":           "keybind.iina.toggle-music-mode",
-	"open-file":                   "keybind.iina.open-file",
-	"open-url":                    "keybind.iina.open-url",
-	"video-panel":                 "keybind.iina.video-panel",
-	"audio-panel":                 "keybind.iina.audio-panel",
-	"sub-panel":                   "keybind.iina.sub-panel",
-	"playlist-panel":              "keybind.iina.playlist-panel",
-	"transcript-panel":            "keybind.iina.transcript-panel",
-	"chapter-panel":               "keybind.iina.chapter-panel",
-	"bigger-window":               "keybind.iina.bigger-window",
-	"smaller-window":              "keybind.iina.smaller-window",
-	"fit-to-screen":               "keybind.iina.fit-to-screen",
-	"toggle-flip":                 "keybind.iina.toggle-flip",
-	"toggle-mirror":               "keybind.iina.toggle-mirror",
-	"save-playlist":               "keybind.iina.save-playlist",
-	"show-current-file-in-finder": "keybind.iina.show-current-file-in-finder",
-	"delete-current-file":         "keybind.iina.delete-current-file",
-	"delete-current-file-hard":    "keybind.iina.delete-current-file-hard",
-	"find-online-subs":            "keybind.iina.find-online-subs",
-	"save-downloaded-sub":         "keybind.iina.save-downloaded-sub",
-	"live-text":                   "keybind.iina.live-text",
+var appCommandLabelKeys = map[string]string{
+	"flip":                        "keybind.appCommand.flip",
+	"mirror":                      "keybind.appCommand.mirror",
+	"toggle-pip":                  "keybind.appCommand.toggle-pip",
+	"toggle-music-mode":           "keybind.appCommand.toggle-music-mode",
+	"open-file":                   "keybind.appCommand.open-file",
+	"open-url":                    "keybind.appCommand.open-url",
+	"video-panel":                 "keybind.appCommand.video-panel",
+	"audio-panel":                 "keybind.appCommand.audio-panel",
+	"sub-panel":                   "keybind.appCommand.sub-panel",
+	"playlist-panel":              "keybind.appCommand.playlist-panel",
+	"transcript-panel":            "keybind.appCommand.transcript-panel",
+	"chapter-panel":               "keybind.appCommand.chapter-panel",
+	"bigger-window":               "keybind.appCommand.bigger-window",
+	"smaller-window":              "keybind.appCommand.smaller-window",
+	"fit-to-screen":               "keybind.appCommand.fit-to-screen",
+	"toggle-flip":                 "keybind.appCommand.toggle-flip",
+	"toggle-mirror":               "keybind.appCommand.toggle-mirror",
+	"save-playlist":               "keybind.appCommand.save-playlist",
+	"show-current-file-in-finder": "keybind.appCommand.show-current-file-in-finder",
+	"delete-current-file":         "keybind.appCommand.delete-current-file",
+	"delete-current-file-hard":    "keybind.appCommand.delete-current-file-hard",
+	"find-online-subs":            "keybind.appCommand.find-online-subs",
+	"save-downloaded-sub":         "keybind.appCommand.save-downloaded-sub",
+	"live-text":                   "keybind.appCommand.live-text",
 }
 
 var propertyLabelKeys = map[string]string{

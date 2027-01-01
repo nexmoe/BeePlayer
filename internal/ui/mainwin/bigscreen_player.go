@@ -15,6 +15,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/tvcontrol"
 	"github.com/nexmoe/BeePlayer/internal/ui/components"
+	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
 
 const (
@@ -241,10 +242,12 @@ func (w *MainWindow) tvFocusRingStyle() s.Attr {
 		return s.Attr{}
 	}
 	return s.Focused(
-		s.BorderWidth(2.5),
-		s.BorderColor(s.RGB(255, 255, 255)),
-		s.Background(s.RGBA(255, 255, 255, 0.22)),
-		s.Scale(1.08),
+		s.Background(s.RGBA(255, 255, 255, 0.24)),
+		s.BorderWidth(1.5),
+		s.BorderColor(s.RGBA(255, 255, 255, 0.72)),
+		s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(0, 0, 0, 0.40)}),
+		s.Y(-1.5),
+		s.Scale(1.0),
 	)
 }
 
@@ -477,6 +480,10 @@ func (w *MainWindow) beginTempSpeed2x() bool {
 	if w.bigScreen.tempSpeed2xActive {
 		return true
 	}
+	if w.cfg != nil && !w.cfg.Bool(config.KeyArrowHoldSpeedEnabled) {
+		return false
+	}
+	speed := config.ArrowHoldSpeedForward(w.cfg)
 	snap := w.CurrentSnapshot()
 	prior := snap.Speed
 	if prior <= 0 {
@@ -484,12 +491,19 @@ func (w *MainWindow) beginTempSpeed2x() bool {
 	}
 	w.bigScreen.tempSpeedPrior = prior
 	w.bigScreen.tempSpeed2xActive = true
-	if w.core != nil {
-		_ = w.core.BeginTemporarySpeed(2.0)
-	}
 	w.dispatch(func() {
+		if w.touchTempSpeedValSig != nil {
+			w.touchTempSpeedValSig.Set(speed)
+		}
 		w.bigScreen.tempSpeed2xSig.Set(true)
+		if w.osdVisibleSig != nil && w.osdVisibleSig.Peek() && w.osdMsgSig != nil && w.osdMsgSig.Peek().Type == model.OSDSpeed {
+			w.cancelOSDFade()
+			w.osdVisibleSig.Set(false)
+		}
 	})
+	if w.core != nil {
+		_ = w.core.BeginTemporarySpeed(speed)
+	}
 	return true
 }
 
@@ -498,12 +512,16 @@ func (w *MainWindow) endTempSpeed2x() bool {
 		return false
 	}
 	w.bigScreen.tempSpeed2xActive = false
-	if w.core != nil {
-		_ = w.core.EndTemporarySpeed()
-	}
 	w.dispatch(func() {
 		w.bigScreen.tempSpeed2xSig.Set(false)
 	})
+	if w.core != nil {
+		w.suppressTempSpeedOSD.Store(true)
+		_ = w.core.EndTemporarySpeed()
+		w.postPlayerUpdate(func() {
+			w.suppressTempSpeedOSD.Store(false)
+		})
+	}
 	return true
 }
 
@@ -961,17 +979,46 @@ func (w *MainWindow) HandleGamepadAction(ev gamepad.Event) bool {
 	return false
 }
 
-// renderBigScreenTimelineSlider renders the thickened 10-foot TV/Big Screen progress bar
-// (6px idle -> 11px focused) with a high-contrast focus ring.
+// renderBigScreenTimelineSlider renders the borderless 10-foot Apple TV / tvOS
+// progress bar: when focused or scrubbed, the track smoothly thickens (6px -> 11px),
+// the played fill brightens, and a crisp glowing 18x18 circular scrub thumb appears.
 func (w *MainWindow) renderBigScreenTimelineSlider(layout ui.Reader[CinemaOSCLayout]) {
 	posSig := ui.NewSignal(ui.Untrack(func() float64 { return w.snapSig.Get().Position }))
 	dragging := ui.NewSignal(false)
 	focused := ui.NewSignal(false)
+	hovered := ui.NewSignal(false)
+	initialIdleH := ui.Untrack(func() float32 {
+		if h := layout.Get().ProgressIdleHeight; h > 0 {
+			return h
+		}
+		return tvProgressIdleH
+	})
+	barHAnim := ui.NewAnimated(initialIdleH, ui.Animation{
+		Duration: 180 * time.Millisecond,
+		Ease:     ui.EaseOut,
+	})
 
 	ui.Watch(func() float64 { return w.snapSig.Get().Position }, func(p, _ float64) {
 		if !dragging.Peek() {
 			posSig.Set(p)
 		}
+	})
+
+	ui.Watch(func() bool {
+		return focused.Get() || hovered.Get() || dragging.Get()
+	}, func(active, _ bool) {
+		lay := ui.Untrack(layout.Get)
+		target := lay.ProgressIdleHeight
+		if target <= 0 {
+			target = tvProgressIdleH
+		}
+		if active {
+			target = lay.ProgressFocusedHeight
+			if target <= 0 {
+				target = tvProgressFocusedH
+			}
+		}
+		barHAnim.Set(target)
 	})
 
 	durFn := func() float64 {
@@ -983,19 +1030,19 @@ func (w *MainWindow) renderBigScreenTimelineSlider(layout ui.Reader[CinemaOSCLay
 	}
 
 	sl := ui.SliderBase(posSig, 0.0, durFn, ui.SliderOptions{Step: 10}).
+		FocusRing(false).
 		Label("TV Progress Bar").
 		Style(
 			s.Grow(1),
 			s.MinWidth(0),
-			s.Height(28),
-			s.Radius(8),
+			s.Height(32),
+			s.BorderWidth(0),
+			s.Background(s.Transparent),
 			s.Cursor(s.CursorPointer),
-			s.Focused(
-				s.BorderWidth(2),
-				s.BorderColor(s.RGBA(255, 255, 255, 0.90)),
-				s.Background(s.RGBA(255, 255, 255, 0.08)),
-			),
 		).
+		OnHover(func(in bool) {
+			hovered.Set(in)
+		}).
 		OnFocus(func(in bool) {
 			focused.Set(in)
 			if in {
@@ -1032,42 +1079,56 @@ func (w *MainWindow) renderBigScreenTimelineSlider(layout ui.Reader[CinemaOSCLay
 		if r.W <= 0 || r.H <= 0 {
 			return
 		}
-		lay := ui.Untrack(layout.Get)
 		dim := ui.Untrack(w.hdrSurfaceDimFactor)
-		barH := lay.ProgressIdleHeight
+		active := p.Hovered() || focused.Peek() || dragging.Peek()
+		barH := barHAnim.Peek()
 		if barH <= 0 {
 			barH = tvProgressIdleH
-		}
-		if p.Hovered() || focused.Peek() || dragging.Peek() {
-			barH = lay.ProgressFocusedHeight
-			if barH <= 0 {
-				barH = tvProgressFocusedH
-			}
 		}
 		dur := ui.Untrack(durFn)
 		pos := max(0, min(dur, posSig.Peek()))
 		frac := float32(pos / max(1, dur))
 
-		padX := float32(8)
+		padX := float32(12)
 		trackW := max(float32(1), r.W-2*padX)
 		trackX := r.X + padX
 		trackY := r.Y + (r.H-barH)/2
 		radius := barH / 2
 
-		p.Fill(ui.Rect{X: trackX, Y: trackY, W: trackW, H: barH}, s.RGBA(255, 255, 255, 0.28*dim), radius)
+		trackAlpha := float32(0.24)
+		fillAlpha := float32(0.84)
+		if active {
+			trackAlpha = 0.34
+			fillAlpha = 1.0
+		}
+		p.Fill(ui.Rect{X: trackX, Y: trackY, W: trackW, H: barH}, s.RGBA(255, 255, 255, trackAlpha*dim), radius)
 		fillW := trackW * frac
 		if fillW > 0 {
-			p.Fill(ui.Rect{X: trackX, Y: trackY, W: fillW, H: barH}, s.RGBA(255, 255, 255, 0.96*dim), radius)
+			p.Fill(ui.Rect{X: trackX, Y: trackY, W: fillW, H: barH}, s.RGBA(255, 255, 255, fillAlpha*dim), radius)
 		}
-		knobD := barH + 7
-		knobX := trackX + fillW - knobD/2
-		knobY := r.Y + (r.H-knobD)/2
-		p.Fill(ui.Rect{X: knobX, Y: knobY, W: knobD, H: knobD}, s.RGBA(255, 255, 255, 0.98*dim), knobD/2)
+
+		knobCX := trackX + fillW
+		knobCY := r.Y + r.H/2
+		if active {
+			// Soft ambient shadow + subtle luminous glow halo behind crisp 18x18 circular thumb.
+			shadowD := float32(22)
+			p.Fill(ui.Rect{X: knobCX - shadowD/2, Y: knobCY - shadowD/2 + 2, W: shadowD, H: shadowD}, s.RGBA(0, 0, 0, 0.34*dim), shadowD/2)
+			haloD := float32(24)
+			p.Fill(ui.Rect{X: knobCX - haloD/2, Y: knobCY - haloD/2, W: haloD, H: haloD}, s.RGBA(255, 255, 255, 0.22*dim), haloD/2)
+			knobD := float32(18)
+			p.Fill(ui.Rect{X: knobCX - knobD/2, Y: knobCY - knobD/2, W: knobD, H: knobD}, s.RGBA(255, 255, 255, 0.99*dim), knobD/2)
+		} else {
+			knobD := float32(10)
+			p.Fill(ui.Rect{X: knobCX - knobD/2, Y: knobCY - knobD/2, W: knobD, H: knobD}, s.RGBA(255, 255, 255, 0.88*dim), knobD/2)
+		}
 	})
 
 	ui.Effect(func() {
 		_ = posSig.Get()
 		_ = focused.Get()
+		_ = hovered.Get()
+		_ = dragging.Get()
+		_ = barHAnim.Get()
 		_ = w.snapSig.Get().Duration
 		sl.Repaint()
 	})
@@ -1090,6 +1151,7 @@ func (w *MainWindow) renderBigScreenGlyphLegend() {
 				ui.Dynamic(func() {
 					dev := w.bigScreen.inputDeviceSig.Get()
 					dim := w.hdrSurfaceDimFactor()
+					gp := studio.ResolveLayoutTokens(true, 0).GlyphPill
 					items := []struct {
 						btn   string
 						label string
@@ -1104,24 +1166,24 @@ func (w *MainWindow) renderBigScreenGlyphLegend() {
 						if it.btn == "" || it.btn == "/" {
 							continue
 						}
-						ui.Row().PassThrough(true).Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+						ui.Row().PassThrough(true).Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 							ui.Box().PassThrough(true).Style(
-								s.Padding(2, 8),
-								s.Radius(6),
+								s.Padding(3, 9),
+								s.Radius(7),
 								s.BorderWidth(1),
 								s.Background(s.RGBA(255, 255, 255, 0.14*dim)),
 								s.BorderColor(s.RGBA(255, 255, 255, 0.28*dim)),
 							).Children(func() {
 								ui.Text(it.btn).PassThrough(true).Style(
-									s.FontSize(13),
+									s.FontSize(gp.KeyFontSize),
 									s.FontWeight(s.Bold),
 									s.TextColor(s.RGBA(255, 255, 255, 0.94*dim)),
 								)
 							})
 							ui.Text(it.label).PassThrough(true).Style(
-								s.FontSize(13),
+								s.FontSize(gp.LabelFontSize),
 								s.FontWeight(s.Medium),
-								s.TextColor(s.RGBA(255, 255, 255, 0.72*dim)),
+								s.TextColor(s.RGBA(255, 255, 255, 0.78*dim)),
 							)
 						})
 					}
@@ -1162,21 +1224,25 @@ func (w *MainWindow) renderBigScreenOverlays(stageSize ui.Reader[ui.Size]) {
 							headline = fmt.Sprintf("%dx >>  %s", p.Speed, FormatTouchSeekOffset(p.DeltaSec))
 						}
 					}
-					ui.Column().
+					seekPill := ui.Column().
 						Label("Progressive Seek Preview HUD").
 						PassThrough(true).
 						Style(
 							s.Padding(16, 28),
 							s.Radius(18),
-							s.BorderWidth(1.5),
 							s.Align(s.Center),
 							s.Justify(s.Center),
 							s.Gap(6),
-							s.Background(s.RGBA(12, 12, 16, 0.88*dim)),
-							s.BorderColor(s.RGBA(255, 255, 255, 0.24*dim)),
-							s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: s.RGBA(0, 0, 0, 0.48)}),
-						).
-						Children(func() {
+							s.Overflow(s.Clip),
+						)
+					components.ApplyCinemaGlassSurface(seekPill, components.CinemaSurfaceOptions{
+						Kind:           components.CinemaSurfaceHUD,
+						Radius:         18,
+						UseLiquidGlass: w.useVideoGlass,
+						IOS:            w.isIOSPlatform,
+						DimFactor:      w.hdrSurfaceDimFactor,
+					})
+					seekPill.Children(func() {
 							ui.Text(headline).PassThrough(true).Style(
 								s.Font("monospace"),
 								s.FontSize(26),
@@ -1196,57 +1262,8 @@ func (w *MainWindow) renderBigScreenOverlays(stageSize ui.Reader[ui.Size]) {
 			})
 	})
 
-	// 2. Temporary 2x Speed top capsule (long-press Confirm/OK)
-	ui.Show(func() bool {
-		return w.bigScreen.tempSpeed2xSig.Get() && !w.cropActiveSig.Get()
-	}, func() {
-		ui.Box().
-			PassThrough(true).
-			Style(s.Dynamic(func() s.Attr {
-				var sw, sh float32
-				if stageSize != nil {
-					sz := stageSize.Get()
-					sw, sh = sz.Width, sz.Height
-				}
-				_, padY := ComputeTVOverscanPadding(sw, sh)
-				return s.Of(
-					s.Position(s.Absolute),
-					s.Top(padY),
-					s.Left(0),
-					s.Right(0),
-					s.Align(s.Center),
-				)
-			})).
-			Children(func() {
-				ui.Row().
-					Label("Temporary 2x Speed Capsule").
-					PassThrough(true).
-					Style(s.Dynamic(func() s.Attr {
-						dim := w.hdrSurfaceDimFactor()
-						return s.Of(
-							s.Padding(8, 18),
-							s.Radius(999),
-							s.BorderWidth(1),
-							s.Align(s.Center),
-							s.Justify(s.Center),
-							s.Background(s.RGBA(14, 14, 18, 0.84*dim)),
-							s.BorderColor(s.RGBA(255, 255, 255, 0.24*dim)),
-						)
-					})).
-					Children(func() {
-						ui.Text("2x >>").PassThrough(true).Style(s.Dynamic(func() s.Attr {
-							dim := w.hdrSurfaceDimFactor()
-							return s.Of(
-								s.Font("monospace"),
-								s.FontSize(19),
-								s.FontWeight(s.Bold),
-								s.FontFeatures("tnum"),
-								s.TextColor(s.RGBA(255, 255, 255, 0.96*dim)),
-							)
-						}))
-					})
-			})
-	})
+	// 2. Temporary hold-speed top capsule is rendered in the unified Top Center HUD Stack
+	// via renderTempSpeedHUDInline() so it never duplicates or overlaps playback OSD.
 
 	// 3. Minimal Bottom Adjustment Bar (leaves ~90% of video unobstructed)
 	ui.Show(func() bool {
@@ -1275,64 +1292,71 @@ func (w *MainWindow) renderBigScreenOverlays(stageSize ui.Reader[ui.Size]) {
 						return
 					}
 					dim := w.hdrSurfaceDimFactor()
+					tk := studio.ResolveLayoutTokens(true, 0)
 					lbl, val, hint := FormatMinimalAdjustmentBar(st)
-					ui.Row().
+					adjBar := ui.Row().
 						Label("Minimal Adjustment Bar").
 						Style(
-							s.Height(58),
-							s.Padding(0, 24),
+							s.Height(tk.Chrome.RowMinHeight),
+							s.Padding(0, 26),
 							s.Radius(999),
-							s.BorderWidth(1.5),
 							s.Align(s.Center),
 							s.Justify(s.Center),
 							s.Gap(18),
-							s.Background(s.RGBA(14, 14, 18, 0.84*dim)),
-							s.BorderColor(s.RGBA(255, 255, 255, 0.22*dim)),
-							s.Shadow(s.BoxShadow{Y: 6, Blur: 20, Color: s.RGBA(0, 0, 0, 0.45)}),
-						).
-						Children(func() {
+							s.Overflow(s.Clip),
+						)
+					components.ApplyCinemaGlassSurface(adjBar, components.CinemaSurfaceOptions{
+						Kind:           components.CinemaSurfaceHUD,
+						Radius:         999,
+						UseLiquidGlass: w.useVideoGlass,
+						IOS:            w.isIOSPlatform,
+						DimFactor:      w.hdrSurfaceDimFactor,
+					})
+					adjBar.Children(func() {
 							ui.Text(lbl).Style(
-								s.FontSize(18),
+								s.FontSize(tk.Type.Control),
 								s.FontWeight(s.Semibold),
 								s.TextColor(s.RGBA(255, 255, 255, 0.90*dim)),
 							)
 							ui.Text(val).Style(
 								s.Font("monospace"),
-								s.FontSize(19),
+								s.FontSize(tk.OSC.TimeFontSize),
 								s.FontWeight(s.Bold),
 								s.FontFeatures("tnum"),
 								s.TextColor(s.RGBA(255, 255, 255, 0.98*dim)),
 							)
 							ui.ButtonBase().
+								FocusRing(false).
 								Label("Decrease Adjustment").
 								OnClick(func() { w.StepMinimalAdjustment(-1) }).
 								Style(
-									s.Padding(6, 12),
-									s.Radius(8),
+									s.Padding(6, 14),
+									s.Radius(10),
 									s.Cursor(s.CursorPointer),
 									s.Background(s.RGBA(255, 255, 255, 0.10*dim)),
 									w.tvFocusRingStyle(),
 								).
 								Children(func() {
 									ui.Text(hint).PassThrough(true).Style(
-										s.FontSize(16),
+										s.FontSize(tk.Type.Meta),
 										s.FontWeight(s.Medium),
-										s.TextColor(s.RGBA(255, 255, 255, 0.84*dim)),
+										s.TextColor(s.RGBA(255, 255, 255, 0.86*dim)),
 									)
 								})
 							ui.ButtonBase().
+								FocusRing(false).
 								Label("Increase Adjustment").
 								OnClick(func() { w.StepMinimalAdjustment(+1) }).
 								Style(
-									s.Padding(6, 12),
-									s.Radius(8),
+									s.Padding(6, 14),
+									s.Radius(10),
 									s.Cursor(s.CursorPointer),
 									s.Background(s.RGBA(255, 255, 255, 0.10*dim)),
 									w.tvFocusRingStyle(),
 								).
 								Children(func() {
 									ui.Text("+").PassThrough(true).Style(
-										s.FontSize(18),
+										s.FontSize(tk.Type.Control),
 										s.FontWeight(s.Bold),
 										s.TextColor(s.RGBA(255, 255, 255, 0.92*dim)),
 									)
@@ -1366,7 +1390,8 @@ func (w *MainWindow) renderBigScreenOverlays(stageSize ui.Reader[ui.Size]) {
 				)
 			})).
 			Children(func() {
-				ui.ButtonBase().
+				nextEpBtn := ui.ButtonBase().
+					FocusRing(false).
 					Label("Next Episode Countdown Pill").
 					OnClick(func() {
 						if w.core != nil {
@@ -1375,22 +1400,27 @@ func (w *MainWindow) renderBigScreenOverlays(stageSize ui.Reader[ui.Size]) {
 						w.dismissNextEpisodeCountdown()
 					}).
 					Style(s.Dynamic(func() s.Attr {
-						dim := w.hdrSurfaceDimFactor()
+						tk := studio.ResolveLayoutTokens(true, 0)
 						return s.Of(
-							s.Height(52),
-							s.Padding(0, 22),
+							s.Height(tk.Chrome.CTAHeight),
+							s.Padding(0, 26),
 							s.Radius(999),
-							s.BorderWidth(1.5),
 							s.Align(s.Center),
 							s.Justify(s.Center),
 							s.Cursor(s.CursorPointer),
-							s.Background(s.RGBA(14, 14, 18, 0.88*dim)),
-							s.BorderColor(s.RGBA(255, 255, 255, 0.26*dim)),
-							s.Shadow(s.BoxShadow{Y: 6, Blur: 20, Color: s.RGBA(0, 0, 0, 0.45)}),
+							s.Overflow(s.Clip),
 							w.tvFocusRingStyle(),
 						)
-					})).
-					Children(func() {
+					}))
+				components.ApplyCinemaGlassSurface(nextEpBtn, components.CinemaSurfaceOptions{
+					Kind:           components.CinemaSurfaceControl,
+					Radius:         999,
+					UseLiquidGlass: w.useVideoGlass,
+					IOS:            w.isIOSPlatform,
+					Interactive:    true,
+					DimFactor:      w.hdrSurfaceDimFactor,
+				})
+				nextEpBtn.Children(func() {
 						ui.Text(func() string {
 							_, rem, ok := w.nextEpisodeCountdownState(w.snapSig.Get(), true)
 							if !ok {
@@ -1400,8 +1430,9 @@ func (w *MainWindow) renderBigScreenOverlays(stageSize ui.Reader[ui.Size]) {
 							return fmt.Sprintf("Next Episode in %ds · %s to Play Now", rem, glyph)
 						}).PassThrough(true).Style(s.Dynamic(func() s.Attr {
 							dim := w.hdrSurfaceDimFactor()
+							tk := studio.ResolveLayoutTokens(true, 0)
 							return s.Of(
-								s.FontSize(18),
+								s.FontSize(tk.Type.Control),
 								s.FontWeight(s.Semibold),
 								s.FontFeatures("tnum"),
 								s.TextColor(s.RGBA(255, 255, 255, 0.96*dim)),
@@ -1433,20 +1464,22 @@ func (w *MainWindow) renderBigScreenOverlays(stageSize ui.Reader[ui.Size]) {
 				)
 			})).
 			Children(func() {
-				ui.Box().
+				toastBox := ui.Box().
 					Label("Back Guard Toast").
 					PassThrough(true).
-					Style(s.Dynamic(func() s.Attr {
-						dim := w.hdrSurfaceDimFactor()
-						return s.Of(
-							s.Padding(12, 24),
-							s.Radius(999),
-							s.BorderWidth(1.5),
-							s.Background(s.RGBA(14, 14, 18, 0.90*dim)),
-							s.BorderColor(s.RGBA(255, 255, 255, 0.24*dim)),
-						)
-					})).
-					Children(func() {
+					Style(
+						s.Padding(12, 24),
+						s.Radius(999),
+						s.Overflow(s.Clip),
+					)
+				components.ApplyCinemaGlassSurface(toastBox, components.CinemaSurfaceOptions{
+					Kind:           components.CinemaSurfaceHUD,
+					Radius:         999,
+					UseLiquidGlass: w.useVideoGlass,
+					IOS:            w.isIOSPlatform,
+					DimFactor:      w.hdrSurfaceDimFactor,
+				})
+				toastBox.Children(func() {
 						ui.Text(w.bigScreen.backGuardToastSig).PassThrough(true).Style(s.Dynamic(func() s.Attr {
 							dim := w.hdrSurfaceDimFactor()
 							return s.Of(

@@ -120,16 +120,18 @@ func newPlayerReviewSession(core *player.Core, service *ReviewService, postToVie
 }
 
 func (s *PlayerReviewSession) Close() {
+	var scopes *uireview.ScopesWindow
 	s.closeOnce.Do(func() {
 		s.cancel()
 		s.afterLoad = nil
 		for _, off := range s.off {
 			off()
 		}
-		if s.scopes != nil {
-			s.scopes.Hide()
-		}
+		scopes = s.scopes
 	})
+	if scopes != nil {
+		scopes.Hide()
+	}
 }
 
 func (s *PlayerReviewSession) dispatch(fn func()) {

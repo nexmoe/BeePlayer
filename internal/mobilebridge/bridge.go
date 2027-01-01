@@ -12,8 +12,10 @@ import (
 	"os"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/nexmoe/BeePlayer/internal/syncv2"
 )
 
 const pluginID = "beeplayer"
@@ -88,6 +90,25 @@ func OnKey(fn func(KeyEvent)) func()     { return listen("key", fn) }
 func RequestAudioFocus(ctx context.Context) error   { return call(ctx, "requestAudioFocus", nil, nil) }
 func AbandonAudioFocus(ctx context.Context) error   { return call(ctx, "abandonAudioFocus", nil, nil) }
 func IsAndroidTV(ctx context.Context) (bool, error) { return query[bool](ctx, "isAndroidTV", nil) }
+func DeviceName(ctx context.Context) (string, error) {
+	return query[string](ctx, "deviceName", nil)
+}
+
+// Sync keys use JSON's base64 representation of []byte on the native bridge.
+func SyncKeyGet(ctx context.Context, account string) ([]byte, error) {
+	return query[[]byte](ctx, "syncKeyGet", map[string]string{"account": account})
+}
+
+func SyncKeySet(ctx context.Context, account string, value []byte) error {
+	if len(value) != 32 {
+		return syncv2.ErrInvalidKey
+	}
+	return call(ctx, "syncKeySet", map[string]any{"account": account, "value": value}, nil)
+}
+
+func SyncKeyDelete(ctx context.Context, account string) error {
+	return call(ctx, "syncKeyDelete", map[string]string{"account": account}, nil)
+}
 
 // HardwareDecoders returns mpv codec names reported by hardware MediaCodecs.
 func HardwareDecoders(ctx context.Context) ([]string, error) {
@@ -112,7 +133,34 @@ func setLevel(ctx context.Context, method string, value float64) error {
 func SetBrightness(ctx context.Context, value float64) error {
 	return setLevel(ctx, "setBrightness", value)
 }
+
 func SetVolume(ctx context.Context, value float64) error { return setLevel(ctx, "setVolume", value) }
+
+// SetTabBarTitles updates iOS UITabBarItem titles directly on the active
+// UITabBarController without setting WindowController.title or barAtRoot
+// (preventing UIKit from showing a root large-title UINavigationBar).
+func SetTabBarTitles(ctx context.Context, titles []string) error {
+	if len(titles) == 0 {
+		return nil
+	}
+	return call(ctx, "setTabBarTitles", map[string]any{"titles": titles}, nil)
+}
+
+// SetTabBarHidden hides or restores the iOS UITabBarController tab bar
+// (bottom bar, iPad floating bar, or iPhone Duo vertical bar) so the in-tab
+// fullscreen player can cover the entire screen without pushing a separate
+// UIKit UINavigationController screen.
+func SetTabBarHidden(ctx context.Context, hidden bool) error {
+	return call(ctx, "setTabBarHidden", map[string]bool{"hidden": hidden}, nil)
+}
+
+// SetNativePlayerChrome hides the UIKit navigation bar and disables interactive
+// pop gestures (including iOS 26 interactiveContentPopGestureRecognizer) while
+// the fullscreen native player is pushed onto a UINavigationController stack.
+func SetNativePlayerChrome(ctx context.Context, active bool) error {
+	return call(ctx, "setNativePlayerChrome", map[string]bool{"active": active}, nil)
+}
+
 func EnterPiP(ctx context.Context, width, height int) error {
 	if width <= 0 || height <= 0 {
 		return fs.ErrInvalid
@@ -168,9 +216,11 @@ type Document struct {
 func documentArgs(tree, path string) map[string]string {
 	return map[string]string{"tree": tree, "path": path}
 }
+
 func ListDocuments(ctx context.Context, tree, path string) ([]Document, error) {
 	return query[[]Document](ctx, "listDocuments", documentArgs(tree, path))
 }
+
 func StatDocument(ctx context.Context, tree, path string) (Document, error) {
 	return query[Document](ctx, "statDocument", documentArgs(tree, path))
 }
@@ -311,9 +361,191 @@ func (v *VideoView) enqueue(method string, args map[string]any) {
 func (v *VideoView) Layout(x, y, width, height float64) {
 	v.enqueue("layout", map[string]any{"x": x, "y": y, "width": width, "height": height})
 }
+
 func (v *VideoView) SetHDR(enabled bool) {
 	v.enqueue("setHDR", map[string]any{"enabled": enabled})
 }
 
 // Close after detaching mpv from the borrowed surface.
 func (v *VideoView) Close() { v.enqueue("dispose", map[string]any{}) }
+
+type lanWakeupBridge struct {
+	mu        sync.Mutex
+	invoke    func(context.Context, string, any, any) error
+	subscribe func(string, func(struct{})) func()
+	off       func()
+}
+
+var _ syncv2.LANWakeupBackend = (*lanWakeupBridge)(nil)
+
+func newLANWakeupBridge(invoke func(context.Context, string, any, any) error) *lanWakeupBridge {
+	return &lanWakeupBridge{invoke: invoke, subscribe: listen[struct{}]}
+}
+
+// The engine serializes discovery with pushes and shutdown. A suspended
+// native host must not leave either waiting indefinitely for a reply.
+func (b *lanWakeupBridge) request(method string, args any) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	return b.invoke(ctx, method, args, nil)
+}
+
+func (b *lanWakeupBridge) Start(vaultTag, senderTag string, onNudge func()) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.stopLocked()
+	if vaultTag == "" || senderTag == "" || onNudge == nil {
+		return syncv2.ErrInvalidRecord
+	}
+	// MyGo may have copied the listener just before unsubscribe.
+	var stopped atomic.Bool
+	off := b.subscribe("lan_wakeup", func(struct{}) {
+		if !stopped.Load() {
+			onNudge()
+		}
+	})
+	b.off = func() { stopped.Store(true); off() }
+	args := map[string]string{"vaultTag": vaultTag, "senderTag": senderTag}
+	if err := b.request("lanWakeupStart", args); err != nil {
+		b.off()
+		b.off = nil
+		if errors.Is(err, context.DeadlineExceeded) {
+			// Start may already be queued on the host.
+			_ = b.request("lanWakeupStop", nil)
+		}
+		return err
+	}
+	return nil
+}
+
+func (b *lanWakeupBridge) Nudge() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.off == nil {
+		return nil
+	}
+	return b.request("lanWakeupNudge", nil)
+}
+
+func (b *lanWakeupBridge) Stop() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.stopLocked()
+}
+
+func (b *lanWakeupBridge) stopLocked() {
+	if b.off != nil {
+		b.off()
+		b.off = nil
+		_ = b.request("lanWakeupStop", nil)
+	}
+}
+
+// Keep the JSON adapter platform-independent so the native contract can be
+// exercised in a headless test. encoding/json encodes byte slices as base64.
+type cloudKitBridge struct {
+	invoke func(context.Context, string, any, any) error
+}
+
+var _ syncv2.CloudKitBackend = cloudKitBridge{}
+
+type cloudKitRecord struct {
+	Type  string `json:"recordType"`
+	Name  string `json:"recordName"`
+	Data  []byte `json:"dataB64"`
+	Asset []byte `json:"assetB64,omitempty"`
+}
+
+func (r cloudKitRecord) record() syncv2.CKRecord {
+	return syncv2.CKRecord{RecordName: r.Name, RecordType: r.Type, Data: r.Data, Asset: r.Asset}
+}
+
+func (b cloudKitBridge) request(ctx context.Context, method string, args, out any) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	err := b.invoke(ctx, method, args, out)
+	var e *mygo.NativeError
+	if errors.As(err, &e) {
+		switch e.Code {
+		case "CKNotFound":
+			return syncv2.ErrRecordNotFound
+		case "CKConflict":
+			return syncv2.ErrRecordConflict
+		case "CKExpired":
+			return syncv2.ErrTokenExpired
+		case "CKInvalid":
+			return syncv2.ErrInvalidRecord
+		case "CKUnavailable":
+			return errors.Join(syncv2.ErrICloudUnavailable, err)
+		}
+	}
+	if errors.Is(err, errors.ErrUnsupported) {
+		return errors.Join(syncv2.ErrICloudUnavailable, err)
+	}
+	return err
+}
+
+func (b cloudKitBridge) Available(ctx context.Context) error {
+	return b.request(ctx, "ckAvailable", nil, nil)
+}
+
+func (b cloudKitBridge) FetchRecord(ctx context.Context, name string) (syncv2.CKRecord, error) {
+	var r cloudKitRecord
+	err := b.request(ctx, "ckFetchRecord", map[string]string{"recordName": name}, &r)
+	return r.record(), err
+}
+
+func (b cloudKitBridge) ListRecords(ctx context.Context, kinds ...string) ([]syncv2.CKRecord, error) {
+	var rows []cloudKitRecord
+	if err := b.request(ctx, "ckListRecords", map[string][]string{"recordTypes": kinds}, &rows); err != nil {
+		return nil, err
+	}
+	records := make([]syncv2.CKRecord, 0, len(rows))
+	for _, r := range rows {
+		records = append(records, r.record())
+	}
+	return records, nil
+}
+
+func (b cloudKitBridge) SaveRecord(ctx context.Context, r syncv2.CKRecord) error {
+	return b.request(ctx, "ckSaveRecord", cloudKitRecord{r.RecordType, r.RecordName, r.Data, r.Asset}, nil)
+}
+
+func (b cloudKitBridge) DeleteRecord(ctx context.Context, name string) error {
+	return b.request(ctx, "ckDeleteRecord", map[string]string{"recordName": name}, nil)
+}
+
+func (b cloudKitBridge) FetchChanges(ctx context.Context, token string, limit int) (syncv2.CKChanges, error) {
+	var page struct {
+		Records []cloudKitRecord
+		Token   string
+		More    bool
+	}
+	if err := b.request(ctx, "ckFetchChanges", map[string]any{"token": token, "limit": limit}, &page); err != nil {
+		return syncv2.CKChanges{}, err
+	}
+	out := syncv2.CKChanges{Token: page.Token, More: page.More}
+	for _, r := range page.Records {
+		out.Records = append(out.Records, r.record())
+	}
+	return out, nil
+}
+
+func (b cloudKitBridge) Subscribe(ctx context.Context, fn func()) (func(), error) {
+	if fn == nil {
+		return nil, syncv2.ErrInvalidRecord
+	}
+	off := listen("cloudkit_change", func(_ struct{}) { fn() })
+	if err := b.request(ctx, "ckSubscribe", nil, nil); err != nil {
+		off()
+		return nil, err
+	}
+	off = sync.OnceFunc(off)
+	stop := context.AfterFunc(ctx, off)
+	return func() { stop(); off() }, nil
+}
+
+func (b cloudKitBridge) ResetZone(ctx context.Context) error {
+	return b.request(ctx, "ckResetZone", nil, nil)
+}

@@ -34,6 +34,7 @@ func TestRecordHistoryPropertyDoesNotBlockOnPeriodicCheckpoint(t *testing.T) {
 	}
 	c.history.mu.Lock()
 	c.history.entry = model.HistoryEntry{URL: mediaURL, Duration: 600 * time.Second, Date: started}
+	c.history.recorded = true
 	c.history.lastSaved = started.Add(-10 * time.Second)
 	c.history.mu.Unlock()
 

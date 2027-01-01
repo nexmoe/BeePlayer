@@ -61,16 +61,22 @@ func sourceConfig(cfg welcome.SourceConfig) (welcome.SourceConfig, sourceCredent
 }
 
 func (a *Application) providerForSource(ctx context.Context, id string, cfg welcome.SourceConfig, auth sourceCredentials) (vfs.Provider, error) {
-	source, ok := a.Plugins.BuiltinSource(cfg.Kind)
+	source, ok := a.Plugins.NativeSource(cfg.Kind)
 	if !ok {
+		if a.Plugins.InstallableSource(cfg.Kind) {
+			return nil, errors.New(i18n.T("welcome.sources.pluginUnavailable"))
+		}
 		return nil, fmt.Errorf("source plugin unavailable for %q", cfg.Kind)
 	}
 	return source.Open(ctx, id, cfg, auth)
 }
 
 func (a *Application) AuthenticateJellyfinSource(ctx context.Context, kind welcome.SourceKind, serverURL, username, password string) (vfs.JellyfinAuthResult, error) {
-	if kind != welcome.SourceJellyfin && kind != welcome.SourceEmby {
+	if kind != welcome.SourceJellyfin && kind != welcome.SourceEmby && kind != welcome.SourceFnOS {
 		return vfs.JellyfinAuthResult{}, fs.ErrInvalid
+	}
+	if _, enabled := a.Plugins.NativeSource(kind); !enabled {
+		return vfs.JellyfinAuthResult{}, errors.New(i18n.T("welcome.sources.pluginUnavailable"))
 	}
 	deviceID, err := a.syncDeviceID()
 	if err != nil {
@@ -80,6 +86,9 @@ func (a *Application) AuthenticateJellyfinSource(ctx context.Context, kind welco
 }
 
 func (a *Application) plexAuth() (*vfs.PlexAuth, error) {
+	if _, enabled := a.Plugins.NativeSource(vfs.SourcePlex); !enabled {
+		return nil, errors.New(i18n.T("welcome.sources.pluginUnavailable"))
+	}
 	clientID, err := a.syncDeviceID()
 	if err != nil {
 		return nil, err
@@ -140,11 +149,21 @@ func (a *Application) saveVFSSource(ctx context.Context, id string, cfg welcome.
 	}
 	defer done()
 	if cfg.Kind == welcome.SourcePlugin && cfg.PluginID != "" && a.pluginHosts != nil {
-		return a.configurePluginSource(ctx, id, cfg)
+		row, err := a.configurePluginSource(ctx, id, cfg)
+		if err == nil {
+			a.SyncV2.sourceChanged(row)
+		}
+		return row, err
 	}
 	m := &a.media
 	m.sourceMu.Lock()
 	defer m.changes.notify()
+	var invalidate bool
+	defer func() {
+		if invalidate {
+			m.catalog.invalidate(id)
+		}
+	}()
 	defer m.sourceMu.Unlock()
 	if err := m.ctx.Err(); err != nil {
 		return library.Source{}, err
@@ -160,7 +179,7 @@ func (a *Application) saveVFSSource(ctx context.Context, id string, cfg welcome.
 		if old.Kind == string(vfs.SourcePlugin) || id == "beeplayer.offline" || string(cfg.Kind) != old.Kind && !(cfg.Kind == "r2" && old.Kind == "s3") {
 			return old, fs.ErrInvalid
 		}
-		if m.scans[id] != nil {
+		if m.scans[id] != nil || m.deletingSources[id] {
 			return old, errors.New("source scan is in progress")
 		}
 	} else {
@@ -181,7 +200,7 @@ func (a *Application) saveVFSSource(ctx context.Context, id string, cfg welcome.
 		}
 	}
 	auth = mergeCredentials(auth, supplied)
-	if source, ok := a.Plugins.BuiltinSource(cfg.Kind); ok {
+	if source, ok := a.Plugins.NativeSource(cfg.Kind); ok {
 		cfg.PluginID = source.Manifest.Identifier
 	}
 	p, err := a.providerForSource(ctx, id, cfg, auth)
@@ -213,6 +232,7 @@ func (a *Application) saveVFSSource(ctx context.Context, id string, cfg welcome.
 		}
 		return old, err
 	}
+	invalidate = !isNew
 	if previous := m.sources.Replace(p); previous != nil {
 		mediaWarning("close replaced source", previous.Close())
 	}
@@ -221,8 +241,9 @@ func (a *Application) saveVFSSource(ctx context.Context, id string, cfg welcome.
 	}
 	delete(m.sourceErrors, id)
 	m.liveSources[id] = row
+	defer a.SyncV2.sourceChanged(row)
 	a.Downloads.Wake()
-	if row.ScanEnabled && (isNew || a.Config.Bool(config.KeyLibraryAutoScan)) {
+	if row.ScanEnabled && (isNew || a.automaticScanAllowed() && a.Config.Bool(config.KeyLibraryAutoScan)) {
 		scanCtx, done, err := a.startMediaWork()
 		if err == nil {
 			scan := m.beginSourceScan(id)
@@ -262,15 +283,26 @@ func (a *Application) DeleteVFSSource(ctx context.Context, id string) error {
 	defer done()
 	m := &a.media
 	m.sourceMu.Lock()
-	defer m.changes.notify()
-	defer m.sourceMu.Unlock()
-	row, err := a.LibraryDB.GetSource(ctx, id)
-	if err != nil {
-		return err
-	}
-	if m.scans[id] != nil || id == "beeplayer.offline" {
+	if id == "beeplayer.offline" || m.scans[id] != nil || m.deletingSources[id] {
+		m.sourceMu.Unlock()
 		return fs.ErrInvalid
 	}
+	row, err := a.LibraryDB.GetSource(ctx, id)
+	if err != nil {
+		m.sourceMu.Unlock()
+		return err
+	}
+	if m.deletingSources == nil {
+		m.deletingSources = make(map[string]bool)
+	}
+	m.deletingSources[id] = true
+	m.sourceMu.Unlock()
+	defer func() {
+		m.sourceMu.Lock()
+		delete(m.deletingSources, id)
+		m.sourceMu.Unlock()
+		m.changes.notify()
+	}()
 	if row.Kind == string(vfs.SourcePlugin) {
 		a.deletePluginSource(ctx, row)
 	}
@@ -280,7 +312,7 @@ func (a *Application) DeleteVFSSource(ctx context.Context, id string) error {
 	}
 	for _, task := range tasks {
 		if task.SourceID == id && task.ParentID == "" {
-			if err := a.Downloads.Delete(ctx, task.ID); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			if err := a.Downloads.Cancel(ctx, task.ID); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return err
 			}
 		}
@@ -288,12 +320,17 @@ func (a *Application) DeleteVFSSource(ctx context.Context, id string) error {
 	if err := a.LibraryDB.DeleteSource(ctx, id); err != nil {
 		return err
 	}
-	if p := m.sources.Remove(id); p != nil {
-		mediaWarning("close source", p.Close())
-	}
+	m.catalog.invalidate(id)
+	m.sourceMu.Lock()
+	p := m.sources.Remove(id)
+	defer a.SyncV2.sourceChanged(row)
 	delete(m.sourceErrors, id)
 	delete(m.liveSources, id)
 	delete(m.scanTimes, id)
+	m.sourceMu.Unlock()
+	if p != nil {
+		mediaWarning("close source", p.Close())
+	}
 	if row.SecretRef != "" {
 		mediaWarning("delete source credential", a.Secrets.Delete(row.SecretRef))
 	}
@@ -313,7 +350,7 @@ func sourceSettings(row library.Source) (welcome.SourceConfig, error) {
 		cfg.LocalPath = firstNonempty(cfg.LocalPath, row.Endpoint)
 	case welcome.SourceS3:
 		cfg.Endpoint = firstNonempty(cfg.Endpoint, row.Endpoint)
-	case welcome.SourceWebDAV, welcome.SourceJellyfin, welcome.SourceEmby, welcome.SourcePlex:
+	case welcome.SourceWebDAV, welcome.SourceJellyfin, welcome.SourceEmby, welcome.SourcePlex, welcome.SourceFnOS:
 		cfg.URL = firstNonempty(cfg.URL, row.Endpoint)
 	default:
 		cfg.Host = firstNonempty(cfg.Host, row.Endpoint)
@@ -365,10 +402,41 @@ func (a *Application) restoreSources(ctx context.Context, autoScan bool) {
 	m.changes.notify()
 }
 
+// Reconcile host-backed subscriptions after a store package changes state.
+func (a *Application) refreshInstallableSources() {
+	m := &a.media
+	m.mu.Lock()
+	if m.ctx == nil || m.closed {
+		m.mu.Unlock()
+		return
+	}
+	ctx := m.ctx
+	m.work.Add(1)
+	m.mu.Unlock()
+	go func() {
+		defer m.work.Done()
+		rows, err := a.LibraryDB.ListSources(ctx)
+		if err != nil {
+			return
+		}
+		for _, row := range rows {
+			kind := vfs.SourceKind(row.Kind)
+			if !a.Plugins.InstallableSource(kind) {
+				continue
+			}
+			_, enabled := a.Plugins.NativeSource(kind)
+			_, live := m.sources.Get(row.ID)
+			if enabled != live {
+				a.restoreSource(ctx, row)
+			}
+		}
+	}()
+}
+
 func (a *Application) restoreSource(ctx context.Context, row library.Source) {
 	m := &a.media
 	m.sourceMu.Lock()
-	_, active := a.Plugins.BuiltinSource(vfs.SourceKind(row.Kind))
+	_, active := a.Plugins.NativeSource(vfs.SourceKind(row.Kind))
 	unchanged := active && sameSourceSettings(m.liveSources[row.ID], row)
 	m.sourceMu.Unlock()
 	if unchanged {
@@ -392,7 +460,7 @@ func (a *Application) restoreSource(ctx context.Context, row library.Source) {
 	m.sourceMu.Lock()
 	defer m.changes.notify()
 	defer m.sourceMu.Unlock()
-	if _, active := a.Plugins.BuiltinSource(vfs.SourceKind(row.Kind)); !active && err == nil {
+	if _, active := a.Plugins.NativeSource(vfs.SourceKind(row.Kind)); !active && err == nil {
 		provider.Close()
 		provider = nil
 		err = fmt.Errorf("source plugin unavailable for %q", row.Kind)
@@ -425,7 +493,7 @@ func (a *Application) sourceProvider(ctx context.Context, id string) (vfs.Provid
 		_ = a.Plugins.TriggerActivation("onSource:" + id)
 	}
 	if p, ok := a.VFSRegistry.Get(id); ok {
-		if _, enabled := a.Plugins.BuiltinSource(p.Kind()); enabled || p.Kind() == vfs.SourcePlugin || id == "beeplayer.offline" {
+		if _, enabled := a.Plugins.NativeSource(p.Kind()); enabled || p.Kind() == vfs.SourcePlugin || id == "beeplayer.offline" {
 			return p, nil
 		}
 	}
@@ -440,6 +508,11 @@ func (a *Application) sourceProvider(ctx context.Context, id string) (vfs.Provid
 			}
 		}
 		return nil, fs.ErrNotExist
+	}
+	if kind := vfs.SourceKind(row.Kind); a.Plugins.InstallableSource(kind) {
+		if _, enabled := a.Plugins.NativeSource(kind); !enabled {
+			return nil, errors.New(i18n.T("welcome.sources.pluginUnavailable"))
+		}
 	}
 	if row.ID != "beeplayer.offline" {
 		a.restoreSource(ctx, row)
@@ -528,6 +601,10 @@ func (a *Application) scanSourcePath(ctx context.Context, id, root string) (libr
 	}
 	m := &a.media
 	m.sourceMu.Lock()
+	if m.deletingSources[id] {
+		m.sourceMu.Unlock()
+		return library.ScanResult{}, fs.ErrInvalid
+	}
 	if scan := m.scans[id]; scan != nil {
 		m.sourceMu.Unlock()
 		if scan.root != root {
@@ -578,6 +655,14 @@ func (a *Application) runSourceScan(ctx context.Context, id string, scan *source
 	}
 	var lastNotify time.Time
 	var firstItemPublished bool
+	a.SyncV2.BeginLibraryScan()
+	defer func() {
+		if err == nil && library.IsIndexSyncableSourceKind(string(p.Kind())) {
+			a.SyncV2.EndLibraryScan(id)
+		} else {
+			a.SyncV2.EndLibraryScan("")
+		}
+	}()
 	result, err = a.Library.Scan(ctx, id, scan.root, func(progress library.ScanProgress) {
 		m.sourceMu.Lock()
 		phaseChanged := m.scanProgress[id].Phase != progress.Phase

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
 
@@ -73,8 +74,9 @@ func TestWelcomeSidebarLeftAlignmentRail(t *testing.T) {
 			assertDIPNear(t, "rail.X", railRect.X, 0, tol)
 			assertDIPNear(t, "rail.W", railRect.W, SidebarRailWidth, tol)
 
-			logoRect := findUnclipped(t, tt, "BeePlayer Brand Logo")
-			assertDIPNear(t, "brandLogo.CenterX", logoRect.X+logoRect.W/2, railCenterX, tol)
+			if _, exists := tt.Find("BeePlayer Brand Logo"); exists {
+				t.Error("sidebar should not render BeePlayer Brand Logo")
+			}
 
 			for _, item := range []struct {
 				id    string
@@ -83,7 +85,7 @@ func TestWelcomeSidebarLeftAlignmentRail(t *testing.T) {
 				{NavHome, "Home"},
 				{NavAllMedia, "Library"},
 				{NavSources, "Sources"},
-				{NavDownloads, "Downloads"},
+				{NavMe, "Me"},
 			} {
 				btn := findButtonUnclipped(t, tt, item.label)
 				assertDIPNear(t, item.id+".X", btn.X, SidebarNavTileLeft, tol)
@@ -108,7 +110,6 @@ func TestWelcomeSidebarLeftAlignmentRail(t *testing.T) {
 				label string
 			}{
 				{"settings", "Settings…"},
-				{NavAbout, "About"},
 			} {
 				btn := findButtonUnclipped(t, tt, ft.label)
 				icon := findUnclipped(t, tt, "Sidebar Icon "+ft.id)
@@ -136,10 +137,14 @@ func TestWelcomeHomeLeftAlignmentPureLocalAndFullLibrary(t *testing.T) {
 		tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78, Bottom: 30, ControlsLeft: 20})
 		tt.Frame()
 
-		// Top-level Home omits redundant "Home" page title label; content aligns flush to ContentPadX.
+		// Top-level Home omits redundant "Home" page title label, places the brand lettering
+		// in the header flush with ContentPadX, and aligns content flush to ContentPadX.
 		if _, exists := tt.Find("Welcome Page Title"); exists {
 			t.Fatal("did not expect redundant Welcome Page Title on Home")
 		}
+		letterRect := findUnclipped(t, tt, "BeePlayer Brand Lettering")
+		assertDIPNear(t, "homeHeaderLettering.X", letterRect.X, wantContentX, tol)
+		assertDIPNear(t, "homeHeaderLettering.H", letterRect.H, 24, tol)
 
 		// Continue Watching section header & first card thumbnail & title
 		contHdr := findUnclipped(t, tt, "Section Title Continue Watching")
@@ -151,20 +156,30 @@ func TestWelcomeHomeLeftAlignmentPureLocalAndFullLibrary(t *testing.T) {
 		assertDIPNear(t, "continueThumb.X", contThumb.X, wantContentX, tol)
 		assertDIPNear(t, "continueTitle.X", contTitle.X, wantContentX+15, tol)
 
-		// Quick Open Card outer X & internal left rail
+		// Quick Open Card outer X aligns with the content rail, and its minimalist
+		// actions (Open File… + Connect Source…, without Open URL…) sit centered inside.
 		quickCard := findUnclipped(t, tt, "Quick Open Card")
 		assertDIPNear(t, "quickOpenCard.X", quickCard.X, wantContentX, tol)
-		openFileBtn := findButtonUnclipped(t, tt, "Open File…")
-		// Note: sidebar footer also has "Open File…"; pick the one inside right pane (X >= SidebarWidth).
-		var quickOpenFileBtn ui.Rect
+		var quickOpenFileBtn, quickConnectBtn ui.Rect
 		for _, info := range tt.AccessAll() {
-			if info.Role == ui.RoleButton && info.Name == "Open File…" && info.UnclippedBounds.X >= SidebarRailWidth {
+			if info.Role != ui.RoleButton || info.UnclippedBounds.X < SidebarRailWidth {
+				continue
+			}
+			switch info.Name {
+			case "Open File…":
 				quickOpenFileBtn = info.UnclippedBounds
-				break
+			case "Connect Source…":
+				quickConnectBtn = info.UnclippedBounds
+			case "Open URL…":
+				t.Fatalf("did not expect Open URL… button inside minimalist Quick Open Card: %+v", info.UnclippedBounds)
 			}
 		}
-		_ = openFileBtn
-		assertDIPNear(t, "quickOpen.OpenFile.X", quickOpenFileBtn.X, wantCardInnerX, tol)
+		if quickOpenFileBtn.W <= 0 || quickConnectBtn.W <= 0 {
+			t.Fatalf("expected Open File… and Connect Source… inside Quick Open Card, got open=%+v connect=%+v", quickOpenFileBtn, quickConnectBtn)
+		}
+		cardCenter := quickCard.X + quickCard.W/2
+		actionsCenter := (quickOpenFileBtn.X + quickConnectBtn.X + quickConnectBtn.W) / 2
+		assertDIPNear(t, "quickOpen.actions.CenterX", actionsCenter, cardCenter, 2.0)
 
 		// Home omits duplicate Recent Local & Streams section (dedicated Recents page handles it)
 		if _, exists := tt.Find("Home Recents Row"); exists {
@@ -248,7 +263,7 @@ func TestWelcomeRecentsAndLibraryGridLeftAlignment(t *testing.T) {
 	t.Cleanup(tt.Close)
 	tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78, Bottom: 30, ControlsLeft: 20})
 
-	// 1. Recents view — single-tabbar Library layout (no 2nd-row filter strip)
+	// 1. Recents view inside Me page — single-tabbar layout (no 2nd-row filter strip)
 	w.SelectNav(NavRecents)
 	tt.Frame()
 
@@ -258,22 +273,37 @@ func TestWelcomeRecentsAndLibraryGridLeftAlignment(t *testing.T) {
 	if _, exists := tt.Find("Recents Filter Tabs"); exists {
 		t.Fatal("did not expect second-row Recents Filter Tabs")
 	}
-	recFirstTab := findButtonUnclipped(t, tt, "All Media")
+	recLettering := findUnclipped(t, tt, "BeePlayer Brand Lettering")
+	recFirstTab := findButtonUnclipped(t, tt, "Recents")
 	firstGridBtn := findButtonUnclipped(t, tt, "LocalClip.mp4")
 	firstGridThumb := findUnclipped(t, tt, "Recent Thumb LocalClip.mp4")
 	firstGridTitle := findUnclipped(t, tt, "Recent Grid Title LocalClip.mp4")
-	assertDIPNear(t, "recents.firstTab.X", recFirstTab.X, wantContentX, tol)
+	assertDIPNear(t, "recents.lettering.X", recLettering.X, wantContentX, tol)
+	assertDIPNear(t, "recents.firstTab.X", recFirstTab.X, recLettering.X+recLettering.W+28, tol)
 	assertDIPNear(t, "recents.firstGridCard.X", firstGridBtn.X, wantContentX, tol)
 	assertDIPNear(t, "recents.firstGridThumb.X", firstGridThumb.X, wantContentX, tol)
 	assertDIPNear(t, "recents.firstGridTitle.X", firstGridTitle.X, wantContentX, tol)
 
+	const longTitle = "A001C001_261227_R1AB_SLog3_ProRes422HQ_OriginalCameraRecording.mov"
+	if err := hist.Add(model.HistoryEntry{URL: "/media/" + longTitle}); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	longThumb := findUnclipped(t, tt, "Recent Thumb "+longTitle)
+	longText := findUnclipped(t, tt, "Recent Grid Title "+longTitle)
+	if longText.W > longThumb.W+tol {
+		t.Fatalf("recent title width %.1f exceeds its thumbnail width %.1f", longText.W, longThumb.W)
+	}
+
 	// 2. Unified Library Grid view (Single minimalist top bar: category pills left + quiet controls right)
 	w.SelectNav(NavAllMedia)
 	tt.Frame()
+	tt.Advance(400 * time.Millisecond)
 
 	if _, exists := tt.Find("Welcome Page Title"); exists {
 		t.Fatal("did not expect redundant Welcome Page Title on Library")
 	}
+	libLettering := findUnclipped(t, tt, "BeePlayer Brand Lettering")
 	libCatTabs := findUnclipped(t, tt, "Library Category Tabs")
 	libActiveBar := findUnclipped(t, tt, "Library Category Tabs Active Bar")
 	libFirstTab := findButtonUnclipped(t, tt, "All Media")
@@ -282,8 +312,10 @@ func TestWelcomeRecentsAndLibraryGridLeftAlignment(t *testing.T) {
 	firstPosterBtn := findButtonUnclipped(t, tt, "Dune: Part Two")
 	firstPosterThumb := findUnclipped(t, tt, "Poster Thumb Dune: Part Two")
 	firstPosterTitle := findUnclipped(t, tt, "Poster Title Dune: Part Two")
-	assertDIPNear(t, "library.firstTab.X", libFirstTab.X, wantContentX, tol)
-	assertDIPNear(t, "library.activeBar.X", libActiveBar.X, wantContentX, tol)
+	assertDIPNear(t, "library.lettering.X", libLettering.X, wantContentX, tol)
+	wantLibTabsX := libLettering.X + libLettering.W + 28
+	assertDIPNear(t, "library.firstTab.X", libFirstTab.X, wantLibTabsX, tol)
+	assertDIPNear(t, "library.activeBar.X", libActiveBar.X, wantLibTabsX, tol)
 	if libActiveBar.H > 4 {
 		t.Errorf("expected sleek horizontal underline active bar (H <= 4), got H=%.1f", libActiveBar.H)
 	}
@@ -324,56 +356,61 @@ func TestWelcomeBrowserDownloadsDetailAndSearchLeftAlignment(t *testing.T) {
 	if _, exists := tt.Find("Welcome Page Title"); exists {
 		t.Fatal("did not expect duplicate Welcome Page Title on Source Browser")
 	}
+	browserLettering := findUnclipped(t, tt, "BeePlayer Brand Lettering")
 	crumbCard := findUnclipped(t, tt, "Browser Breadcrumb Bar")
 	crumbRoot := findButtonUnclipped(t, tt, "Breadcrumb Root Cloudflare R2")
 	entriesCard := findUnclipped(t, tt, "Browser Entries Card")
 	colName := findUnclipped(t, tt, "Browser Col Name")
 	rowIcon := findUnclipped(t, tt, "Browser Row Icon Cinema")
 	rowName := findUnclipped(t, tt, "Browser Row Name Cinema")
-	assertDIPNear(t, "browser.breadcrumbBar.X", crumbCard.X, wantContentX, tol)
-	assertDIPNear(t, "browser.breadcrumbRoot.X", crumbRoot.X, wantContentX, tol)
+	assertDIPNear(t, "browser.lettering.X", browserLettering.X, wantContentX, tol)
+	wantBrowserX := browserLettering.X + browserLettering.W + 28
+	assertDIPNear(t, "browser.breadcrumbBar.X", crumbCard.X, wantBrowserX, tol)
+	assertDIPNear(t, "browser.breadcrumbRoot.X", crumbRoot.X, wantBrowserX, tol)
 	assertDIPNear(t, "browser.entriesCard.X", entriesCard.X, wantContentX, tol)
 	assertDIPNear(t, "browser.colName.X", colName.X, wantCardInnerX, tol)
 	assertDIPNear(t, "browser.rowIcon.X", rowIcon.X, wantCardInnerX, tol)
 	assertDIPNear(t, "browser.rowName.X", rowName.X, wantCardRowTextX, tol)
 
-	// Nested browser dir shows Back button flush left at wantContentX
+	// Nested browser dir shows Back button after brand lettering
 	w.openSourceDir("src-r2", "Cinema")
 	tt.Frame()
 	backBtn := findButtonUnclipped(t, tt, "Back")
-	assertDIPNear(t, "browser.nestedBackBtn.X", backBtn.X, wantContentX, tol)
+	assertDIPNear(t, "browser.nestedBackBtn.X", backBtn.X, wantBrowserX, tol)
 
-	// 2. Downloads view (single minimalist top bar with editorial underline tabs & borderless soft cards)
+	// 2. Downloads view inside Me page (unified Recents-standard 16:9 media card grids)
 	w.SelectNav(NavDownloads)
 	tt.Frame()
 
 	if _, exists := tt.Find("Welcome Page Title"); exists {
-		t.Fatal("did not expect redundant Welcome Page Title on Downloads")
+		t.Fatal("did not expect redundant Welcome Page Title on Me Downloads")
 	}
-	dlFirstTab := findButtonUnclipped(t, tt, "All")
-	dlActiveBar := findUnclipped(t, tt, "Downloads Filter Tabs Active Bar")
+	meLettering := findUnclipped(t, tt, "BeePlayer Brand Lettering")
+	meFirstTab := findButtonUnclipped(t, tt, "Recents")
+	meActiveBar := findUnclipped(t, tt, "Me Section Tabs Active Bar")
 	activeHdr := findUnclipped(t, tt, "Section Title Active")
-	activeCard := findUnclipped(t, tt, "Downloads Active Card")
+	activeGrid := findUnclipped(t, tt, "Downloads Active Grid")
 	dlThumb := findUnclipped(t, tt, "Download Thumb Dune: Part Two")
 	dlRowTitle := findUnclipped(t, tt, "Download Title Dune: Part Two")
 	completedHdr := findUnclipped(t, tt, "Section Title Completed")
 	completedGrid := findUnclipped(t, tt, "Downloads Completed Grid")
 	completedThumb := findUnclipped(t, tt, "Download Thumb Severance S01E01")
 	completedTitle := findUnclipped(t, tt, "Download Title Severance S01E01")
-	wantSoftCardInnerX := wantContentX + studio.CardPadX
-	assertDIPNear(t, "downloads.firstTab.X", dlFirstTab.X, wantContentX, tol)
-	assertDIPNear(t, "downloads.activeBar.X", dlActiveBar.X, wantContentX, tol)
-	if dlActiveBar.H > 4 {
-		t.Errorf("expected sleek horizontal underline active bar on Downloads (H <= 4), got H=%.1f", dlActiveBar.H)
+	assertDIPNear(t, "me.lettering.X", meLettering.X, wantContentX, tol)
+	assertDIPNear(t, "me.firstTab.X", meFirstTab.X, meLettering.X+meLettering.W+28, tol)
+	if meActiveBar.H > 4 {
+		t.Errorf("expected sleek horizontal underline active bar on Me (H <= 4), got H=%.1f", meActiveBar.H)
 	}
 	assertDIPNear(t, "downloads.activeHeader.X", activeHdr.X, wantContentX, tol)
-	assertDIPNear(t, "downloads.activeCard.X", activeCard.X, wantContentX, tol)
-	assertDIPNear(t, "downloads.activeThumb.X", dlThumb.X, wantSoftCardInnerX, tol)
-	assertDIPNear(t, "downloads.rowTitle.X", dlRowTitle.X, wantSoftCardInnerX+88+14, tol)
+	assertDIPNear(t, "downloads.activeGrid.X", activeGrid.X, wantContentX, tol)
+	assertDIPNear(t, "downloads.activeThumb.X", dlThumb.X, wantContentX, tol)
+	assertDIPNear(t, "downloads.rowTitle.X", dlRowTitle.X, wantContentX, tol)
+	assertDIPNear(t, "downloads.activeThumb.Aspect16x9", dlThumb.W/dlThumb.H, 16.0/9.0, 0.05)
 	assertDIPNear(t, "downloads.completedHeader.X", completedHdr.X, wantContentX, tol)
 	assertDIPNear(t, "downloads.completedGrid.X", completedGrid.X, wantContentX, tol)
 	assertDIPNear(t, "downloads.completedThumb.X", completedThumb.X, wantContentX, tol)
 	assertDIPNear(t, "downloads.completedTitle.X", completedTitle.X, wantContentX, tol)
+	assertDIPNear(t, "downloads.completedThumb.Aspect16x9", completedThumb.W/completedThumb.H, 16.0/9.0, 0.05)
 
 	// 3. Detail view (Full-window cover backdrop with persistent transparent sidebar + left-aligned 108 DIP rail)
 	w.OpenDetail("s-severance")
@@ -387,7 +424,7 @@ func TestWelcomeBrowserDownloadsDetailAndSearchLeftAlignment(t *testing.T) {
 	epThumb := findUnclipped(t, tt, "Episode Thumb S01E01")
 	epTitle := findUnclipped(t, tt, "Episode Title S01E01")
 	assertDIPNear(t, "detail.backBtn.X", detBack.X, wantDetailContentX, tol)
-	assertDIPNear(t, "detail.heroStage.X", heroStage.X, SidebarRailWidth, tol)
+	assertDIPNear(t, "detail.heroStage.X", heroStage.X, 0, tol)
 	assertDIPNear(t, "detail.heroTitle.X", heroTitle.X, wantDetailContentX, tol)
 	assertDIPNear(t, "detail.season1Tab.X", season1Tab.X, wantDetailContentX, tol)
 	assertDIPNear(t, "detail.epThumb.X", epThumb.X, wantDetailContentX, tol)
@@ -422,8 +459,7 @@ func TestWelcomeBrowserDownloadsDetailAndSearchLeftAlignment(t *testing.T) {
 	w.searchQuery.Set("")
 
 	// 5. Add Source Modal form fields left-alignment
-	w.openAddSourceModal()
-	w.sourceForm.kind.Set(string(SourceS3))
+	w.openAddSourceModalForKind(SourceS3)
 	tt.Frame()
 	nameInput := findUnclipped(t, tt, "Display Name")
 	endpointInput := findUnclipped(t, tt, "Endpoint URL")
@@ -574,8 +610,78 @@ func TestWebVideoGridAndDetailFullBleedAndLeftAlignment(t *testing.T) {
 	}
 	assertDIPNear(t, "detail.ambient.X", ambient.X, 0, tol)
 	assertDIPNear(t, "detail.ambient.W", ambient.W, 1080, 1.0)
-	assertDIPNear(t, "detail.heroStage.X", heroStage.X, SidebarRailWidth, tol)
-	assertDIPNear(t, "detail.heroStage.W", heroStage.W, 1080-SidebarRailWidth, 1.0)
+	assertDIPNear(t, "detail.heroStage.X", heroStage.X, 0, tol)
+	assertDIPNear(t, "detail.heroStage.W", heroStage.W, 1080, 1.0)
 
 	assertReactiveClean(t, tt)
+}
+
+func TestWelcomeHeaderBrandLetteringAllPagesAndVerticalCentering(t *testing.T) {
+	const tol float32 = 1.0
+	wantContentX := SidebarRailWidth + studio.ContentPadX
+	macTB := ui.TitleBar{Height: 52, Left: 78, Bottom: 22, ControlsLeft: 20}
+	wantRowCenterY := sidebarRailTopSpacer(macTB, false) + SidebarItemTileSize/2
+
+	cfg, hist, lib, srcs, dls := makeFullFixture(t)
+	w := New(WelcomeDeps{
+		Config:    cfg,
+		History:   hist,
+		Library:   lib,
+		Sources:   srcs,
+		Downloads: dls,
+	})
+
+	tt := ui.NewTester(w.View(), 1120, 800)
+	t.Cleanup(tt.Close)
+	tt.SetTitleBar(macTB)
+
+	// 1. Desktop: every Browse page renders BeePlayer Brand Lettering at wantContentX, vertically centered with the Home rail tile.
+	desktopPages := []struct {
+		name string
+		goFn func()
+	}{
+		{NavHome, func() { w.SelectNav(NavHome) }},
+		{NavAllMedia, func() { w.SelectNav(NavAllMedia) }},
+		{NavSources, func() { w.SelectNav(NavSources) }},
+		{NavMe, func() { w.SelectNav(NavMe) }},
+		{"browser", func() { w.OpenSource("src-r2") }},
+		{NavAbout, func() { w.SelectNav(NavAbout) }},
+	}
+	for _, tc := range desktopPages {
+		tc.goFn()
+		tt.Frame()
+		tt.Frame()
+		letter := findUnclipped(t, tt, "BeePlayer Brand Lettering")
+		assertDIPNear(t, tc.name+".lettering.X", letter.X, wantContentX, tol)
+		assertDIPNear(t, tc.name+".lettering.H", letter.H, 24, tol)
+		assertDIPNear(t, tc.name+".lettering.CenterY", letter.Y+letter.H/2, wantRowCenterY, tol)
+	}
+
+	// Empty Sources page on desktop also keeps the header vertically centered with BrandLettering.
+	wEmpty := New(WelcomeDeps{Config: cfg, History: hist})
+	ttEmpty := ui.NewTester(wEmpty.View(), 1120, 800)
+	t.Cleanup(ttEmpty.Close)
+	ttEmpty.SetTitleBar(ui.TitleBar{Height: 52, Left: 78, Bottom: 22, ControlsLeft: 20})
+	wEmpty.SelectNav(NavSources)
+	ttEmpty.Frame()
+	ttEmpty.Frame()
+	emptyLetter := findUnclipped(t, ttEmpty, "BeePlayer Brand Lettering")
+	assertDIPNear(t, "emptySources.lettering.X", emptyLetter.X, wantContentX, tol)
+	assertDIPNear(t, "emptySources.lettering.CenterY", emptyLetter.Y+emptyLetter.H/2, wantRowCenterY, tol)
+
+	// 2. Compact phone (402x874): stacked tab pages (Library/Sources/Me) place BrandLettering in the top row,
+	//    and non-stacked pages (Home/About/Browser) place BrandLettering vertically centered in the header row.
+	tt.Resize(402, 874)
+	for _, tc := range desktopPages {
+		tc.goFn()
+		tt.Frame()
+		tt.Frame()
+		letter := findUnclipped(t, tt, "BeePlayer Brand Lettering")
+		assertDIPNear(t, "compact."+tc.name+".lettering.X", letter.X, CompactPagePadXWide, tol)
+		assertDIPNear(t, "compact."+tc.name+".lettering.H", letter.H, 20, tol)
+		assertWithinViewportX(t, "compact."+tc.name+".lettering", letter, 402)
+	}
+
+	assertReactiveClean(t, tt)
+	assertReactiveClean(t, ttEmpty)
 }

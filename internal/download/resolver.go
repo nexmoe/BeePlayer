@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/nexmoe/BeePlayer/internal/library"
 )
@@ -13,12 +14,42 @@ import (
 type Resolver struct{ DB *library.DB }
 
 type Resolution struct {
+	Catalog                                       *library.CatalogPlayback
 	SourceID, RemotePath, OriginFileID, LocalPath string
+}
+
+// DetachedCopy verifies a completed download whose original source was removed.
+func (r Resolver) DetachedCopy(ctx context.Context, file library.MediaFile) (string, error) {
+	id, ok := strings.CutPrefix(file.ID, "offline:")
+	if !ok || !file.IsLocalCopy || file.SourceID != offlineSource || file.OriginFileID != "" {
+		return "", fs.ErrInvalid
+	}
+	task, err := r.DB.GetDownload(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	if task.SourceID != offlineSource || task.State != StateCompleted || task.LocalPath != file.Path {
+		return "", fs.ErrNotExist
+	}
+	valid, err := verifyCompleted(ctx, task)
+	if err != nil {
+		return "", err
+	}
+	if !valid {
+		return "", fs.ErrNotExist
+	}
+	return task.LocalPath, nil
 }
 
 // Resolve selects a completed, still-present offline copy. OriginFileID
 // remains the canonical key used to write progress even during offline playback.
 func (r Resolver) Resolve(ctx context.Context, sourceID, name, originID string) (Resolution, error) {
+	return r.ResolveRoute(ctx, sourceID, name, originID, "")
+}
+
+// ResolveRoute requires a matching copy for explicit choices. Automatic
+// playback can use any saved version of the same logical media.
+func (r Resolver) ResolveRoute(ctx context.Context, sourceID, name, originID, route string) (Resolution, error) {
 	out := Resolution{SourceID: sourceID, RemotePath: name, OriginFileID: originID}
 	if originID == "" {
 		origin, err := r.DB.FindMediaFile(ctx, sourceID, name)
@@ -40,11 +71,17 @@ func (r Resolver) Resolve(ctx context.Context, sourceID, name, originID string) 
 			return out, err
 		}
 	}
-	rows, err := r.DB.CompletedDownloads(ctx, sourceID, name, originID)
+	lookupID := originID
+	if route != "" && out.SourceID != "" && out.RemotePath != "" {
+		// The selection may have been downloaded before its first playback
+		// created the origin row, with other versions saved afterwards.
+		lookupID = ""
+	}
+	rows, err := r.DB.CompletedDownloads(ctx, out.SourceID, out.RemotePath, lookupID)
 	if err != nil {
 		return out, err
 	}
-	if len(rows) == 0 && originID != "" && out.SourceID != "" && out.RemotePath != "" {
+	if len(rows) == 0 && lookupID != "" && out.SourceID != "" && out.RemotePath != "" {
 		rows, err = r.DB.CompletedDownloads(ctx, out.SourceID, out.RemotePath, "")
 		if err != nil {
 			return out, err
@@ -52,6 +89,9 @@ func (r Resolver) Resolve(ctx context.Context, sourceID, name, originID string) 
 	}
 	checked := make(map[string]bool)
 	for _, task := range rows {
+		if route != "" && task.Route != route {
+			continue
+		}
 		checked[task.LocalPath] = true
 		valid, err := verifyCompleted(ctx, task)
 		if err != nil {
@@ -59,13 +99,16 @@ func (r Resolver) Resolve(ctx context.Context, sourceID, name, originID string) 
 		}
 		if valid {
 			out.LocalPath = task.LocalPath
+			if play, ok := task.CatalogPlayback(); ok {
+				out.Catalog = &play
+			}
 			if task.OriginFileID != "" {
 				out.OriginFileID = task.OriginFileID
 			}
 			return out, nil
 		}
 	}
-	if originID != "" {
+	if originID != "" && route == "" {
 		copies, err := r.DB.ListLocalCopies(ctx, originID)
 		if err != nil {
 			return out, err
@@ -125,7 +168,15 @@ func (m *Manager) DeleteWatched(ctx context.Context, sourceID, name, originID st
 	if err != nil {
 		return err
 	}
-	if originID != "" && sourceID != "" && name != "" {
+	if id, ok := strings.CutPrefix(originID, "offline:"); sourceID == offlineSource && ok {
+		task, err := m.db.GetDownload(ctx, id)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if err == nil && task.SourceID == offlineSource && task.State == StateCompleted && task.ParentID == "" && task.LocalPath == name {
+			rows = append(rows, task)
+		}
+	} else if originID != "" && sourceID != "" && name != "" {
 		// A transfer started before its source was indexed has no origin ID.
 		byPath, err := m.db.CompletedDownloads(ctx, sourceID, name, "")
 		if err != nil {

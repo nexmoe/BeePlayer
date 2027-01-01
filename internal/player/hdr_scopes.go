@@ -58,11 +58,6 @@ func hdrScopesOptions(mode string, video map[string]any) extman.HDRScopesOptions
 	return options
 }
 
-// RefreshHDRScopes updates the optional shader after its plugin changes state.
-func (c *Core) RefreshHDRScopes() {
-	c.syncHDRScopes()
-}
-
 func (c *Core) syncHDRScopes() {
 	p := c.mpvPrefs
 	if p == nil {
@@ -76,7 +71,7 @@ func (c *Core) syncHDRScopes() {
 	state := &p.hdrScopes
 	enabled := p.cfg.Bool(config.KeyHdrScopesEnabled)
 	if c.manager != nil && c.manager.Deps.Plugins != nil {
-		enabled = enabled && c.manager.Deps.Plugins.BuiltinEnabled(extman.HDRScopes)
+		enabled = enabled && c.manager.Deps.Plugins.Active(extman.HDRScopes)
 	}
 	if !enabled && state.path == "" {
 		return

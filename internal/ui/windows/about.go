@@ -55,6 +55,8 @@ func (w *AboutWindow) Show() *mygo.Window {
 		win.Focus()
 		return win
 	}
+	w.mu.Unlock()
+
 	win := mygo.NewWindow(mygo.WindowOptions{
 		Title:         i18n.T("win.about.title"),
 		Width:         440,
@@ -63,6 +65,7 @@ func (w *AboutWindow) Show() *mygo.Window {
 		StateKey:      "beeplayer.about",
 		Content:       ui.View(w.View),
 	})
+	w.mu.Lock()
 	w.win = win
 	w.mu.Unlock()
 

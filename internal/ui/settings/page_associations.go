@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -33,16 +34,28 @@ type AssociationsPageState struct {
 	customDescInput   *ui.Signal[string]
 	defaultStatus     *ui.Signal[map[string]bool]
 	hasPendingChanges *ui.Signal[bool]
+	applying          *ui.Signal[bool]
 
-	statusMsg  *ui.Signal[string]
-	statusTone *ui.Signal[string] // "positive", "error", "info"
+	statusMsg           *ui.Signal[string]
+	statusTone          *ui.Signal[string] // "positive", "error", "info", "registered"
+	awaitingDefaultApps bool
 
 	statusLoaded atomic.Bool
 	syncing      atomic.Bool
 }
 
+func associationSelection(cfg *config.Store) config.FileAssociationConfig {
+	assoc := config.ReadFileAssociations(cfg)
+	// On macOS an untouched selection would request a confirmation for
+	// almost the entire catalog. Keep the separate Open dialog defaults.
+	if runtime.GOOS == "darwin" && !cfg.HasOverride(config.KeyAssocExtensions) {
+		assoc.Extensions = nil
+	}
+	return assoc
+}
+
 func newAssociationsPageState(w *SettingsWindow) *AssociationsPageState {
-	assoc := config.ReadFileAssociations(w.deps.Config)
+	assoc := associationSelection(w.deps.Config)
 	as := &AssociationsPageState{
 		w:                 w,
 		filterQuery:       ui.NewSignal(""),
@@ -53,6 +66,7 @@ func newAssociationsPageState(w *SettingsWindow) *AssociationsPageState {
 		customDescInput:   ui.NewSignal(""),
 		defaultStatus:     ui.NewSignalFunc(map[string]bool{}, maps.Equal[map[string]bool, map[string]bool]),
 		hasPendingChanges: ui.NewSignal(false),
+		applying:          ui.NewSignal(false),
 		statusMsg:         ui.NewSignal(""),
 		statusTone:        ui.NewSignal("info"),
 	}
@@ -74,7 +88,7 @@ func newAssociationsPageState(w *SettingsWindow) *AssociationsPageState {
 }
 
 func (as *AssociationsPageState) reloadFromConfig() {
-	assoc := config.ReadFileAssociations(as.w.deps.Config)
+	assoc := associationSelection(as.w.deps.Config)
 	as.selectedExts.Set(slices.Clone(assoc.Extensions))
 	as.customExts.Set(slices.Clone(assoc.CustomExtensions))
 	as.openDialogRaw.Set(strings.Join(assoc.OpenDialogExtensions, ", "))
@@ -83,6 +97,26 @@ func (as *AssociationsPageState) reloadFromConfig() {
 func (as *AssociationsPageState) setStatus(msg, tone string) {
 	as.statusTone.Set(tone)
 	as.statusMsg.Set(msg)
+	if strings.TrimSpace(msg) == "" {
+		return
+	}
+	opts := studio.ToastOptions{
+		ID:    "settings.associations.status",
+		Title: msg,
+	}
+	switch tone {
+	case "positive":
+		opts.Tone = studio.ToastSuccess
+	case "error":
+		opts.Tone = studio.ToastError
+	case "registered":
+		opts.Tone = studio.ToastInfo
+		opts.ActionLabel = i18n.T("welcome.defaultPlayer.windowsAction")
+		opts.OnAction = func() { _ = as.OpenDefaultApps() }
+	default:
+		opts.Tone = studio.ToastInfo
+	}
+	as.w.showToast(opts)
 }
 
 // HasPendingChanges reports whether the user has modified extension selections
@@ -368,14 +402,21 @@ func (as *AssociationsPageState) ResetOpenDialogFilter() error {
 	return nil
 }
 
-// RefreshNow re-queries the operating system for which extensions currently default to BeePlayer.
-func (as *AssociationsPageState) RefreshNow() {
-	entries := as.allKnownExtensions(as.customExts.Peek())
+func (as *AssociationsPageState) queryDefaults(custom []config.CustomFileAssociation) map[string]bool {
+	entries := as.allKnownExtensions(custom)
 	all := make([]string, len(entries))
 	for i, e := range entries {
 		all[i] = e.Extension
 	}
-	status := platform.QueryDefaultExtensions(as.w.deps.Extras, all)
+	return platform.QueryDefaultExtensions(as.w.deps.Extras, all)
+}
+
+// RefreshNow re-queries the operating system for which extensions currently default to BeePlayer.
+func (as *AssociationsPageState) RefreshNow() {
+	as.showRefreshedDefaults(as.queryDefaults(as.customExts.Peek()))
+}
+
+func (as *AssociationsPageState) showRefreshedDefaults(status map[string]bool) {
 	as.statusLoaded.Store(true)
 	as.defaultStatus.Set(status)
 	active := 0
@@ -384,7 +425,7 @@ func (as *AssociationsPageState) RefreshNow() {
 			active++
 		}
 	}
-	as.setStatus(i18n.Tf("settings.associations.statusRefreshed", map[string]any{"active": active, "total": len(all)}), "info")
+	as.setStatus(i18n.Tf("settings.associations.statusRefreshed", map[string]any{"active": active, "total": len(status)}), "info")
 }
 
 // EnsureDefaultStatusLoaded performs a one-time background query of system default handlers when the app is ready.
@@ -392,28 +433,26 @@ func (as *AssociationsPageState) EnsureDefaultStatusLoaded() {
 	if !as.statusLoaded.CompareAndSwap(false, true) {
 		return
 	}
-	entries := as.allKnownExtensions(as.customExts.Peek())
-	all := make([]string, len(entries))
-	for i, e := range entries {
-		all[i] = e.Extension
-	}
-	dispatch := uiDispatcher()
+	custom := as.CustomExtensions()
 	go func() {
-		status := platform.QueryDefaultExtensions(as.w.deps.Extras, all)
-		dispatch(func() {
+		status := as.queryDefaults(custom)
+		as.w.postMain(func() {
 			as.defaultStatus.Set(status)
 		})
 	}()
 }
 
 // ApplyAssociations persists current choices and applies file associations with the OS.
-func (as *AssociationsPageState) ApplyAssociations() error {
-	sel := as.selectedExts.Peek()
-	custom := as.customExts.Peek()
+func (as *AssociationsPageState) ApplyAssociations() {
+	if as.applying.Peek() {
+		return
+	}
+	sel := slices.Clone(as.selectedExts.Peek())
+	custom := slices.Clone(as.customExts.Peek())
 	openExts := as.currentOpenDialogExtensions()
 	if err := as.persist(sel, custom, openExts); err != nil {
 		as.setStatus(err.Error(), "error")
-		return err
+		return
 	}
 	assoc := config.ReadFileAssociations(as.w.deps.Config)
 	// Include only custom extension metadata for extensions currently checked so unchecked custom items are not registered.
@@ -424,7 +463,7 @@ func (as *AssociationsPageState) ApplyAssociations() error {
 		}
 	}
 	req := platform.FileAssociationRequest{
-		Extensions:        slices.Clone(sel),
+		Extensions:        sel,
 		CustomExtensions:  selectedCustom,
 		IconStyle:         unifiedAssocIconStyle,
 		FolderContextMenu: assoc.FolderContextMenu,
@@ -432,29 +471,45 @@ func (as *AssociationsPageState) ApplyAssociations() error {
 		ShowPlayMenu:      assoc.ShowPlayMenu,
 		AutoPlay:          assoc.AutoPlay,
 	}
-	err := platform.ApplyFileAssociations(as.w.deps.Extras, req)
-	entries := as.allKnownExtensions(custom)
-	all := make([]string, len(entries))
-	for i, e := range entries {
-		all[i] = e.Extension
-	}
-	as.statusLoaded.Store(true)
-	as.defaultStatus.Set(platform.QueryDefaultExtensions(as.w.deps.Extras, all))
-
-	if err != nil {
-		if errors.Is(err, platform.ErrUserActionRequired) {
-			_ = as.w.deps.Config.Set(config.KeyDismissDefaultPlayerPrompt, true)
-			as.hasPendingChanges.Set(false)
-			as.setStatus(i18n.T("settings.associations.statusDefaultAppsOpened"), "info")
-			return err
-		}
-		as.setStatus(err.Error(), "error")
-		return err
-	}
-	_ = as.w.deps.Config.Set(config.KeyDismissDefaultPlayerPrompt, true)
-	as.hasPendingChanges.Set(false)
-	as.setStatus(i18n.Tf("settings.associations.statusApplied", map[string]any{"count": len(sel)}), "positive")
-	return nil
+	as.applying.Set(true)
+	as.setStatus(i18n.T("welcome.defaultPlayer.applying"), "info")
+	go func() {
+		err := platform.ApplyFileAssociations(as.w.deps.Extras, req)
+		status := as.queryDefaults(custom)
+		as.w.postMain(func() {
+			as.applying.Set(false)
+			as.statusLoaded.Store(true)
+			as.defaultStatus.Set(status)
+			switch {
+			case errors.Is(err, platform.ErrAssociationCancelled):
+				as.setStatus(i18n.T("settings.associations.statusStopped"), "info")
+			case err != nil && !errors.Is(err, platform.ErrUserActionRequired):
+				as.setStatus(err.Error(), "error")
+			default:
+				if slices.Equal(sel, as.selectedExts.Peek()) && slices.Equal(custom, as.customExts.Peek()) {
+					as.hasPendingChanges.Set(false)
+				}
+				if runtime.GOOS == "windows" || errors.Is(err, platform.ErrUserActionRequired) {
+					active := 0
+					for _, ext := range sel {
+						if status[ext] {
+							active++
+						}
+					}
+					if active < len(sel) {
+						as.setStatus(i18n.Tf("settings.associations.statusRegistered", map[string]any{
+							"active": active, "total": len(sel),
+						}), "registered")
+						return
+					}
+				}
+				if len(sel) > 0 {
+					_ = as.w.deps.Config.Set(config.KeyDismissDefaultPlayerPrompt, true)
+				}
+				as.setStatus(i18n.Tf("settings.associations.statusApplied", map[string]any{"count": len(sel)}), "positive")
+			}
+		})
+	}()
 }
 
 // RebuildIconCache asks the OS to refresh file type icon caches.
@@ -473,6 +528,7 @@ func (as *AssociationsPageState) OpenDefaultApps() error {
 		as.setStatus(err.Error(), "error")
 		return err
 	}
+	as.awaitingDefaultApps = true
 	as.setStatus(i18n.T("settings.associations.statusOpenedDefaultApps"), "info")
 	return nil
 }
@@ -503,6 +559,10 @@ func assocGhostActionStyle(colors func() kubaiColors) s.Attr {
 func (w *SettingsWindow) buildPageAssociations() *Page {
 	cfg := w.deps.Config
 	as := w.assocState
+	formatsDesc := i18n.T("settings.associations.formatsDesc")
+	if runtime.GOOS == "darwin" {
+		formatsDesc = i18n.T("settings.associations.macFormatsDesc")
+	}
 
 	return &Page{
 		ID:              PageAssociations,
@@ -518,7 +578,7 @@ func (w *SettingsWindow) buildPageAssociations() *Page {
 				Items: []*Item{
 					// Card 1: Self-contained Associated formats picker + anchored Apply footer
 					CustomRow(i18n.T("settings.associations.formatsTitle"),
-						i18n.T("settings.associations.formatsDesc"),
+						formatsDesc,
 						func(rc *renderCtx) { w.renderAssocFormatSelector(rc, as) },
 						"file associations", "extensions", "formats", "video", "audio", "subtitles", "playlists", "default app", "apply",
 					).WithIcon("file-code").WithFullWidth(),
@@ -627,6 +687,17 @@ func (w *SettingsWindow) buildPageAssociations() *Page {
 }
 
 func (w *SettingsWindow) renderAssocFormatSelector(rc *renderCtx, as *AssociationsPageState) {
+	active := ui.Current().WindowActive()
+	ui.Effect(func() {
+		if active.Get() && as.awaitingDefaultApps {
+			as.awaitingDefaultApps = false
+			custom := as.CustomExtensions()
+			go func() {
+				status := as.queryDefaults(custom)
+				as.w.postMain(func() { as.showRefreshedDefaults(status) })
+			}()
+		}
+	})
 	ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 		// Top toolbar: Home-style borderless capsule filter input + quiet ghost actions
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
@@ -981,66 +1052,10 @@ func (w *SettingsWindow) renderAssocFormatSelector(rc *renderCtx, as *Associatio
 			// Right primary CTA
 			ui.PrimaryButton(i18n.T("settings.associations.applyBtn")).
 				Style(kubaiPrimaryBtnStyle(rc.sc), s.NoShrink(true)).
-				OnClick(func() { _ = as.ApplyAssociations() })
-		})
-
-		// Dismissible result feedback banner directly inside Card 1 footer
-		ui.Show(func() bool { return as.statusMsg.Get() != "" }, func() {
-			ui.Row().
-				Label("Associations Status Banner").
-				Style(
-					s.Width(s.Fill),
-					s.Padding(9, 12),
-					s.Radius(8),
-					s.BorderWidth(1),
-					s.Align(s.Center),
-					s.Gap(10),
-					s.Dynamic(func() s.Attr {
-						sc := rc.sc()
-						switch as.statusTone.Get() {
-						case "positive":
-							return s.Of(s.Background(sc.positive.Alpha(0.10)), s.BorderColor(sc.positive.Alpha(0.32)))
-						case "error":
-							return s.Of(s.Background(sc.danger.Alpha(0.10)), s.BorderColor(sc.danger.Alpha(0.32)))
-						default:
-							return s.Of(s.Background(sc.brand.Alpha(0.10)), s.BorderColor(sc.brand.Alpha(0.30)))
-						}
-					}),
-				).Children(func() {
-				ui.Text(as.statusMsg).Style(
-					s.Grow(1),
-					s.MinWidth(0),
-					s.FontSize(12),
-					s.FontWeight(s.Medium),
-					s.Dynamic(func() s.Attr {
-						sc := rc.sc()
-						switch as.statusTone.Get() {
-						case "positive":
-							return s.TextColor(sc.positive)
-						case "error":
-							return s.TextColor(sc.danger)
-						default:
-							return s.TextColor(sc.brand)
-						}
-					}),
-				)
-				ui.ButtonBase().
-					Label(i18n.T("settings.associations.dismissStatus")).
-					OnClick(func() { as.statusMsg.Set("") }).
-					Style(
-						s.Width(20),
-						s.Height(20),
-						s.Radius(10),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-						s.Cursor(s.CursorPointer),
-						s.Dynamic(func() s.Attr {
-							return s.Hover(s.Background(rc.sc().hoverBg))
-						}),
-					).Children(func() {
-					kubaiLineIconView("circle-x", 14, 1.75, kubaiSubtleIconColor)
-				})
-			})
+				Disabled(func() bool {
+					return as.applying.Get() || (runtime.GOOS == "darwin" && len(as.selectedExts.Get()) == 0)
+				}).
+				OnClick(as.ApplyAssociations)
 		})
 	})
 }

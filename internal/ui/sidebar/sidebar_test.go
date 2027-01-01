@@ -557,7 +557,7 @@ func TestSidebarRenderAllPanesAndInteractions(t *testing.T) {
 
 		// Create a real temp plugin dir with a sidebarTab plugin for Plugins pane testing.
 		plugDir := t.TempDir()
-		bundleDir := filepath.Join(plugDir, "demo.iinaplugin")
+		bundleDir := filepath.Join(plugDir, "demo.beeplugin")
 		if err := os.MkdirAll(bundleDir, 0o755); err != nil {
 			t.Fatal(err)
 		}

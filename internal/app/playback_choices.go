@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nexmoe/BeePlayer/internal/library"
+	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/vfs"
 )
@@ -15,6 +16,7 @@ import (
 // Even a switch back to automatic must resolve a new direct stream. A failed
 // resolver must not replace the current file with a generic VFS fallback.
 type manualSourceKey struct{}
+type indexedSourceSelectionKey struct{}
 
 type playbackTarget struct {
 	ep   vfs.CatalogEpisode
@@ -23,8 +25,9 @@ type playbackTarget struct {
 
 // Manual choices come from the episode's declared sites, not just the small
 // subset of same-language streams that passed automatic failover checks.
-func (a *Application) bindPlaybackChoices(ctx context.Context, ps *vfs.PluginSource, file library.MediaFile, choice string, routes *player.SourceRoutes) *player.SourceRoutes {
+func (a *Application) bindPlaybackChoices(ctx context.Context, ps *vfs.PluginSource, file library.MediaFile, choice string, routes *player.SourceRoutes, startupSites []string) *player.SourceRoutes {
 	session, _ := ctx.Value(catalogSessionKey{}).(*catalogPlaybackSession)
+	selectionForIndexed, _ := ctx.Value(indexedSourceSelectionKey{}).(*playbackSelection)
 	play, _ := ctx.Value(catalogPlaybackKey{}).(*library.CatalogPlayback)
 	var current vfs.CatalogEpisode
 	var versions []vfs.CatalogEpisode
@@ -32,7 +35,7 @@ func (a *Application) bindPlaybackChoices(ctx context.Context, ps *vfs.PluginSou
 		if play.Record.Card.Live {
 			return routes
 		}
-		current = play.Episode
+		current = session.withLiveSites(a, play.Episode)
 		versions = []vfs.CatalogEpisode{current}
 		// A movie can have several editions, each with its own set of sites.
 		// Never offer a different episode of a series as a route.
@@ -47,7 +50,14 @@ func (a *Application) bindPlaybackChoices(ctx context.Context, ps *vfs.PluginSou
 	var selected string
 	targets := make(map[string]playbackTarget)
 	for i, ep := range versions {
-		for _, site := range ep.Sources {
+		sites := ep.Sources
+		if ep.Path == current.Path {
+			ep, sites = current, current.Sources
+			if len(sites) == 0 {
+				sites = startupSites
+			}
+		}
+		for _, site := range sites {
 			id, label := site, site
 			if len(versions) > 1 {
 				id = strconv.Itoa(i) + "/" + site
@@ -70,7 +80,11 @@ func (a *Application) bindPlaybackChoices(ctx context.Context, ps *vfs.PluginSou
 	}
 	// Keep probing independent of switching. Resolve only this playing file's
 	// declared targets, even if the welcome page has evicted the series.
-	routes.WithProbe(func(ctx context.Context, report player.SourceReport, recommend func(string, string)) {
+	rows := make(sourceRows, len(options))
+	for id, target := range targets {
+		rows.add(id, target.ep.Path, target.site)
+	}
+	measure := func(ctx context.Context, report player.SourceReport) {
 		valid := func() bool {
 			if p, ok := a.VFSRegistry.Get(file.SourceID); !ok || p != ps {
 				return false
@@ -81,40 +95,71 @@ func (a *Application) bindPlaybackChoices(ctx context.Context, ps *vfs.PluginSou
 			}
 			return true
 		}
-		// A smart stream is already playing. When pinned, preview the
-		// provider's automatic selection without changing playback or history.
-		label := routes.Status().Label
-		if selected != "" || label == "" {
-			label = ""
-			if valid() {
-				preview, done := context.WithTimeout(context.WithValue(ctx, playbackAlternativesKey{}, true), 10*time.Second)
-				if stream, err := ps.ResolvePlaybackStream(preview, current.Path); err == nil && stream.Direct {
-					label = ps.PreviewPlaybackSource(preview, stream)
-				}
-				done()
+		// The active site remains visible as playback status. Recommend only
+		// after the current menu's measurements finish, even in automatic mode.
+		var eligible map[string]vfs.PluginStream
+		var primary vfs.PluginStream
+		if valid() {
+			preview, done := context.WithTimeout(context.WithValue(ctx, playbackAlternativesKey{}, true), 10*time.Second)
+			if session != nil {
+				preview = session.withEpisode(preview, current, "")
 			}
+			if stream, err := ps.ResolvePlaybackStream(preview, current.Path); err == nil && stream.Direct {
+				primary = a.enrichPlaybackAlternatives(preview, ps, current.Path, stream)
+				eligible = automaticStreams(primary)
+			}
+			done()
 		}
-		preferred := ""
 		probes := make([]streamProbe, 0, len(options))
 		for _, option := range options {
 			target := targets[option.ID]
-			if target.ep.Path == current.Path && target.site == label {
-				preferred = option.ID
-			}
-			probes = append(probes, streamProbe{id: option.ID, resolve: func(ctx context.Context) (*vfs.PluginSource, vfs.PluginStream, error) {
+			probes = append(probes, streamProbe{id: option.ID, eligible: func(_ *vfs.PluginSource, stream vfs.PluginStream) bool {
+				_, known := eligible[target.site]
+				return target.ep.Path == current.Path && (known || session != nil && latePlaybackAlternative(primary, stream, target.site))
+			}, resolve: func(ctx context.Context) (*vfs.PluginSource, vfs.PluginStream, error) {
 				if !valid() {
 					return nil, vfs.PluginStream{}, fs.ErrClosed
+				}
+				if stream, ok := eligible[target.site]; ok && target.ep.Path == current.Path && !stream.Expired() {
+					return ps, stream, nil
+				}
+				if len(target.ep.Sources) == 0 {
+					return nil, vfs.PluginStream{}, fs.ErrNotExist
 				}
 				stream, err := ps.ResolvePlaybackStream(context.WithValue(ctx, playbackSourceKey{}, target.site), target.ep.Path)
 				return ps, stream, err
 			}})
-			if option.ID == preferred {
-				i := len(probes) - 1
-				probes[0], probes[i] = probes[i], probes[0]
+		}
+		probeStreams(ctx, probes, true, func(id string, size model.StreamSize, network model.StreamNetworkSample) {
+			target := targets[id]
+			if target.site == primary.SourceLabel && target.ep.Path == current.Path {
+				report("", size, network)
+			}
+			report(id, size, network)
+		})
+	}
+	routes.WithProbe(func(ctx context.Context, report player.SourceReport, recommend func(string, string)) {
+		measured := make(map[string]model.StreamRank)
+		a.compareSources(ctx, ps, current.Path, rows, measure, func(id string, size model.StreamSize, network model.StreamNetworkSample) {
+			if !network.ManualOnly && network.BytesPerSecond > 0 {
+				measured[id] = network.RankWithSize(size)
+			}
+			report(id, size, network)
+		})
+		var eligible []string
+		for _, option := range options {
+			if _, ok := measured[option.ID]; ok {
+				eligible = append(eligible, option.ID)
 			}
 		}
-		recommend(preferred, label)
-		probeStreams(ctx, probes, true, report)
+		model.SortStreamRanks(eligible, func(id string) model.StreamRank { return measured[id] })
+		var best string
+		if len(eligible) != 0 {
+			best = eligible[0]
+		}
+		if ctx.Err() == nil {
+			recommend(best, targets[best].site)
+		}
 	})
 	return routes.WithChoices(options, selected, func(ctx context.Context, id string) (player.TrackedMedia, error) {
 		if p, ok := a.VFSRegistry.Get(file.SourceID); !ok || p != ps {
@@ -127,12 +172,22 @@ func (a *Application) bindPlaybackChoices(ctx context.Context, ps *vfs.PluginSou
 			return player.TrackedMedia{}, fs.ErrInvalid
 		}
 		ctx = context.WithValue(ctx, manualSourceKey{}, true)
+		choice := sourceChoice{site: target.site, pinned: id != "", sourceID: file.SourceID, episode: target.ep}
+		selection := selectionForIndexed
+		var next player.TrackedMedia
+		var err error
 		if session == nil {
-			return a.buildTrackedMedia(context.WithValue(ctx, playbackSourceKey{}, target.site), file)
+			// The worker request has its own context. Carry forward the
+			// selection shared by this indexed playback's queue.
+			ctx = context.WithValue(choice.playbackContext(ctx), indexedSourceSelectionKey{}, selectionForIndexed)
+			next, err = a.buildTrackedMedia(ctx, file)
+		} else {
+			choice.view = &session.view
+			selection = session.selection
+			next, err = session.resolve(ctx, a, target.ep, target.site)
 		}
-		next, err := session.resolve(ctx, a, target.ep, target.site)
 		if err == nil && next.Routes != nil {
-			next.Routes.OnSelected(func() { session.selectSource(target.site) })
+			next.Routes.OnSelected(func() { selection.set(choice) })
 		}
 		return next, err
 	})

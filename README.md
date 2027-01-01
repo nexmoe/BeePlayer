@@ -1,10 +1,12 @@
 # BeePlayer
 
-BeePlayer is an in-progress cross-platform Go and MyGo rewrite of IINA, using libmpv for playback and moejs for the native BeePlayer plugin runtime. The project separates preferences, mpv, rendering, player state, plugins, IPC, platform support and native UI controllers under `internal/`.
+BeePlayer is a cross-platform media player built with Go and MyGo, using libmpv for playback and moejs for the native BeePlayer plugin runtime. The project separates preferences, mpv, rendering, player state, plugins, IPC, platform support and native UI controllers under `internal/`.
 
-Application integration is still in progress: the desktop lifecycle and basic playback wiring exist, but plugin UI hosts and some application actions are not yet integrated. The current build is not a complete IINA replacement.
+Application integration is still in progress: the desktop lifecycle and basic playback wiring exist, but plugin UI hosts and some application actions are not yet integrated.
 
-BeePlayer's ten native source adapters are available as soon as the app opens, including for sources saved in older versions. The Sources page also shows source plugins available to install. Choosing one installs or enables it on demand and continues to its configuration or saved source. The plugin store also offers downloadable extensions such as the yt-dlp resolver and HDR scopes.
+Local folders and standard network sources are available out of the box. Install media server connectors, the yt-dlp Resolver, and HDR Analysis Scopes under **Settings → Plugins**. Open **Installed** and select the gear on **yt-dlp Resolver** to check the executable version, download an update, specify a custom path or edit playback options. The plugin uses mpv’s ytdl hook when available. On builds without the hook, it can resolve web pages to a single playable stream after a direct open fails.
+
+Home and detail pages can show movie and series title artwork. With TMDB configured, BeePlayer looks for a logo in your app language, then English, then an untagged logo. To use your own artwork, put `clearlogo.png` in the movie or series folder, or place `City-clearlogo.png` beside `City.mkv`, and rescan. Local artwork takes priority. WebP also works.
 
 Developers can package a plugin with `beeplayer-plugin pack`. Use a BeePlayer API manifest, `beeplayer` in scripts, and `window.beeplayer` in WebViews. Declare locale catalogs for translated manifest, settings, and source labels. See the [plugin development guide](skills/beeplayer-plugin-dev/SKILL.md).
 
@@ -27,12 +29,14 @@ binary. See [the release and store instructions](THIRD_PARTY_LICENSES.md#release
 for verified release libraries.
 
 ```sh
-GOPROXY=https://goproxy.cn,direct CGO_ENABLED=0 go run ./cmd/beeplayer
+GOPROXY=https://goproxy.cn,direct CGO_ENABLED=0 go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.15 dev
 GOPROXY=https://goproxy.cn,direct CGO_ENABLED=0 go run ./cmd/beeplayer-cli --help
 GOPROXY=https://goproxy.cn,direct CGO_ENABLED=0 go run ./cmd/beeplayer-plugin --help
 GOPROXY=https://goproxy.cn,direct CGO_ENABLED=0 go test ./...
 GOPROXY=https://goproxy.cn,direct CGO_ENABLED=0 go vet ./...
 ```
+
+MyGo launches **BeePlayer Dev** with its own settings, library, plugins, cache, and IPC endpoint so it can run alongside the installed app. To point `beeplayer-cli` or `beeplayer-plugin` at the running development app, set `MYGO_ENV=development` for that command.
 
 `beeplayer-cli` sends media and mpv options to the running app over its per-user IPC endpoint, starting a sibling BeePlayer executable when necessary. BeePlayer's desktop MCP server uses Streamable HTTP and is enabled by default. Copy its connection configuration in Settings → AI Assistant → MCP. The plugin CLI checks, tests, loads and watches development directories.
 

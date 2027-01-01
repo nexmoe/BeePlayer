@@ -3,6 +3,8 @@ package welcome
 import (
 	"context"
 	"errors"
+	"fmt"
+	"image"
 	"strings"
 	"time"
 
@@ -30,6 +32,7 @@ const (
 	NavVideos       = "library-videos"
 	NavFavorites    = "library-favorites"
 	NavSources      = "sources"
+	NavMe           = "me"
 	NavDownloads    = "downloads"
 	NavSettings     = "settings"
 	NavAbout        = "about"
@@ -120,6 +123,7 @@ const (
 	SourceJellyfin = vfs.SourceJellyfin
 	SourceEmby     = vfs.SourceEmby
 	SourcePlex     = vfs.SourcePlex
+	SourceFnOS     = vfs.SourceFnOS
 	SourcePlugin   = vfs.SourcePlugin
 )
 
@@ -195,16 +199,16 @@ const (
 	FilterHDR       LibraryFilter = "hdr"
 )
 
-// DownloadsFilter filters the Offline Downloads view.
-type DownloadsFilter string
+// MeTab selects the active section inside the unified Me ("我的") page.
+type MeTab string
 
 const (
-	DownloadsFilterAll     DownloadsFilter = "all"
-	DownloadsFilterOffline DownloadsFilter = "offline"
-	DownloadsFilterActive  DownloadsFilter = "active"
+	MeTabRecents   MeTab = "recents"
+	MeTabFavorites MeTab = "favorites"
+	MeTabDownloads MeTab = "downloads"
 )
 
-// RecentsFilter filters the Recents & History page.
+// RecentsFilter filters the Recents & History section.
 type RecentsFilter string
 
 const (
@@ -226,34 +230,63 @@ const (
 	SourcesFilterIssue  SourcesFilter = "issue"
 )
 
+// ActivePlaybackDevice describes one device currently playing a media item.
+type ActivePlaybackDevice struct {
+	DeviceID        string
+	DeviceName      string
+	Platform        string
+	IsCurrentDevice bool
+	UpdatedAt       time.Time
+}
+
+// ActivePlaybackSession describes an active local or cloud-synced playback session.
+type ActivePlaybackSession struct {
+	MediaKey        string
+	MediaID         string
+	EpisodeID       string
+	URL             string
+	LocalPath       string
+	Title           string
+	Position        time.Duration
+	Duration        time.Duration
+	DeviceID        string
+	DeviceName      string
+	Platform        string
+	IsCurrentDevice bool
+	UpdatedAt       time.Time
+}
+
 // ContinueItem represents a unified Continue Watching / Next Up 16:9 card
 // across local unfinished files, network streams, and library movies/episodes.
 type ContinueItem struct {
-	ID           string
-	MediaID      string
-	EpisodeID    string
-	SeasonNum    int
-	EpisodeNum   int
-	Title        string
-	Subtitle     string
-	URL          string
-	LocalPath    string
-	SourceID     string
-	SourceName   string
-	SourceKind   SourceKind
-	SourceBadge  string
-	PosterKey    string
-	BackdropKey  string
-	Position     time.Duration
-	Duration     time.Duration
-	Remaining    time.Duration
-	LastPlayedAt time.Time
-	IsLocal      bool
-	IsNetwork    bool
-	IsOffline    bool
-	IsNextUp     bool
-	EpisodeCode  string
-	Tags         []string
+	ID               string
+	MediaID          string
+	EpisodeID        string
+	SeasonNum        int
+	EpisodeNum       int
+	Title            string
+	Subtitle         string
+	URL              string
+	LocalPath        string
+	SourceID         string
+	SourceName       string
+	SourceKind       SourceKind
+	SourceBadge      string
+	PosterKey        string
+	BackdropKey      string
+	Position         time.Duration
+	Duration         time.Duration
+	Remaining        time.Duration
+	LastPlayedAt     time.Time
+	IsLocal          bool
+	IsNetwork        bool
+	IsOffline        bool
+	IsNextUp         bool
+	IsPlaying        bool
+	PlayingDevices   []ActivePlaybackDevice
+	PlayingUpdatedAt time.Time
+	EpisodeCode      string
+	Tags             []string
 }
 
 // ProgressRatio returns the normalized playback ratio in [0, 1].
@@ -268,6 +301,48 @@ func (c ContinueItem) ProgressRatio() float32 {
 	return r
 }
 
+// PlayingDeviceSummary returns the display name of the primary playing device
+// (or "<device> +N" when multiple devices are playing the same item).
+func (c ContinueItem) PlayingDeviceSummary() string {
+	names := c.playingDeviceNames()
+	if len(names) == 0 {
+		return ""
+	}
+	if len(names) == 1 {
+		return names[0]
+	}
+	return fmt.Sprintf("%s +%d", names[0], len(names)-1)
+}
+
+// PlayingDeviceNames returns all distinct non-empty playing device names in
+// priority order (current device first, then most recently active).
+func (c ContinueItem) PlayingDeviceNames() []string {
+	return c.playingDeviceNames()
+}
+
+func (c ContinueItem) playingDeviceNames() []string {
+	if len(c.PlayingDevices) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(c.PlayingDevices))
+	out := make([]string, 0, len(c.PlayingDevices))
+	for _, d := range c.PlayingDevices {
+		name := strings.TrimSpace(d.DeviceName)
+		if name == "" {
+			name = strings.TrimSpace(d.DeviceID)
+		}
+		if name == "" {
+			continue
+		}
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		seen[name] = struct{}{}
+		out = append(out, name)
+	}
+	return out
+}
+
 // MediaRating represents a single source rating (e.g. Douban, IMDb, Rotten Tomatoes, Metacritic, TMDB, Bangumi).
 type MediaRating struct {
 	Source string
@@ -279,10 +354,13 @@ type MediaRating struct {
 
 // MediaCard represents one media library card (2:3 movie/series poster or 16:9 web video).
 type MediaCard struct {
+	WorkID          string `json:"-"` // Internal identity shared by persisted catalog and indexed entries.
 	CatalogItemID   string // Opaque provider ID, used only with the matching source revision.
 	CatalogRevision uint64
-	Subtitle        string // Optional display text supplied by a catalog, separate from technical badges.
-	CatalogID       string // Stable host ID shared by indexed and on-demand representations.
+	CatalogTitle    string    `json:"-"` // Original listing before localized work projection.
+	LastPlayedAt    time.Time `json:"-"`
+	Subtitle        string    // Optional display text supplied by a catalog, separate from technical badges.
+	CatalogID       string    // Stable host ID shared by indexed and on-demand representations.
 	ExternalIDs     map[string]string
 	MultipleSources bool
 	PluginLibrary   *vfs.PluginClassification
@@ -304,6 +382,7 @@ type MediaCard struct {
 	Ratings         []MediaRating
 	PosterKey       string
 	BackdropKey     string
+	LogoKey         string // Transparent, localized movie or series wordmark.
 	SourceID        string
 	SourceName      string
 	Tags            []string // e.g. "4K", "DV", "HDR10+", "HDR"
@@ -377,24 +456,29 @@ type CastMember struct {
 
 // MediaVersion represents one playable file version of a movie or episode.
 type MediaVersion struct {
-	ID          string
-	Label       string
-	Path        string
-	SourceID    string
-	SourceName  string
-	SourceKind  SourceKind
-	Size        int64
-	Duration    time.Duration
-	VideoCodec  string
-	AudioCodec  string
-	Resolution  string
-	HDRFormat   string
-	IsLocalCopy bool
-	PlayURL     string
+	Automatic     bool // Provider-selected route within this edition.
+	ID            string
+	Label         string
+	Path          string
+	SourceID      string
+	SourceName    string
+	SourceKind    SourceKind
+	Size          int64
+	Duration      time.Duration
+	VideoCodec    string
+	AudioCodec    string
+	Resolution    string
+	HDRFormat     string
+	IsLocalCopy   bool
+	OfflineTaskID string
+	IsDownloading bool
+	PlayURL       string
 }
 
 // Episode represents a single TV show episode in a season list.
 type Episode struct {
+	Special       bool
+	unavailable   bool
 	Versions      []MediaVersion
 	ID            string
 	SeasonNum     int
@@ -420,58 +504,67 @@ type Episode struct {
 
 // Season groups episodes for a TV series with optional season-specific metadata.
 type Season struct {
-	Number        int
-	Title         string // Tab label (e.g. "Season 1", or empty for localized "Season N")
-	DisplayTitle  string // Distinct season title or arc name for hero display
-	OriginalTitle string
-	Year          int
-	AirDate       string
-	Overview      string
-	PosterKey     string
-	BackdropKey   string
-	Rating        float64
-	Ratings       []MediaRating
-	Genres        []string
-	Status        string
-	Countries     []string
-	Runtime       time.Duration
-	Directors     []string
-	Cast          []string
-	CastMembers   []CastMember
-	ExternalIDs   map[string]string
-	Episodes      []Episode
+	CombinedParts       bool
+	UnavailableSpecials []vfs.CatalogSpecial
+	Number              int
+	Title               string // Tab label (e.g. "Season 1", or empty for localized "Season N")
+	DisplayTitle        string // Distinct season title or arc name for hero display
+	OriginalTitle       string
+	Year                int
+	AirDate             string
+	Overview            string
+	PosterKey           string
+	BackdropKey         string
+	Rating              float64
+	Ratings             []MediaRating
+	Genres              []string
+	Status              string
+	Countries           []string
+	Runtime             time.Duration
+	Directors           []string
+	Cast                []string
+	CastMembers         []CastMember
+	ExternalIDs         map[string]string
+	EpisodeCount        int    // Optional known episode count before lazy-loading episodes
+	CatalogUnloaded     bool   // True when episodes for this catalog season have not been fetched yet
+	NextCursor          string // Optional per-season pagination cursor
+	UnavailableReason   string // Optional per-season unavailable reason
+	Episodes            []Episode
 }
 
 // MediaDetail holds the full detail view model for a movie or TV series.
 type MediaDetail struct {
 	MediaCard
-	ScrapeState   DetailScrapeState
-	Overview      string
-	Tagline       string
-	Genres        []string
-	Status        string
-	Countries     []string
-	Directors     []string
-	Cast          []string
-	CastMembers   []CastMember
-	Runtime       time.Duration
-	Position      time.Duration
-	FileSize      int64
-	SourceKind    SourceKind
-	CodecSummary  string
-	Resolution    string
-	HDRFormat     string
-	AudioFormat   string
-	Versions      []MediaVersion
-	Seasons       []Season
-	ResumeEpisode *Episode // Latest catalog episode, which may be outside the loaded pages.
-	Stills        []string
-	ScrapeLocked  bool
-	ExternalIDs   map[string]string
-	IsOffline     bool
-	IsDownloading bool
-	OfflineTaskID string
-	RemotePath    string
+	CatalogCached        bool // Complete episode list for this active source and resume target.
+	CatalogStale         bool // Usable snapshot eligible for a background refresh.
+	CatalogDefaultSeason int
+	ScrapeState          DetailScrapeState
+	Overview             string
+	Tagline              string
+	Genres               []string
+	Status               string
+	Countries            []string
+	Directors            []string
+	Cast                 []string
+	CastMembers          []CastMember
+	Runtime              time.Duration
+	Position             time.Duration
+	FileSize             int64
+	SourceKind           SourceKind
+	CodecSummary         string
+	Resolution           string
+	HDRFormat            string
+	AudioFormat          string
+	Versions             []MediaVersion
+	Seasons              []Season
+	ResumeEpisode        *Episode // Latest catalog episode, which may be outside the loaded pages.
+	Stills               []string
+	ScrapeLocked         bool
+	ExternalIDs          map[string]string
+	IsOffline            bool
+	IsDownloading        bool
+	OfflineTaskID        string
+	RemotePath           string
 }
 
 type SourceConfig = vfs.SourceConfig
@@ -526,8 +619,8 @@ type PluginFieldCondition struct {
 
 // PluginSourceSchema describes a custom source protocol contributed by a plugin.
 type PluginSourceSchema struct {
-	NeedsSetup  bool `json:"-"`
 	ProviderKey string
+	Category    string
 	DefaultName string
 	PluginID    string
 	Label       string
@@ -593,6 +686,7 @@ type BrowserEntry struct {
 
 // DownloadTaskView represents one offline download task in the Downloads view.
 type DownloadTaskView struct {
+	Route            string
 	ID               string
 	Title            string
 	Subtitle         string
@@ -652,27 +746,34 @@ type ScraperStatusView struct {
 	PendingMovieSeries    int
 }
 
-// HistoryMetadata holds scraped library metadata resolved for a local/history entry.
+// HistoryMetadata holds library metadata resolved for a playback history entry.
 type HistoryMetadata struct {
-	MediaID     string
-	EpisodeID   string
-	Title       string
-	Subtitle    string
-	SeasonNum   int
-	EpisodeNum  int
-	EpisodeCode string
-	PosterKey   string
-	BackdropKey string
-	SourceID    string
-	SourceName  string
-	SourceKind  SourceKind
-	PlayURL     string
+	MediaID          string
+	EpisodeID        string
+	Title            string
+	Subtitle         string
+	SeasonNum        int
+	EpisodeNum       int
+	EpisodeCode      string
+	PosterKey        string
+	BackdropKey      string
+	SourceID         string
+	SourceName       string
+	SourceKind       SourceKind
+	PlayURL          string
+	HideFromContinue bool
 }
 
 // HistoryMetadataProvider is an optional interface implemented by LibraryProvider
-// to enrich local playback history entries with scraped library metadata.
+// to enrich playback history entries with library metadata.
 type HistoryMetadataProvider interface {
 	ResolveHistoryMetadata(urls []string) map[string]HistoryMetadata
+}
+
+// ActivePlaybackProvider is an optional interface implemented by LibraryProvider
+// to expose active local and cloud-synced playback sessions.
+type ActivePlaybackProvider interface {
+	ActivePlaybacks() []ActivePlaybackSession
 }
 
 // LibraryProvider supplies poster wall media items, continue watching, details, and mutations.
@@ -727,6 +828,12 @@ type splitFileSearcher interface {
 	SearchPluginFiles(ctx context.Context, query string, local []BrowserEntry) []BrowserEntry
 }
 
+// MediaDownloadProvider validates an exact playback route off the UI thread.
+type MediaDownloadProvider interface {
+	CanDownload(ctx context.Context, playURL, sourceID, remotePath string) bool
+	EnqueueMedia(ctx context.Context, playURL, sourceID, remotePath, title string) error
+}
+
 // DownloadProvider supplies offline download task listing and controls.
 type DownloadProvider interface {
 	ListTasks() []DownloadTaskView
@@ -739,10 +846,16 @@ type DownloadProvider interface {
 	Subscribe(fn func()) func()
 }
 
+// QuickVideoFormats are the individual choices offered on macOS and the
+// common defaults we check before showing the Home prompt.
+var QuickVideoFormats = []string{"mp4", "mkv", "mov"}
+
 // DefaultPlayerProvider checks and registers BeePlayer as the OS default video player.
 type DefaultPlayerProvider interface {
-	IsDefaultVideoPlayer() bool
-	SetAsDefaultVideoPlayer() error
+	DefaultVideoFormats() (active []string, total int)
+	OpenDefaultAppsSettings() error
+	// An empty extension requests the platform's general video setup.
+	SetAsDefaultVideoPlayer(ext string) error
 }
 
 // WelcomeActions binds window-level player and OS actions for WelcomeWindow.
@@ -755,10 +868,8 @@ type WelcomeActions struct {
 	OpenExternalURL    func(rawURL string)
 	PlayFiles          func(paths []string)
 	PlayURL            func(rawURL string)
-	// LaunchPlayback reports completion on the UI thread after opening the player or failing.
-	LaunchPlayback func(rawURL string, done func(error))
-	RevealFile     func(path string)
-	ChooseFolder   func() (string, bool)
+	RevealFile         func(path string)
+	ChooseFolder       func() (string, bool)
 }
 
 type DetailSection struct {
@@ -793,6 +904,8 @@ type WelcomeDeps struct {
 	PosterLoader      func(ctx context.Context, entry model.HistoryEntry) (model.Thumbnail, bool)
 	ArtworkLoader     func(ctx context.Context, key string) (*ui.Bitmap, bool)
 	HeroArtworkLoader func(ctx context.Context, key string) (*ui.Bitmap, bool)
+	// Only local cache reads belong here. Slow sources use the loaders above.
+	CachedArtworkLoader func(ctx context.Context, key string, original bool) (*ui.Bitmap, bool)
 
 	// Optional v0.4 Plugin Platform UI integrations.
 	PluginSlots              *pluginui.SlotRegistry
@@ -803,10 +916,10 @@ type WelcomeDeps struct {
 	PluginSearchProviders    func(query string) []PluginSearchGroup
 	PluginSearchProvidersCtx func(ctx context.Context, query string) []PluginSearchGroup
 	PluginSourceSchemas      func() []PluginSourceSchema
-	AvailableSourcePlugins   func() []PluginSourceSchema
-	PrepareSourcePlugin      func(context.Context, string) ([]PluginSourceSchema, error)
 	PrepareExistingSource    func(context.Context, string) error
 	BuiltinSourceKinds       func() []SourceKind
+	StoreSourceKinds         func() []SourceKind
+	SourcePluginIcon         func(SourceKind, string) image.Image
 	OnPluginAction           func(pluginui.ActionEvent)
 	OnPluginRouteActivate    func(route string)
 }

@@ -1,7 +1,11 @@
+//go:build darwin && !ios
+
 package platform
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -74,7 +78,7 @@ func TestDarwinAssociationQueryIgnoresInvalidInputs(t *testing.T) {
 	}
 }
 
-func TestDarwinDefaultQueryMatchesLaunchServicesAllRoles(t *testing.T) {
+func TestDarwinLegacyDefaultQueryMatchesLaunchServicesAllRoles(t *testing.T) {
 	endPool := cocoaPool()
 	defer endPool()
 	ls, err := openLaunchServices()
@@ -95,10 +99,9 @@ func TestDarwinDefaultQueryMatchesLaunchServicesAllRoles(t *testing.T) {
 			continue
 		}
 		want := objc.Send[string](handler, objc.RegisterName("UTF8String"))
-		got := ls.isDefault(ext, handler)
 		handler.Send(objc.RegisterName("release"))
-		if !got {
-			t.Errorf("isDefault(.%s, %q) = false, want true (Launch Services kLSRolesAll default)", ext, want)
+		if got := ls.legacyDefaultHandler(ls.contentTypeForExt(ext), allRoles); got != want {
+			t.Errorf("legacy default for .%s = %q, want %q", ext, got, want)
 		}
 	}
 	if ls.isDynamicType("public.mpeg-4") {
@@ -113,7 +116,7 @@ type fakeDarwinLaunchServices struct {
 	utis     map[string]string
 	dynamic  map[string]bool
 	defaults map[string]string
-	status   map[string]int32
+	failures map[string]error
 	setCalls []darwinSetCall
 	getRoles []uint32
 }
@@ -137,12 +140,13 @@ func (f *fakeDarwinLaunchServices) defaultHandler(uti string, role uint32) strin
 	return f.defaults[uti]
 }
 
-func (f *fakeDarwinLaunchServices) setDefaultHandler(uti string, role uint32, bundleID string) int32 {
+func (f *fakeDarwinLaunchServices) setDefaultHandler(uti string, role uint32, bundleID string) error {
 	f.setCalls = append(f.setCalls, darwinSetCall{uti: uti, role: role, bundleID: bundleID})
-	if st, ok := f.status[uti]; ok {
-		return st
+	if err := f.failures[uti]; err != nil {
+		return err
 	}
-	return 0
+	f.defaults[uti] = bundleID
+	return nil
 }
 
 func TestDarwinApplyUsesAllRolesDeduplicatesAndHandlesDynamicUTIs(t *testing.T) {
@@ -166,7 +170,7 @@ func TestDarwinApplyUsesAllRolesDeduplicatesAndHandlesDynamicUTIs(t *testing.T) 
 			"public.3gpp":      "com.apple.QuickTimePlayerX",
 			"org.matroska.mkv": "IO.BeePlayer.App",
 			"dyn.age80c5dbqq":  "io.beeplayer.app",
-			"dyn.age80c2mx":    "com.colliderli.iina",
+			"dyn.age80c2mx":    "example.player",
 		},
 	}
 
@@ -204,7 +208,57 @@ func TestDarwinApplyUsesAllRolesDeduplicatesAndHandlesDynamicUTIs(t *testing.T) 
 	if !isDarwinDefaultExtension(ls, "mkv", "io.beeplayer.app") {
 		t.Fatal("case-insensitive bundle ID match failed for .mkv")
 	}
-	if isDarwinDefaultExtension(ls, "mp4", "io.beeplayer.app") {
-		t.Fatal("mp4 should not report default when kLSRolesAll belongs to QuickTime")
+	if !isDarwinDefaultExtension(ls, "mp4", "io.beeplayer.app") {
+		t.Fatal("mp4 should report the newly assigned default")
 	}
+}
+
+func TestDarwinAssociationCancellation(t *testing.T) {
+	t.Run("user cancels the first change and keeps all remaining defaults", func(t *testing.T) {
+		// Given two formats currently open in another player.
+		ls := &fakeDarwinLaunchServices{
+			utis:     map[string]string{"mp4": "public.mpeg-4", "mov": "com.apple.quicktime-movie"},
+			defaults: map[string]string{"public.mpeg-4": "quicktime", "com.apple.quicktime-movie": "quicktime"},
+			failures: map[string]error{"public.mpeg-4": ErrAssociationCancelled},
+		}
+		// When the user cancels macOS confirmation for the first format.
+		err := applyDarwinDefaultHandlers([]string{"mp4", "mov"}, "io.beeplayer.app", ls)
+		// Then cancellation stops the batch before any other default changes.
+		if !errors.Is(err, ErrAssociationCancelled) || ls.defaults["com.apple.quicktime-movie"] != "quicktime" || ls.defaults["public.mpeg-4"] != "quicktime" {
+			t.Fatalf("defaults after cancelling: %v, err=%v", ls.defaults, err)
+		}
+	})
+}
+
+func TestDarwinAssociationWorkspace(t *testing.T) {
+	t.Run("user sees the same MP4 application as macOS without changing it", func(t *testing.T) {
+		// Given the system's current MP4 association. This contract is read-only.
+		endPool := cocoaPool()
+		defer endPool()
+		ls, err := openLaunchServices()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer purego.Dlclose(ls.lib)
+		workspace := defaultAppWorkspace()
+		if workspace == 0 {
+			t.Skip("NSWorkspace content type lookup requires macOS 12")
+		}
+		// When macOS resolves a double-click on a fresh MP4 with no per-file override.
+		file := filepath.Join(t.TempDir(), "video.mp4")
+		if err := os.WriteFile(file, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		fileURL := objc.ID(objc.GetClass("NSURL")).Send(objc.RegisterName("fileURLWithPath:"), nsStringFromGo(file))
+		url := workspace.Send(objc.RegisterName("URLForApplicationToOpenURL:"), fileURL)
+		var want string
+		if url != 0 {
+			bundle := objc.ID(objc.GetClass("NSBundle")).Send(objc.RegisterName("bundleWithURL:"), url)
+			want = nsStringToGo(bundle.Send(objc.RegisterName("bundleIdentifier")))
+		}
+		// Then the picker agrees, even when the old all-roles record points elsewhere.
+		if got := ls.defaultHandler(ls.contentTypeForExt("mp4"), allRoles); !strings.EqualFold(got, want) {
+			t.Fatalf("MP4 default differs from NSWorkspace, got %q, want %q", got, want)
+		}
+	})
 }

@@ -157,6 +157,17 @@ func (c *Core) activePlaylistLocation(snap Snapshot) string {
 	return snap.CurrentURL
 }
 
+func (c *Core) playlistHistoryEntry(item model.PlaylistItem) model.HistoryEntry {
+	c.history.mu.Lock()
+	defer c.history.mu.Unlock()
+	if tracked := c.history.tracked; tracked != nil && c.history.entry.URL != "" &&
+		(mediaIdentity(c.history.playlistKey) == mediaIdentity(item.Filename) ||
+			mediaIdentity(tracked.URL) == mediaIdentity(item.Filename)) {
+		return c.history.entry
+	}
+	return model.HistoryEntry{URL: item.Filename, Name: item.Title, IsNetwork: item.IsNetwork}
+}
+
 // flushCurrentPlaylistProgress commits the active snapshot's playback position to both
 // Core's in-session cache and snapshot.Playlist so the departing item retains exact progress.
 func (c *Core) flushCurrentPlaylistProgress(markWatched bool) {
@@ -428,8 +439,9 @@ func (c *Core) ResetPlaylistItemProgress(index int) {
 	})
 
 	if store := c.playlistHistoryStore(); store != nil {
+		historyID := mediaIdentity(c.playlistHistoryEntry(item).URL)
 		for _, e := range store.Entries() {
-			if mediaIdentity(e.URL) == id {
+			if mediaIdentity(e.URL) == historyID {
 				e.Progress = 0
 				_ = store.UpdateProgress(e)
 				break
@@ -480,9 +492,11 @@ func (c *Core) MarkPlaylistItemWatched(index int) {
 	})
 
 	if store := c.historyStore(); store != nil {
+		entry := c.playlistHistoryEntry(item)
+		historyID := mediaIdentity(entry.URL)
 		var matched bool
 		for _, e := range store.Entries() {
-			if mediaIdentity(e.URL) == id {
+			if mediaIdentity(e.URL) == historyID {
 				if dur > 0 {
 					e.Duration = time.Duration(dur * float64(time.Second))
 					e.Progress = e.Duration
@@ -493,14 +507,10 @@ func (c *Core) MarkPlaylistItemWatched(index int) {
 			}
 		}
 		if !matched && dur > 0 {
-			_ = store.Add(model.HistoryEntry{
-				URL:       item.Filename,
-				Name:      item.Title,
-				Date:      time.Now(),
-				Duration:  time.Duration(dur * float64(time.Second)),
-				Progress:  time.Duration(dur * float64(time.Second)),
-				IsNetwork: item.IsNetwork,
-			})
+			entry.Date = time.Now()
+			entry.Duration = time.Duration(dur * float64(time.Second))
+			entry.Progress = entry.Duration
+			_ = store.Add(entry)
 		}
 	}
 }

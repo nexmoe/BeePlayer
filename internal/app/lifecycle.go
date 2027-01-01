@@ -22,6 +22,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
+	"github.com/nexmoe/BeePlayer/internal/profile"
 	"github.com/nexmoe/BeePlayer/internal/ui/settings"
 )
 
@@ -37,6 +38,19 @@ func buildVersion() string {
 		}
 	}
 	return Version
+}
+
+// pluginHostVersion resolves the semantic BeePlayer version used for plugin
+// compatibility checks. Both production and `mygo dev` app bundles embed the
+// configured version in package metadata even when buildVersion() reports "dev".
+func pluginHostVersion() string {
+	if version := strings.TrimPrefix(strings.TrimSpace(buildVersion()), "v"); version != "" && version != "dev" {
+		return version
+	}
+	if version := strings.TrimPrefix(strings.TrimSpace(mygo.App.Version()), "v"); version != "" && version != "dev" {
+		return version
+	}
+	return ""
 }
 
 // RunMain creates the application and runs its event loop on the main thread.
@@ -91,7 +105,11 @@ func (a *Application) runWithDiagnostics(initial ipc.OpenRequest, started time.T
 		return err
 	}
 	version := buildVersion()
-	mygo.App.SetName("BeePlayer")
+	if !platform.IsMobile() {
+		mygo.App.SetName(profile.DesktopName())
+	} else {
+		mygo.App.SetName("BeePlayer")
+	}
 	mygo.App.SetVersion(version)
 	a.bindTheme()
 	a.bindLanguage()
@@ -411,19 +429,21 @@ func pluginPackagePath(raw string) (string, bool) {
 	return candidate, true
 }
 
-func (a *Application) installOpenedPlugin(archivePath string) error {
-	a.showSettings(settings.PagePlugin)
-	if a.SettingsWindow == nil || a.SettingsWindow.Plugins() == nil {
-		if a.Plugins == nil {
-			return errors.New("plugin manager unavailable")
-		}
-		_, _, err := a.Plugins.InstallOrUpgradePackage(archivePath)
-		if err == nil {
-			a.pluginsChanged()
+func (a *Application) openPluginPackage(archivePath string) error {
+	preview, err := plugin.InspectPackage(archivePath)
+	if err != nil {
+		a.showSettings(settings.PagePlugin)
+		if a.SettingsWindow != nil && a.SettingsWindow.Plugins() != nil {
+			a.SettingsWindow.Plugins().ShowError(err.Error())
 		}
 		return err
 	}
-	return a.SettingsWindow.Plugins().InstallLocal(archivePath)
+	a.showSettings(settings.PagePlugin)
+	if a.SettingsWindow == nil {
+		return errors.New("settings window unavailable")
+	}
+	a.SettingsWindow.OpenLocalPluginDialog(preview)
+	return nil
 }
 
 func (a *Application) openRequest(req ipc.OpenRequest) (ipc.Session, error) {
@@ -450,17 +470,16 @@ func (a *Application) openRequest(req ipc.OpenRequest) (ipc.Session, error) {
 			mediaFiles = append(mediaFiles, file)
 		}
 	}
-	var installErr error
+	var openErr error
 	for _, pkg := range pluginFiles {
-		if err := a.installOpenedPlugin(pkg); err != nil {
-			installErr = errors.Join(installErr, err)
+		if err := a.openPluginPackage(pkg); err != nil {
+			openErr = errors.Join(openErr, err)
 		}
 	}
 	if len(mediaFiles) == 0 {
-		return ipc.Session{}, installErr
+		return ipc.Session{}, openErr
 	}
 	req.Files = mediaFiles
-	a.prepareOnlinePlayback(req.Files)
 	var cores []*player.Core
 	for index := 0; index < len(req.Files); index++ {
 		media := req.Files[index]
@@ -478,6 +497,11 @@ func (a *Application) openRequest(req ipc.OpenRequest) (ipc.Session, error) {
 				core = a.Players.ActiveOrNew()
 			}
 			cores = append(cores, core)
+			if a.uiReady {
+				if session := a.Sessions[core.ID]; session != nil {
+					session.Main.CancelPlaybackPreparation()
+				}
+			}
 			if err := core.Start(); err != nil {
 				return ipc.Session{}, err
 			}
@@ -544,10 +568,10 @@ func (a *Application) openRequest(req ipc.OpenRequest) (ipc.Session, error) {
 	return ipc.Session{ID: fmt.Sprint(cores[0].ID), Done: done}, nil
 }
 
-// HandleURL routes a parsed URL to a player or plugin package installer.
+// HandleURL routes a parsed URL to a player or plugin package preview dialog.
 func (a *Application) HandleURL(raw string) error {
 	if pkg, ok := pluginPackagePath(raw); ok {
-		return a.installOpenedPlugin(pkg)
+		return a.openPluginPackage(pkg)
 	}
 	request, err := ParseDeepLink(raw)
 	if err != nil {
@@ -557,7 +581,7 @@ func (a *Application) HandleURL(raw string) error {
 		return a.handlePluginLink(request)
 	}
 	if pkg, ok := pluginPackagePath(request.URL); ok {
-		return a.installOpenedPlugin(pkg)
+		return a.openPluginPackage(pkg)
 	}
 	options := make(map[string]string)
 	for name, value := range request.MPVOptions {
@@ -565,7 +589,6 @@ func (a *Application) HandleURL(raw string) error {
 			options[name] = value
 		}
 	}
-	a.prepareOnlinePlayback([]string{request.URL})
 	last := a.Players.LastActive()
 	var c *player.Core
 	if request.NewWindow || len(options) > 0 {
@@ -577,7 +600,6 @@ func (a *Application) HandleURL(raw string) error {
 		return err
 	}
 	if request.Enqueue && last != nil && len(last.Info.Snapshot().Playlist) > 0 {
-		last.RefreshYTDLP()
 		if err := last.AppendToPlaylist(request.URL); err != nil {
 			return err
 		}

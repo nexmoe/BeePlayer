@@ -42,6 +42,35 @@ func TestMediaKeyForURL(t *testing.T) {
 	}
 }
 
+func TestMediaKeyForSnapshotPrefersStableKey(t *testing.T) {
+	stable := "file:eaacec056749a54b074b47c6a55d723be884a718f5b7100c9fca83b4d8dcae79"
+	m := mediaContextWithSnapshot(func(s *player.Snapshot) {
+		s.CurrentURL = "https://route-a.example.com/ep-965/index.m3u8?token=aaa"
+		s.MediaKey = stable
+	}, nil)
+	if got := m.MediaKey(); got != stable {
+		t.Fatalf("MediaKey() = %q, want %q", got, stable)
+	}
+	if got := MediaKeyForSnapshot(m.Core.Info.Snapshot()); got != stable {
+		t.Fatalf("MediaKeyForSnapshot() = %q, want %q", got, stable)
+	}
+	// Switching to a different route/CDN URL for the same episode keeps the exact same MediaKey.
+	m.Core.Info.Update(func(s *player.Snapshot) {
+		s.CurrentURL = "https://route-b.example.com/ep-965/index.m3u8?token=bbb"
+	})
+	if got := m.MediaKey(); got != stable {
+		t.Fatalf("MediaKey() after route switch = %q, want %q", got, stable)
+	}
+	// A non-tracked playback without MediaKey falls back to CurrentURL.
+	m.Core.Info.Update(func(s *player.Snapshot) {
+		s.MediaKey = ""
+		s.CurrentURL = "/videos/Local.mkv"
+	})
+	if got := m.MediaKey(); got != "/videos/Local.mkv" {
+		t.Fatalf("fallback MediaKey() = %q, want %q", got, "/videos/Local.mkv")
+	}
+}
+
 func TestPlayerMediaContextSnapshotAndTranscripts(t *testing.T) {
 	sidecar := filepath.Join(t.TempDir(), "sidecar.srt")
 	if err := os.WriteFile(sidecar, []byte(fixtureSRT), 0600); err != nil {

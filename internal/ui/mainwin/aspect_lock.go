@@ -305,6 +305,9 @@ func (w *MainWindow) cancelPendingResizeSettle() {
 // expands freely to fill the display work area rather than constraining
 // its maximized frame to the video's aspect ratio.
 func (w *MainWindow) toggleTitlebarMaximize() {
+	if w.isMobileChromePeek() {
+		return
+	}
 	w.dispatch(func() {
 		a := &w.aspect
 		win := a.hostWin
@@ -417,6 +420,9 @@ func (w *MainWindow) restoreAspectConstraintsWithoutResize(win aspectWindow, bou
 // just enough—clamped to the display work area—so the sidebar opens at its
 // minimum width rather than being crushed narrower.
 func (w *MainWindow) PrepareSidebarOpen(preferred float32) sidebar.TransitionPlan {
+	if w.isMobileChromePeek() {
+		return sidebar.TransitionPlan{}
+	}
 	a := &w.aspect
 	if preferred <= 0 {
 		preferred = w.preferredSidebarWidth()
@@ -565,8 +571,10 @@ func (w *MainWindow) handleWindowResize(win aspectWindow) {
 	if a.applying.Load() {
 		return
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
+	if !mygo.App.IsReady() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+	}
 	// With a native hint installed, AppKit, WM_SIZING, or X11 owns the drag.
 	if a.drawerVideoWidth > 0 || a.applying.Load() || a.suspended || a.ratio == 0 || (a.sidebarWidth == 0 && a.nativeRatio > 0) {
 		return
@@ -601,8 +609,10 @@ func (w *MainWindow) armResizeSettle(win aspectWindow, delay time.Duration) {
 	w.aspect.settleTimer = time.AfterFunc(delay, func() {
 		w.dispatch(func() {
 			a := &w.aspect
-			a.mu.Lock()
-			defer a.mu.Unlock()
+			if !mygo.App.IsReady() {
+				a.mu.Lock()
+				defer a.mu.Unlock()
+			}
 			if a.hostWin != win || win.IsDestroyed() {
 				return
 			}
@@ -616,18 +626,18 @@ func (w *MainWindow) armResizeSettle(win aspectWindow, delay time.Duration) {
 				w.queueResizeSettle(win)
 				return
 			}
-			w.settleWindowResizeLocked(win)
+			w.settleWindowResize(win)
 		})
 	})
 }
 
-func (w *MainWindow) settleWindowResizeLocked(win aspectWindow) {
+func (w *MainWindow) settleWindowResize(win aspectWindow) {
 	a := &w.aspect
 	resized, syncPending := a.resizePending, a.syncPending
 	a.resizePending, a.syncPending = false, false
 	if syncPending {
 		previousRatio, previousURL := a.ratio, a.lockedURL
-		w.syncAspectLockLocked()
+		w.syncAspectState()
 		if previousRatio != a.ratio || previousURL != a.lockedURL {
 			// The playback geometry change already fit the new aspect.
 			return
@@ -701,12 +711,14 @@ func (w *MainWindow) syncAspectLock() {
 	if a.applying.Load() {
 		return
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	w.syncAspectLockLocked()
+	if !mygo.App.IsReady() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+	}
+	w.syncAspectState()
 }
 
-func (w *MainWindow) syncAspectLockLocked() {
+func (w *MainWindow) syncAspectState() {
 	a := &w.aspect
 	win := a.hostWin
 	if a.drawerVideoWidth > 0 || a.applying.Load() || win == nil || win.IsDestroyed() {

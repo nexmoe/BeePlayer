@@ -1,6 +1,6 @@
 package model
 
-// The format catalog combines IINA's document and UTI extensions, its playback
+// The format catalog combines document and UTI extensions, playback
 // and subtitle lists, and common additional formats. Treat these slices as read-only.
 
 // VideoExtensions lists video containers, elementary streams, and animations.

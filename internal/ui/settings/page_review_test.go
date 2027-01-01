@@ -92,12 +92,19 @@ func TestReviewSettings(t *testing.T) {
 			key   config.Key
 			value string
 		}{
-			{config.KeyReviewLUTDirs, dir}, {config.KeyReviewFavoriteLUTs, path}, {config.KeyReviewAutoMatchRules, path},
+			{config.KeyReviewLUTDirs, dir}, {config.KeyReviewFavoriteLUTs, path},
 		} {
 			click(indexed[field.key])
 			tt.Type(field.value)
 			tt.Frame()
 		}
+		click(indexed[config.KeyReviewAutoMatchRules])
+		tt.Frame()
+		click(indexed[config.KeyReviewAutoMatchRules] + " Input")
+		tt.Type(path)
+		tt.Frame()
+		click(i18n.T("common.close"))
+		tt.Frame()
 		selectValue(config.KeyReviewGuideAspect, "9:16")
 		selectValue(config.KeyReviewGuideDimming, "75%")
 		for _, key := range []config.Key{config.KeyReviewGuideSafeAction, config.KeyReviewGuideSafeTitle, config.KeyReviewGuideThirds, config.KeyReviewGuideCrosshair, config.KeyReviewSidecarAutoSave} {

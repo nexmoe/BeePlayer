@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// PlayerState models IINA's strict PlaybackInfo state machine.
+// PlayerState describes the playback lifecycle.
 type PlayerState uint8
 
 const (
@@ -42,7 +42,7 @@ func (s PlayerState) String() string {
 	}
 }
 
-// CanTransitionTo enforces IINA's PlaybackInfo state transition guards:
+// CanTransitionTo enforces playback state transition guards:
 //   - loading cannot jump directly to idle (must pass through stopping or finish loading)
 //   - stopping can only transition to idle
 //   - shuttingDown can only transition to shutDown
@@ -83,7 +83,7 @@ const (
 	MediaNotAudio
 )
 
-// TrackType matches mpv track types plus IINA's secondary subtitle slot.
+// TrackType matches mpv track types plus the secondary subtitle slot.
 type TrackType string
 
 const (
@@ -117,7 +117,7 @@ type Track struct {
 	DecoderDesc      string    `json:"decoderDesc,omitempty"`
 }
 
-// ReadableTitle formats a human-friendly track label mirroring IINA's MPVTrack.readableTitle.
+// ReadableTitle formats a human-friendly track label.
 func (t Track) ReadableTitle() string {
 	if t.ID == 0 {
 		return "<None>"
@@ -141,7 +141,7 @@ func (t Track) ReadableTitle() string {
 	return strings.Join(parts, " ")
 }
 
-// PlaylistItem mirrors IINA's MPVPlaylistItem with persisted playback progress.
+// PlaylistItem is a playlist entry with persisted playback progress.
 type PlaylistItem struct {
 	Filename   string  `json:"filename"`
 	Title      string  `json:"title,omitempty"`
@@ -190,20 +190,20 @@ func IsPlaylistProgressWatched(position, duration float64, watched bool) bool {
 	return ratio >= 0.98
 }
 
-// Chapter mirrors IINA's MPVChapter.
+// Chapter describes a chapter on the playback timeline.
 type Chapter struct {
 	Index int     `json:"index"`
 	Title string  `json:"title"`
 	Time  float64 `json:"time"` // start time in seconds
 }
 
-// AudioDevice mirrors IINA's MPVAudioDevice.
+// AudioDevice is an available audio output.
 type AudioDevice struct {
 	Name string `json:"name"`
 	Desc string `json:"desc"`
 }
 
-// Filter mirrors IINA's MPVFilter (vf / af entries).
+// Filter represents an mpv video or audio filter.
 type Filter struct {
 	Name        string            `json:"name"`
 	Label       string            `json:"label,omitempty"`
@@ -251,7 +251,7 @@ type SavedFilter struct {
 	IsEnabled    bool   `json:"isEnabled"`
 }
 
-// VideoEQ stores IINA's 5 video equalizer parameters (-100..100).
+// VideoEQ stores five video equalizer parameters (-100..100).
 type VideoEQ struct {
 	Contrast   int `json:"contrast"`
 	Brightness int `json:"brightness"`
@@ -260,7 +260,7 @@ type VideoEQ struct {
 	Hue        int `json:"hue"`
 }
 
-// AudioEQFreqs are IINA's exact 10 equalizer band frequencies in Hz.
+// AudioEQFreqs lists the ten equalizer band frequencies in Hz.
 var AudioEQFreqs = [10]float64{31.25, 62.5, 125, 250, 500, 1000, 2000, 4000, 8000, 16000}
 
 // AudioEQ stores gain in dB (-12..12) for the 10 standard bands.
@@ -269,15 +269,16 @@ type AudioEQ struct {
 	Gains  [10]float64 `json:"gains"`
 }
 
-// HistoryEntry mirrors IINA's PlaybackHistory record.
+// HistoryEntry records a playback session and its reopenable location.
 type HistoryEntry struct {
-	URL       string        `json:"url"`
-	Name      string        `json:"name"`
-	Date      time.Time     `json:"date"`
-	Duration  time.Duration `json:"duration"`
-	Progress  time.Duration `json:"progress"`
-	MPVMD5    string        `json:"mpvMd5,omitempty"`
-	IsNetwork bool          `json:"isNetwork"`
+	URL        string        `json:"url"`
+	Name       string        `json:"name"`
+	SourceName string        `json:"sourceName,omitempty"`
+	Date       time.Time     `json:"date"`
+	Duration   time.Duration `json:"duration"`
+	Progress   time.Duration `json:"progress"`
+	MPVMD5     string        `json:"mpvMd5,omitempty"`
+	IsNetwork  bool          `json:"isNetwork"`
 
 	AutomaticPlaylistItem bool `json:"automaticPlaylistItem,omitempty"`
 }
@@ -313,7 +314,7 @@ type Thumbnail struct {
 	RGBA     []byte // premultiplied RGBA pixels
 }
 
-// OSDType enumerates IINA's OSD notification kinds.
+// OSDType enumerates kinds of on-screen notifications.
 type OSDType string
 
 const OSDFileStart OSDType = "fileStart"
@@ -378,7 +379,7 @@ type OSDMessage struct {
 	Duration       time.Duration // 0 uses preference osdAutoHideTimeout; < 0 persists
 }
 
-// FormatVideoTime formats seconds as H:MM:SS or MM:SS (matching IINA's VideoTime).
+// FormatVideoTime formats seconds as H:MM:SS or MM:SS.
 func FormatVideoTime(sec float64, showSign bool) string {
 	if math.IsNaN(sec) || math.IsInf(sec, 0) {
 		return "00:00"
@@ -436,7 +437,7 @@ func (a Aspect) Value() float64 {
 	return a.Width / a.Height
 }
 
-// GeometryDef mirrors IINA's mpv geometry specification (`WxH+X+Y` with optional `%`).
+// GeometryDef expresses an mpv geometry specification (`WxH+X+Y` with optional `%`).
 type GeometryDef struct {
 	X       string
 	Y       string

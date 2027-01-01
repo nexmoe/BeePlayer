@@ -3,12 +3,26 @@ package studio
 import (
 	"time"
 
+	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/kubai087/kubai-icons/packages/mygo/line"
+	"github.com/nexmoe/BeePlayer/internal/platform"
 )
 
-// Shared Kubai Studio dialog, backdrop, and overlay transitions.
+const (
+	bottomDrawerBreakpoint  float32 = 680
+	drawerNarrowMaxWidth    float32 = 600
+	drawerWideMinWidth      float32 = 540
+	drawerKeyboardThreshold float32 = 120
+	drawerDismissThreshold  float32 = 84
+	drawerDismissVelocity   float32 = 380
+	drawerMinFlickDrag      float32 = 24
+	drawerDragSlop          float32 = 4
+	drawerRubberBandMax     float32 = 14
+)
+
+// Shared Kubai Studio dialog, drawer, backdrop, and overlay transitions.
 var (
 	// DialogTransition drives modal dialog panel enter (200ms decelerating) and
 	// brisk exit (130ms EaseIn) across opacity, pose, colors, and shadow.
@@ -31,6 +45,28 @@ var (
 
 	// DialogExit defines the crisp settle-out end state for closing dialogs.
 	DialogExit = s.Exit(s.Opacity(0), s.Scale(0.97), s.Y(6))
+
+	// DrawerTransition drives bottom-drawer sheet enter (250ms iOS sheet curve)
+	// and brisk exit (170ms EaseIn) across opacity, pose, colors, and shadow.
+	DrawerTransition = &ui.Transition{
+		Animation: ui.Animation{
+			Duration: 250 * time.Millisecond,
+			Ease:     ui.CubicBezier(0.32, 0.72, 0, 1),
+			Oklab:    true,
+		},
+		ExitDuration: 170 * time.Millisecond,
+		ExitEase:     ui.EaseIn,
+		Opacity:      true,
+		Pose:         true,
+		Colors:       true,
+		Shadow:       true,
+	}
+
+	// DrawerEnter defines the bottom-up slide and fade-in start state for mobile drawers.
+	DrawerEnter = s.Enter(s.Opacity(0), s.Y(96))
+
+	// DrawerExit defines the downward settle-out end state for closing mobile drawers.
+	DrawerExit = s.Exit(s.Opacity(0), s.Y(140))
 
 	// BackdropTransition fades modal and overlay scrims in and out in lockstep with panels.
 	BackdropTransition = &ui.Transition{
@@ -64,6 +100,315 @@ func DialogMotion() s.Attr {
 		DialogEnter,
 		DialogExit,
 	)
+}
+
+// DrawerMotion returns the reusable style attribute bundle attaching DrawerTransition,
+// DrawerEnter, and DrawerExit to any bottom-drawer sheet panel.
+func DrawerMotion() s.Attr {
+	return s.Of(
+		ui.Animate(DrawerTransition),
+		DrawerEnter,
+		DrawerExit,
+	)
+}
+
+// UseBottomDrawer reports whether a dialog should present as an iOS/Cupertino
+// bottom drawer sheet instead of a centered desktop modal.
+//
+// Right-pane sidebar modals (scopedRight == true) and 10-foot TV / Big Screen
+// mode always keep centered modal presentation. Mobile platforms (iOS/Android
+// across portrait, landscape, and foldable postures) and compact viewports
+// narrower than 680 DIP automatically present as bottom drawer sheets.
+func UseBottomDrawer(vw, vh float32, scopedRight bool) bool {
+	return useBottomDrawer(vw, vh, scopedRight, platform.IsMobile(), platform.IsTVOrBigScreen())
+}
+
+func useBottomDrawer(vw, vh float32, scopedRight, mobile, tvOrBigScreen bool) bool {
+	if scopedRight || tvOrBigScreen {
+		return false
+	}
+	if mobile {
+		return true
+	}
+	return vw > 0 && vw < bottomDrawerBreakpoint
+}
+
+func currentViewportSize() (vw, vh float32) {
+	if c := ui.Current(); c != nil {
+		sz := c.Size().Get()
+		return sz.Width, sz.Height
+	}
+	return 0, 0
+}
+
+func currentViewportSizePeek() (vw, vh float32) {
+	if c := ui.Current(); c != nil {
+		sz := c.Size().Peek()
+		return sz.Width, sz.Height
+	}
+	return 0, 0
+}
+
+func currentSafeArea() ui.Insets {
+	if c := ui.Current(); c != nil {
+		return c.SafeArea().Get()
+	}
+	return ui.Insets{}
+}
+
+func drawerKeyboardInset(safe ui.Insets) float32 {
+	if safe.Bottom > drawerKeyboardThreshold {
+		return safe.Bottom
+	}
+	return 0
+}
+
+func drawerBottomPadding(safe ui.Insets) float32 {
+	if safe.Bottom > drawerKeyboardThreshold {
+		return 16
+	}
+	return max(safe.Bottom+12, 20)
+}
+
+func drawerMaxHeight(vh float32, safe ui.Insets) float32 {
+	if vh <= 0 {
+		return 0
+	}
+	topClearance := max(safe.Top+28, 56)
+	return max(240, vh-topClearance-drawerKeyboardInset(safe))
+}
+
+func drawerWideWidth(vw, preferred float32) float32 {
+	if preferred <= 0 {
+		preferred = 440
+	}
+	target := max(preferred, drawerWideMinWidth)
+	if vw > 0 && target > vw {
+		return vw
+	}
+	return target
+}
+
+func drawerTopHairlineColor(dark bool) s.Color {
+	if dark {
+		return s.RGBA(255, 255, 255, 0.12)
+	}
+	return s.RGBA(15, 23, 42, 0.08)
+}
+
+func drawerGrabberColor(dark bool) s.Color {
+	if dark {
+		return s.RGBA(255, 255, 255, 0.28)
+	}
+	return s.RGBA(15, 23, 42, 0.18)
+}
+
+func drawerBackdropAttr(vw, vh float32, safe ui.Insets, dark bool, dragY float32) s.Attr {
+	align := s.Stretch
+	if vw >= drawerNarrowMaxWidth {
+		align = s.Center
+	}
+	scrim := DialogScrimColor(dark)
+	if dragY > 0 {
+		denom := max(vh*0.45, float32(220))
+		progress := min(float32(1), dragY/denom)
+		// Fade scrim smoothly as the user pulls the drawer down toward dismissal.
+		baseAlpha := float32(0.38)
+		if dark {
+			baseAlpha = 0.62
+		}
+		alpha := baseAlpha * (1 - 0.55*progress)
+		if dark {
+			scrim = s.RGBA(0, 0, 0, alpha)
+		} else {
+			scrim = s.RGBA(15, 23, 42, alpha)
+		}
+	}
+	return s.Of(
+		s.Justify(s.End),
+		s.Align(align),
+		s.Padding(0, 0, drawerKeyboardInset(safe), 0),
+		s.Background(scrim),
+	)
+}
+
+type drawerDragSample struct {
+	t time.Time
+	y float32
+}
+
+type drawerDragController struct {
+	active        bool
+	engaged       bool
+	startY        float32
+	crossed       bool
+	samples       [4]drawerDragSample
+	sampleN       int
+	clock         func() time.Time
+	dragging      *ui.Signal[bool]
+	dragY         *ui.Signal[float32]
+	canDrag       func() bool
+	scrollState   *ui.ScrollState
+	allowUpRubber bool
+	onDismiss     func()
+	stillOpen     func() bool
+}
+
+func (d *drawerDragController) now() time.Time {
+	if d.clock != nil {
+		return d.clock()
+	}
+	if c := ui.Current(); c != nil {
+		return c.Now()
+	}
+	return time.Now()
+}
+
+func (d *drawerDragController) record(t time.Time, y float32) {
+	copy(d.samples[1:], d.samples[:len(d.samples)-1])
+	d.samples[0] = drawerDragSample{t: t, y: y}
+	if d.sampleN < len(d.samples) {
+		d.sampleN++
+	}
+}
+
+func (d *drawerDragController) velocity(now time.Time) float32 {
+	if d.sampleN < 2 {
+		return 0
+	}
+	last := d.samples[0]
+	first := last
+	for i := 1; i < d.sampleN; i++ {
+		if now.Sub(d.samples[i].t) > 120*time.Millisecond {
+			break
+		}
+		first = d.samples[i]
+	}
+	dt := float32(last.t.Sub(first.t).Seconds())
+	if dt < 0.008 {
+		return 0
+	}
+	return (last.y - first.y) / dt
+}
+
+func drawerRubberBand(dy float32) float32 {
+	if dy >= 0 {
+		return dy
+	}
+	neg := -dy
+	// Soft asymptotic resistance capped at drawerRubberBandMax DIP.
+	return -drawerRubberBandMax * (neg / (neg + 42))
+}
+
+func (d *drawerDragController) reset() {
+	d.active = false
+	d.engaged = false
+	d.crossed = false
+	d.sampleN = 0
+}
+
+func (d *drawerDragController) handlePointer(ev ui.PointerEvent) {
+	now := d.now()
+	switch ev.Kind {
+	case ui.PointerPress:
+		if ev.Button != 0 {
+			return
+		}
+		if d.canDrag != nil && !d.canDrag() {
+			return
+		}
+		if d.scrollState != nil && d.scrollState.Y() > 1 {
+			return
+		}
+		d.active = true
+		d.engaged = false
+		d.startY = ev.Window.Y
+		d.crossed = false
+		d.sampleN = 0
+		d.record(now, ev.Window.Y)
+	case ui.PointerMove:
+		if !d.active {
+			return
+		}
+		d.record(now, ev.Window.Y)
+		rawDY := ev.Window.Y - d.startY
+		if !d.engaged {
+			if d.scrollState != nil {
+				// Inside scrollable body: upward scroll cancels drawer drag immediately;
+				// downward drag at scroll top engages pull-to-dismiss.
+				if rawDY < -drawerDragSlop || d.scrollState.Y() > 1 {
+					d.reset()
+					return
+				}
+				if rawDY < drawerDragSlop {
+					return
+				}
+			} else if rawDY > -drawerDragSlop && rawDY < drawerDragSlop {
+				return
+			}
+			d.engaged = true
+			if !d.dragging.Peek() {
+				d.dragging.Set(true)
+			}
+		}
+		visualDY := rawDY
+		if visualDY < 0 {
+			if d.allowUpRubber && d.scrollState == nil {
+				visualDY = drawerRubberBand(visualDY)
+			} else {
+				visualDY = 0
+			}
+		}
+		d.dragY.Set(visualDY)
+		if rawDY >= drawerDismissThreshold {
+			if !d.crossed {
+				d.crossed = true
+				mygo.Haptics.Light()
+			}
+		} else {
+			d.crossed = false
+		}
+	case ui.PointerRelease:
+		if !d.active {
+			return
+		}
+		rawDY := ev.Window.Y - d.startY
+		vy := float32(0)
+		if d.sampleN >= 3 && now.Sub(d.samples[0].t) <= 80*time.Millisecond {
+			vy = d.velocity(d.samples[0].t)
+		}
+		wasEngaged := d.engaged
+		wasDragging := d.dragging.Peek()
+		d.reset()
+		if wasDragging {
+			d.dragging.Set(false)
+		}
+		shouldDismiss := wasEngaged && (rawDY >= drawerDismissThreshold || (rawDY >= drawerMinFlickDrag && vy >= drawerDismissVelocity))
+		if shouldDismiss && d.onDismiss != nil {
+			if !d.crossed {
+				mygo.Haptics.Light()
+			}
+			d.onDismiss()
+			if d.stillOpen == nil || d.stillOpen() {
+				d.dragY.Set(0)
+			}
+			return
+		}
+		if wasDragging || d.dragY.Peek() != 0 {
+			d.dragY.Set(0)
+		}
+	case ui.PointerCancel:
+		if !d.active {
+			return
+		}
+		d.reset()
+		if d.dragging.Peek() {
+			d.dragging.Set(false)
+		}
+		if d.dragY.Peek() != 0 {
+			d.dragY.Set(0)
+		}
+	}
 }
 
 // OverlayMotion returns the reusable style attribute bundle for floating overlays
@@ -141,29 +486,63 @@ func ClampedDialogMaxHeight(preferred float32) float32 {
 }
 
 // Dialog renders BeePlayer's base borderless modal dialog backed by MyGo's ui.DialogBase
-// with adaptive scrim fade, elevated 20px-radius floating surface, smooth enter/exit
-// transitions, Escape & outside-click dismissal, and keyboard focus trapping.
+// with adaptive scrim fade, elevated 20px-radius floating surface (or iOS/Cupertino
+// bottom drawer sheet on mobile / compact viewports), smooth enter/exit transitions,
+// Escape & outside-click dismissal, and keyboard focus trapping.
 //
 // Callers receive panel inside fn to configure Label, Width, MaxHeight, Padding,
 // Gap, and children; panel.Style(...) merges over the base surface and preserves
-// DialogMotion(). For structured dialogs with header/body/footer chrome, prefer ModalDialog.
+// DialogMotion() / DrawerMotion(). For structured dialogs with header/body/footer
+// chrome, prefer ModalDialog.
 func Dialog(open *ui.Signal[bool], colors func() Colors, fn func(panel ui.Element)) {
 	colors = ensureStudioColors(colors)
 	ui.DialogBase(open, func(backdrop, panel ui.Element) {
+		isDrawer := func() bool {
+			vw, vh := currentViewportSize()
+			return UseBottomDrawer(vw, vh, false)
+		}
+		isDrawerPeek := func() bool {
+			vw, vh := currentViewportSizePeek()
+			return UseBottomDrawer(vw, vh, false)
+		}
+		var clockFn func() time.Time
+		if c := ui.Current(); c != nil {
+			clockFn = c.Now
+		}
+		dragging := ui.NewSignal(false)
+		dragY := ui.NewSignal(float32(0))
+		drag := &drawerDragController{
+			clock:         clockFn,
+			dragging:      dragging,
+			dragY:         dragY,
+			canDrag:       isDrawerPeek,
+			allowUpRubber: true,
+			onDismiss: func() {
+				if open != nil {
+					open.Set(false)
+				}
+			},
+			stillOpen: func() bool {
+				return open == nil || open.Peek()
+			},
+		}
+
 		backdrop.Style(
-			s.Align(s.Center),
-			s.Justify(s.Center),
 			ui.Animate(BackdropTransition),
 			s.Enter(s.Opacity(0)),
 			s.Exit(s.Opacity(0)),
 			s.Dynamic(func() s.Attr {
+				vw, vh := currentViewportSize()
+				if UseBottomDrawer(vw, vh, false) {
+					return drawerBackdropAttr(vw, vh, currentSafeArea(), colors().Dark, dragY.Get())
+				}
 				pad := float32(24)
-				if c := ui.Current(); c != nil {
-					if vw := c.Size().Get().Width; vw > 0 && vw < 520 {
-						pad = 12
-					}
+				if vw > 0 && vw < 520 {
+					pad = 12
 				}
 				return s.Of(
+					s.Align(s.Center),
+					s.Justify(s.Center),
 					s.Padding(pad),
 					s.Background(DialogScrimColor(colors().Dark)),
 				)
@@ -172,23 +551,90 @@ func Dialog(open *ui.Signal[bool], colors func() Colors, fn func(panel ui.Elemen
 		panel.Style(
 			s.Direction(s.Vertical),
 			s.Align(s.Stretch),
-			s.Radius(20),
-			s.BorderWidth(0),
 			s.Overflow(s.Clip),
-			DialogMotion(),
 			s.Dynamic(func() s.Attr {
+				vw, vh := currentViewportSize()
 				sc := colors()
 				bg, shadow := DialogSurfaceColors(sc)
+				if UseBottomDrawer(vw, vh, false) {
+					safe := currentSafeArea()
+					dy := dragY.Get()
+					attrs := []s.Attr{
+						s.Radius(22, 22, 0, 0),
+						s.BorderWidth(1, 0, 0, 0),
+						s.BorderColor(drawerTopHairlineColor(sc.Dark)),
+						s.Background(bg),
+						s.TextColor(sc.TextPrimary),
+						s.Shadow(s.BoxShadow{Y: -10, Blur: 36, Color: shadow}),
+						s.PaddingBottom(drawerBottomPadding(safe)),
+						s.Y(dy),
+					}
+					if dragging.Get() {
+						attrs = append(attrs, ui.Animate(nil), DrawerEnter, DrawerExit)
+					} else {
+						attrs = append(attrs, DrawerMotion())
+					}
+					if vw >= drawerNarrowMaxWidth {
+						attrs = append(attrs, s.Width(drawerWideWidth(vw, 440)))
+					} else {
+						attrs = append(attrs, s.Width(s.Fill))
+					}
+					if maxH := drawerMaxHeight(vh, safe); maxH > 0 {
+						attrs = append(attrs, s.MaxHeight(maxH))
+					}
+					return s.Of(attrs...)
+				}
 				return s.Of(
+					s.Radius(20),
+					s.BorderWidth(0),
 					s.Background(bg),
 					s.TextColor(sc.TextPrimary),
 					s.Shadow(s.BoxShadow{Y: 22, Blur: 52, Color: shadow}),
+					DialogMotion(),
 				)
 			}),
 		)
+		ui.Show(isDrawer, func() {
+			ui.Box().
+				Label("Drawer Grabber").
+				DragAxis(s.Vertical).
+				OnPointer(drag.handlePointer).
+				Style(
+					s.Width(s.Fill),
+					s.NoShrink(true),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Padding(10, 0, 6, 0),
+					s.HitSlop(10, 0, 10, 0),
+				).Children(func() {
+				ui.Box().
+					Role(ui.RoleNone).
+					PassThrough(true).
+					Style(
+						s.Width(36),
+						s.Height(4),
+						s.Radius(2),
+						s.Dynamic(func() s.Attr {
+							return s.Background(drawerGrabberColor(colors().Dark))
+						}),
+					)
+			})
+		})
 		if fn != nil {
 			fn(panel)
 		}
+		// Ensure home-indicator safe bottom inset survives caller panel.Style(s.Padding(...)) in drawer mode.
+		panel.Style(s.Dynamic(func() s.Attr {
+			vw, vh := currentViewportSize()
+			if !UseBottomDrawer(vw, vh, false) {
+				return s.Attr{}
+			}
+			safe := currentSafeArea()
+			if safe.Bottom > 0 && safe.Bottom <= drawerKeyboardThreshold {
+				return s.PaddingBottom(drawerBottomPadding(safe))
+			}
+			return s.Attr{}
+		}))
 	})
 }
 
@@ -209,6 +655,7 @@ type DialogOptions struct {
 	Width          float32       // Preferred desktop width (auto-clamped to viewport; defaults to 440)
 	MaxHeight      float32       // Optional preferred max-height (auto-clamped to viewport; 0 = unconstrained)
 	ScrollBody     bool          // Wraps Body inside a flexible ui.ScrollView when true
+	FlexBody       bool          // Renders Body in a bounded flexible ui.Column (for self-scrolling children like ui.List) instead of ui.ScrollView
 	BodyLabel      string        // Optional accessible label on the Body/ScrollView container
 	BodyGap        float32       // Vertical gap between Body children (defaults to 14)
 	HeaderExtra    func()        // Optional pinned strip directly beneath the header (e.g. search bar)
@@ -225,6 +672,10 @@ type DialogOptions struct {
 // ModalDialog renders a structured, borderless, responsive BeePlayer modal dialog
 // backed by MyGo's ui.DialogBase with unified typography, circular close button,
 // airy padding, optional scrollable body, and full-pill footer actions.
+//
+// On mobile devices and compact viewports (< 680 DIP), ModalDialog automatically
+// presents as a native-feeling iOS / Cupertino Bottom Drawer Sheet with grabber
+// handle, swipe-down-to-dismiss, scrollable body, and safe-area & keyboard awareness.
 func ModalDialog(open *ui.Signal[bool], colors func() Colors, opts DialogOptions) {
 	colors = ensureStudioColors(colors)
 	closeAction := opts.OnClose
@@ -243,21 +694,60 @@ func ModalDialog(open *ui.Signal[bool], colors func() Colors, opts DialogOptions
 	if width <= 0 {
 		width = 440
 	}
+	scopedRight := opts.ScopeRightWidth != nil
 
 	ui.DialogBase(open, func(backdrop, panel ui.Element) {
+		isDrawer := func() bool {
+			vw, vh := currentViewportSize()
+			return UseBottomDrawer(vw, vh, scopedRight)
+		}
+		isDrawerPeek := func() bool {
+			vw, vh := currentViewportSizePeek()
+			return UseBottomDrawer(vw, vh, scopedRight)
+		}
+		initialDrawer := isDrawerPeek()
+
+		var clockFn func() time.Time
+		if c := ui.Current(); c != nil {
+			clockFn = c.Now
+		}
+		dragging := ui.NewSignal(false)
+		dragY := ui.NewSignal(float32(0))
+		bodyScroll := ui.NewScrollState()
+		drag := &drawerDragController{
+			clock:         clockFn,
+			dragging:      dragging,
+			dragY:         dragY,
+			canDrag:       isDrawerPeek,
+			allowUpRubber: true,
+			onDismiss:     closeAction,
+			stillOpen: func() bool {
+				return open == nil || open.Peek()
+			},
+		}
+		bodyDrag := &drawerDragController{
+			clock:       clockFn,
+			dragging:    dragging,
+			dragY:       dragY,
+			canDrag:     isDrawerPeek,
+			scrollState: bodyScroll,
+			onDismiss:   closeAction,
+			stillOpen: func() bool {
+				return open == nil || open.Peek()
+			},
+		}
+
 		if opts.BackdropLabel != "" {
 			backdrop.Label(opts.BackdropLabel)
 		}
 		backdrop.Style(
-			s.Align(s.Center),
-			s.Justify(s.Center),
 			ui.Animate(BackdropTransition),
 			s.Enter(s.Opacity(0)),
 			s.Exit(s.Opacity(0)),
 			s.Dynamic(func() s.Attr {
-				var vw float32
-				if c := ui.Current(); c != nil {
-					vw = c.Size().Get().Width
+				vw, vh := currentViewportSize()
+				if UseBottomDrawer(vw, vh, scopedRight) {
+					return drawerBackdropAttr(vw, vh, currentSafeArea(), colors().Dark, dragY.Get())
 				}
 				pad := float32(24)
 				if opts.ScopeRightWidth != nil {
@@ -271,6 +761,8 @@ func ModalDialog(open *ui.Signal[bool], colors func() Colors, opts DialogOptions
 						left = vw - pw
 					}
 					return s.Of(
+						s.Align(s.Center),
+						s.Justify(s.Center),
 						s.Padding(opts.ScopeTopInset+pad, pad, pad, left+pad),
 						s.Background(DialogScrimColor(colors().Dark)),
 					)
@@ -279,6 +771,8 @@ func ModalDialog(open *ui.Signal[bool], colors func() Colors, opts DialogOptions
 					pad = 12
 				}
 				return s.Of(
+					s.Align(s.Center),
+					s.Justify(s.Center),
 					s.Padding(pad),
 					s.Background(DialogScrimColor(colors().Dark)),
 				)
@@ -291,13 +785,40 @@ func ModalDialog(open *ui.Signal[bool], colors func() Colors, opts DialogOptions
 		panel.Style(
 			s.Direction(s.Vertical),
 			s.Align(s.Stretch),
-			s.Radius(20),
-			s.BorderWidth(0),
 			s.Overflow(s.Clip),
-			DialogMotion(),
 			s.Dynamic(func() s.Attr {
+				vw, vh := currentViewportSize()
 				sc := colors()
 				bg, shadow := DialogSurfaceColors(sc)
+				if UseBottomDrawer(vw, vh, scopedRight) {
+					safe := currentSafeArea()
+					dy := dragY.Get()
+					isDragging := dragging.Get()
+					attrs := []s.Attr{
+						s.Radius(22, 22, 0, 0),
+						s.BorderWidth(1, 0, 0, 0),
+						s.BorderColor(drawerTopHairlineColor(sc.Dark)),
+						s.Background(bg),
+						s.TextColor(sc.TextPrimary),
+						s.Shadow(s.BoxShadow{Y: -10, Blur: 36, Color: shadow}),
+						s.Y(dy),
+					}
+					if isDragging {
+						attrs = append(attrs, ui.Animate(nil), DrawerEnter, DrawerExit)
+					} else {
+						attrs = append(attrs, DrawerMotion())
+					}
+					if vw >= drawerNarrowMaxWidth {
+						attrs = append(attrs, s.Width(drawerWideWidth(vw, width)))
+					} else {
+						attrs = append(attrs, s.Width(s.Fill))
+					}
+					if maxH := drawerMaxHeight(vh, safe); maxH > 0 {
+						attrs = append(attrs, s.MaxHeight(maxH))
+					}
+					return s.Of(attrs...)
+				}
+
 				w := ClampedDialogWidth(width)
 				if opts.ScopeRightWidth != nil {
 					if pw := opts.ScopeRightWidth.Get(); pw > 0 {
@@ -311,10 +832,13 @@ func ModalDialog(open *ui.Signal[bool], colors func() Colors, opts DialogOptions
 					}
 				}
 				attrs := []s.Attr{
+					s.Radius(20),
+					s.BorderWidth(0),
 					s.Width(w),
 					s.Background(bg),
 					s.TextColor(sc.TextPrimary),
 					s.Shadow(s.BoxShadow{Y: 22, Blur: 52, Color: shadow}),
+					DialogMotion(),
 				}
 				if opts.MaxHeight > 0 {
 					attrs = append(attrs, s.MaxHeight(ClampedDialogMaxHeight(opts.MaxHeight)))
@@ -323,20 +847,64 @@ func ModalDialog(open *ui.Signal[bool], colors func() Colors, opts DialogOptions
 			}),
 		)
 
+		// Centered top grabber pill + swipe-down handle zone (mobile/compact drawers only).
+		ui.Show(isDrawer, func() {
+			ui.Box().
+				Label("Drawer Grabber").
+				DragAxis(s.Vertical).
+				OnPointer(drag.handlePointer).
+				Style(
+					s.Width(s.Fill),
+					s.NoShrink(true),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Padding(10, 0, 6, 0),
+					s.HitSlop(8, 0, 8, 0),
+				).Children(func() {
+				ui.Box().
+					Role(ui.RoleNone).
+					PassThrough(true).
+					Style(
+						s.Width(36),
+						s.Height(4),
+						s.Radius(2),
+						s.Dynamic(func() s.Attr {
+							return s.Background(drawerGrabberColor(colors().Dark))
+						}),
+					)
+			})
+		})
+
 		hasHeader := opts.Title != "" || opts.TitleFn != nil || opts.Leading != nil || opts.HeaderTrailing != nil || opts.ShowClose
+		hasBody := opts.Body != nil
+		hasFooter := opts.Footer != nil || opts.FooterLeading != nil
+
 		if hasHeader {
 			bottomPad := float32(14)
 			if opts.HeaderExtra != nil {
 				bottomPad = 12
 			}
-			ui.Row().Style(
-				s.Width(s.Fill),
-				s.NoShrink(true),
-				s.Padding(22, 24, bottomPad, 24),
-				s.Align(s.Center),
-				s.Justify(s.Start),
-				s.Gap(12),
-			).Children(func() {
+			headerRow := ui.Row().
+				DragAxis(s.Vertical).
+				OnPointer(drag.handlePointer).
+				Style(
+					s.Width(s.Fill),
+					s.NoShrink(true),
+					s.Align(s.Center),
+					s.Justify(s.Start),
+					s.Gap(12),
+					s.Dynamic(func() s.Attr {
+						if isDrawer() {
+							bp := bottomPad
+							if !hasBody && !hasFooter && opts.HeaderExtra == nil {
+								bp = drawerBottomPadding(currentSafeArea())
+							}
+							return s.Padding(6, 20, bp, 20)
+						}
+						return s.Padding(22, 24, bottomPad, 24)
+					}),
+				)
+			headerRow.Children(func() {
 				if opts.Leading != nil {
 					opts.Leading()
 				}
@@ -388,9 +956,16 @@ func ModalDialog(open *ui.Signal[bool], colors func() Colors, opts DialogOptions
 					opts.HeaderTrailing()
 				}
 				if opts.ShowClose && closeAction != nil {
-					IconButton(closeLabel, 30, colors, closeAction, func() {
+					closeBtn := IconButton(closeLabel, 30, colors, closeAction, func() {
 						LineIconView(line.X(), 14, 1.9, MutedIconColor)
 					})
+					closeBtn.Style(s.Dynamic(func() s.Attr {
+						if isDrawer() {
+							// 30 DIP icon circle + 7 DIP HitSlop on each side = 44x44 DIP touch target.
+							return s.HitSlop(7)
+						}
+						return s.Attr{}
+					}))
 				}
 			})
 		}
@@ -399,39 +974,77 @@ func ModalDialog(open *ui.Signal[bool], colors func() Colors, opts DialogOptions
 			ui.Box().Style(
 				s.Width(s.Fill),
 				s.NoShrink(true),
-				s.Padding(0, 24, 14, 24),
+				s.Dynamic(func() s.Attr {
+					if isDrawer() {
+						bp := float32(12)
+						if !hasBody && !hasFooter {
+							bp = drawerBottomPadding(currentSafeArea())
+						}
+						return s.Padding(0, 20, bp, 20)
+					}
+					return s.Padding(0, 24, 14, 24)
+				}),
 			).Children(opts.HeaderExtra)
 		}
 
-		if opts.Body != nil {
+		useScrollBody := opts.ScrollBody || (initialDrawer && !opts.FlexBody)
+		if hasBody {
 			bodyPadTop := float32(2)
 			if !hasHeader {
 				bodyPadTop = 22
 			}
 			bodyPadBottom := float32(20)
-			if opts.Footer != nil || opts.FooterLeading != nil {
+			if hasFooter {
 				bodyPadBottom = 16
 			}
-			if opts.ScrollBody {
-				sv := ui.ScrollView().Style(
-					s.Grow(1),
+			bodyPaddingAttr := s.Dynamic(func() s.Attr {
+				if isDrawer() {
+					top := float32(2)
+					if !hasHeader {
+						top = 8
+					}
+					bottom := float32(16)
+					if !hasFooter {
+						bottom = drawerBottomPadding(currentSafeArea())
+					}
+					return s.Padding(top, 20, bottom, 20)
+				}
+				return s.Padding(bodyPadTop, 24, bodyPadBottom, 24)
+			})
+			if useScrollBody {
+				svAttrs := []s.Attr{
+					s.Shrink(1),
 					s.MinHeight(0),
 					s.Width(s.Fill),
 					s.Align(s.Stretch),
-					s.Padding(bodyPadTop, 24, bodyPadBottom, 24),
 					s.Gap(bodyGap),
-				)
+					bodyPaddingAttr,
+				}
+				if opts.ScrollBody {
+					svAttrs = append([]s.Attr{s.Grow(1)}, svAttrs...)
+				}
+				sv := ui.ScrollView().
+					TrackScroll(bodyScroll).
+					OnPointer(bodyDrag.handlePointer).
+					Style(svAttrs...)
 				if opts.BodyLabel != "" {
 					sv.Label(opts.BodyLabel)
 				}
 				sv.Children(opts.Body)
 			} else {
-				col := ui.Column().Style(
+				colAttrs := []s.Attr{
 					s.Width(s.Fill),
 					s.Align(s.Stretch),
-					s.Padding(bodyPadTop, 24, bodyPadBottom, 24),
 					s.Gap(bodyGap),
-				)
+					bodyPaddingAttr,
+				}
+				if opts.FlexBody {
+					colAttrs = append(colAttrs, s.Grow(1), s.Shrink(1), s.MinHeight(0))
+				}
+				col := ui.Column().Style(colAttrs...)
+				if !opts.FlexBody {
+					col.OnPointer(drag.handlePointer)
+				}
 				if opts.BodyLabel != "" {
 					col.Label(opts.BodyLabel)
 				}
@@ -439,22 +1052,26 @@ func ModalDialog(open *ui.Signal[bool], colors func() Colors, opts DialogOptions
 			}
 		}
 
-		if opts.Footer != nil || opts.FooterLeading != nil {
+		if hasFooter {
 			footerStyle := []s.Attr{
 				s.Width(s.Fill),
 				s.NoShrink(true),
-				s.Padding(12, 24, 22, 24),
 				s.Align(s.Center),
 				s.Justify(s.End),
 				s.Gap(10),
 				s.Dynamic(func() s.Attr {
+					vw, vh := currentViewportSize()
+					drawer := UseBottomDrawer(vw, vh, scopedRight)
 					var attrs []s.Attr
-					if c := ui.Current(); c != nil {
-						if vw := c.Size().Get().Width; vw > 0 && vw < 520 {
-							attrs = append(attrs, s.Wrap(true))
-						}
+					if drawer {
+						attrs = append(attrs, s.Padding(12, 20, drawerBottomPadding(currentSafeArea()), 20))
+					} else {
+						attrs = append(attrs, s.Padding(12, 24, 22, 24))
 					}
-					if opts.ScrollBody {
+					if vw > 0 && vw < 520 {
+						attrs = append(attrs, s.Wrap(true))
+					}
+					if opts.ScrollBody || opts.FlexBody || drawer {
 						sc := colors()
 						div := s.RGBA(0, 0, 0, 0.055)
 						if sc.Dark {
@@ -480,22 +1097,24 @@ func ModalDialog(open *ui.Signal[bool], colors func() Colors, opts DialogOptions
 
 // ConfirmDialogOptions configures ConfirmDialog for standard confirmation/destructive prompts.
 type ConfirmDialogOptions struct {
-	Label         string
-	BackdropLabel string
-	Title         string
-	TitleFn       func() string
-	Description   string
-	Body          func()
-	CancelText    string
-	CancelLabel   string
-	ConfirmText   string
-	ConfirmLabel  string
-	Danger        bool
-	ShowClose     bool
-	CloseLabel    string
+	Label           string
+	BackdropLabel   string
+	Title           string
+	TitleFn         func() string
+	Description     string
+	Body            func()
+	CancelText      string
+	CancelLabel     string
+	ConfirmText     string
+	ConfirmBusyText string
+	ConfirmLabel    string
+	Danger          bool
+	ShowClose       bool
+	CloseLabel      string
 	Width           float32
 	ScopeRightWidth ui.Reader[float32]
 	ScopeTopInset   float32
+	Busy            func() bool
 	OnCancel        func()
 	OnConfirm       func()
 }
@@ -506,6 +1125,15 @@ func ConfirmDialog(open *ui.Signal[bool], colors func() Colors, opts ConfirmDial
 	cancelAction := opts.OnCancel
 	if cancelAction == nil && open != nil {
 		cancelAction = func() { open.Set(false) }
+	}
+	closeAction := cancelAction
+	if opts.Busy != nil && cancelAction != nil {
+		closeAction = func() {
+			if opts.Busy() {
+				return
+			}
+			cancelAction()
+		}
 	}
 	cancelText := opts.CancelText
 	if cancelText == "" {
@@ -523,15 +1151,30 @@ func ConfirmDialog(open *ui.Signal[bool], colors func() Colors, opts ConfirmDial
 	if width <= 0 {
 		width = 420
 	}
+	scopedRight := opts.ScopeRightWidth != nil
+	confirmDrawerBtnStyle := func() s.Attr {
+		return s.Dynamic(func() s.Attr {
+			vw, vh := currentViewportSize()
+			if UseBottomDrawer(vw, vh, scopedRight) {
+				return s.Of(
+					s.Height(44),
+					s.MinHeight(44),
+					s.Grow(1),
+					s.Padding(0, 18),
+				)
+			}
+			return s.Attr{}
+		})
+	}
 
 	ModalDialog(open, colors, DialogOptions{
-		Label:         opts.Label,
-		BackdropLabel: opts.BackdropLabel,
-		Title:         opts.Title,
-		TitleFn:       opts.TitleFn,
+		Label:           opts.Label,
+		BackdropLabel:   opts.BackdropLabel,
+		Title:           opts.Title,
+		TitleFn:         opts.TitleFn,
 		ShowClose:       opts.ShowClose,
 		CloseLabel:      opts.CloseLabel,
-		OnClose:         cancelAction,
+		OnClose:         closeAction,
 		Width:           width,
 		ScopeRightWidth: opts.ScopeRightWidth,
 		ScopeTopInset:   opts.ScopeTopInset,
@@ -550,11 +1193,57 @@ func ConfirmDialog(open *ui.Signal[bool], colors func() Colors, opts ConfirmDial
 			}
 		},
 		Footer: func() {
-			cancelBtn := Button(cancelText, ButtonSecondary, colors, cancelAction)
+			cancelBtn := Button(cancelText, ButtonSecondary, colors, closeAction)
+			cancelBtn.Style(confirmDrawerBtnStyle())
 			if opts.CancelLabel != "" {
 				cancelBtn.Label(opts.CancelLabel)
 			}
-			confirmBtn := Button(confirmText, variant, colors, opts.OnConfirm)
+			if opts.Busy != nil {
+				cancelBtn.Disabled(opts.Busy)
+			}
+			var confirmBtn ui.Element
+			if opts.Busy != nil && opts.ConfirmBusyText != "" {
+				colorsFn := ensureStudioColors(colors)
+				styleAttr := PrimaryBtnStyle(colorsFn)
+				if opts.Danger {
+					styleAttr = DangerSolidBtnStyle(colorsFn)
+				}
+				btn := ui.ButtonBase().
+					Label(confirmText).
+					Style(
+						styleAttr,
+						confirmDrawerBtnStyle(),
+						s.Direction(s.Horizontal),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Gap(6),
+					)
+				if opts.OnConfirm != nil {
+					btn.OnClick(opts.OnConfirm)
+				}
+				btn.Disabled(opts.Busy)
+				btn.Children(func() {
+					ui.Text(func() string {
+						if opts.Busy() {
+							return opts.ConfirmBusyText
+						}
+						return confirmText
+					}).
+						Role(ui.RoleNone).
+						Style(
+							s.FontSize(13),
+							s.FontWeight(s.Semibold),
+							s.SingleLine(true),
+						)
+				})
+				confirmBtn = btn
+			} else {
+				confirmBtn = Button(confirmText, variant, colors, opts.OnConfirm)
+				confirmBtn.Style(confirmDrawerBtnStyle())
+				if opts.Busy != nil {
+					confirmBtn.Disabled(opts.Busy)
+				}
+			}
 			if opts.ConfirmLabel != "" {
 				confirmBtn.Label(opts.ConfirmLabel)
 			}
@@ -570,6 +1259,7 @@ func DialogErrorBanner(msg func() string, colors func() Colors, label string) {
 	}
 	ui.Show(func() bool { return msg() != "" }, func() {
 		row := ui.Row().
+			Role(ui.RoleAlert).
 			Style(
 				s.Width(s.Fill),
 				s.Padding(10, 14),

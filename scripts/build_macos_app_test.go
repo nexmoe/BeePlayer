@@ -14,7 +14,93 @@ import (
 	"runtime"
 	"slices"
 	"testing"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/sqlite"
 )
+
+func TestPackagedSQLite(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("requires a macOS app bundle")
+	}
+	if os.Getenv("BEEPLAYER_TEST_PACKAGED_SQLITE") == "1" {
+		if !mygo.App.IsPackaged() {
+			t.Fatal("test is not running as a packaged app")
+		}
+		db, err := sqlite.Open(t.Context(), ":memory:", sqlite.OpenOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		if _, err := db.Execute(t.Context(), "CREATE VIRTUAL TABLE search USING fts5(title)"); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+
+	t.Chdir("..")
+	contents := filepath.Join(t.TempDir(), "BeePlayer.app", "Contents")
+	bin := filepath.Join(contents, "MacOS")
+	frameworks := filepath.Join(contents, "Frameworks")
+	for _, dir := range []string{bin, frameworks} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var plist bytes.Buffer
+	if err := infoPlist.Execute(&plist, plistData{Identifier: bundleID, Version: "1.0.0"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(contents, "Info.plist"), plist.Bytes(), 0644); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	testBinary, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := filepath.Join(bin, "BeePlayer")
+	if err := os.WriteFile(app, testBinary, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := stageSQLiteCore(frameworks, runtime.GOARCH); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BEEPLAYER_TEST_PACKAGED_SQLITE", "1")
+	t.Setenv("MYGO_NATIVE_SQLITECORE", "")
+	if output, err := exec.Command(app, "-test.run=^TestPackagedSQLite$").CombinedOutput(); err != nil {
+		t.Fatalf("packaged SQLite probe: %v\n%s", err, output)
+	}
+}
+
+func TestAppBonjour(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("requires macOS plutil")
+	}
+	var plist bytes.Buffer
+	if err := infoPlist.Execute(&plist, plistData{Identifier: "io.beeplayer.test"}); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("plutil", "-convert", "json", "-o", "-", "-")
+	cmd.Stdin = &plist
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("read Info.plist: %v\n%s", err, output)
+	}
+	var info struct {
+		NSBonjourServices              []string
+		NSLocalNetworkUsageDescription string
+	}
+	if err := json.Unmarshal(output, &info); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(info.NSBonjourServices, "_beeplayer-sync._udp") || info.NSLocalNetworkUsageDescription == "" {
+		t.Fatalf("missing Bonjour metadata: %+v", info)
+	}
+}
 
 func TestAppURLSchemes(t *testing.T) {
 	if runtime.GOOS != "darwin" {

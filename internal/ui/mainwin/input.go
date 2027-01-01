@@ -51,7 +51,7 @@ func SplitDroppedPaths(paths []string) (subtitles []string, media []string) {
 	return subtitles, media
 }
 
-// ScrollSensitivityMultiplier maps IINA's 4-level sensitivity setting (1..4) to a multiplier.
+// ScrollSensitivityMultiplier maps the four scroll sensitivity settings (1..4) to a multiplier.
 func ScrollSensitivityMultiplier(level int) float64 {
 	switch {
 	case level <= 1:
@@ -87,7 +87,7 @@ func ComputeScrollDelta(action config.ScrollAction, rawDelta float64, sensitivit
 	}
 }
 
-// KeyEventToMPVKey translates a MyGo ui.KeyEvent into an mpv/IINA normalized key binding string.
+// KeyEventToMPVKey translates a MyGo ui.KeyEvent into an normalized mpv key binding string.
 func KeyEventToMPVKey(ev ui.KeyEvent) string {
 	base := uiKeyToMPVName(ev.Key)
 	if base == "" {
@@ -411,15 +411,23 @@ func (w *MainWindow) attachStagePointerHandlers(stage ui.Element, c *ui.Context)
 	})
 
 	// Pointer movement reveals controls and starts the stage cursor's idle timer.
+	// Disabled on mobile/touchscreens so finger touches/drags never splash the OSC or
+	// trigger desktop edge-hover sidebar reveals.
 	stage.OnPointerMove(func(x, y float32) {
 		w.WakeOLEDDimmer()
-		if !w.cropActiveSig.Peek() {
+		if w.isTouchGestureEnabled() || w.isMobileChromePeek() {
+			return
+		}
+		if !w.cropActiveSig.Peek() && !w.IsTouchLocked() {
 			w.cursorMovedOnStage = true
 			w.FadeInControls()
 		}
 		w.updateCollapsedSidebarEdgeHover(x, y, true)
 	})
 	stage.OnHover(func(inside bool) {
+		if w.isTouchGestureEnabled() || w.isMobileChromePeek() {
+			return
+		}
 		if !inside {
 			w.cursorMovedOnStage = false
 			w.cursorIdleSig.Set(false)
@@ -436,7 +444,7 @@ func (w *MainWindow) attachStagePointerHandlers(stage ui.Element, c *ui.Context)
 
 	// Vertical & horizontal scroll wheel with 4-level sensitivity and inertia filtering
 	stage.OnScroll(func(ev ui.ScrollEvent) bool {
-		if w.cropActiveSig.Peek() {
+		if w.cropActiveSig.Peek() || w.IsTouchLocked() {
 			return false
 		}
 		return w.handleScrollEvent(ev)
@@ -444,7 +452,7 @@ func (w *MainWindow) attachStagePointerHandlers(stage ui.Element, c *ui.Context)
 
 	// Trackpad / touchscreen pinch gesture
 	stage.OnPinch(func(pn ui.Pinch) {
-		if w.cropActiveSig.Peek() {
+		if w.cropActiveSig.Peek() || w.IsTouchLocked() {
 			return
 		}
 		w.handlePinchEvent(pn)
@@ -455,7 +463,8 @@ const (
 	// singleClickActionDelay waits briefly before firing a single-click action when a
 	// distinct double-click action is also configured, so double-clicking to toggle
 	// fullscreen does not accidentally pause playback on the first click.
-	singleClickActionDelay = 250 * time.Millisecond
+	singleClickActionDelay       = 250 * time.Millisecond
+	mobileSingleClickActionDelay = 180 * time.Millisecond
 	// slowDoubleClickUndoWindow covers the tail of the OS double-click interval (~500ms
 	// on macOS/Windows) so a slightly slower double-click reverses an already-fired
 	// reversible single-click toggle instead of leaving playback paused.
@@ -564,7 +573,11 @@ func (w *MainWindow) scheduleSingleClickAction(action config.MouseClickAction) {
 		w.executeMouseClickAction(action)
 		return
 	}
-	cancel := ctx.After(singleClickActionDelay, func() {
+	delay := singleClickActionDelay
+	if w.isTouchGestureEnabled() {
+		delay = mobileSingleClickActionDelay
+	}
+	cancel := ctx.After(delay, func() {
 		w.mu.Lock()
 		if w.singleClickGen != gen {
 			w.mu.Unlock()
@@ -599,26 +612,8 @@ func (w *MainWindow) handleMousePress(ev ui.PointerEvent) {
 		action := readEnum[config.MouseClickAction](w.cfg, config.KeyRightClickAction, config.MouseClickActionContextMenu)
 		w.executeMouseClickAction(action)
 	case ev.Button == 0: // Primary button
-		if w.IsEmbedded() || platform.IsMobile() {
-			if ev.Clicks >= 2 && ev.Clicks%2 == 0 {
-				w.cancelPendingSingleClick()
-				w.clearRecentSingleClick()
-				bounds := w.videoStage.Bounds()
-				if bounds.W > 0 {
-					relX := (ev.Window.X - bounds.X) / bounds.W
-					if relX < 0.30 {
-						_ = w.core.Seek(-10, w.exactSeekSig.Peek() == config.SeekOptionExact)
-						return
-					}
-					if relX > 0.70 {
-						_ = w.core.Seek(10, w.exactSeekSig.Peek() == config.SeekOptionExact)
-						return
-					}
-				}
-				w.executeMouseClickAction(config.MouseClickActionPause)
-				return
-			}
-			w.scheduleSingleClickAction(config.MouseClickActionHideOSC)
+		if w.isTouchGestureEnabled() {
+			w.handleMobileStageTap(ev)
 			return
 		}
 		singleAction := readEnum[config.MouseClickAction](w.cfg, config.KeySingleClickAction, config.MouseClickActionPause)
@@ -662,7 +657,7 @@ func (w *MainWindow) handleScrollEvent(ev ui.ScrollEvent) bool {
 	}}}) {
 		return true
 	}
-	// Filter trackpad momentum/inertia scroll to avoid accidental seeks/volume jumps (IINA parity).
+	// Filter trackpad momentum/inertia scroll to avoid accidental seeks/volume jumps.
 	if ev.Momentum {
 		return true
 	}
@@ -758,8 +753,38 @@ func (w *MainWindow) handleStagePointer(ev ui.PointerEvent) {
 		w.clearRecentSingleClick()
 		return
 	}
+	// When mobile Screen Lock is enabled, block all taps, drags, double-taps, and
+	// long-presses on the stage; a tap briefly reveals only the frosted Unlock capsule.
+	if w.IsTouchLocked() {
+		if ev.Kind == ui.PointerRelease && ev.Button == 0 {
+			bounds := w.stageBoundsForTouch()
+			if bounds.W <= 0 || bounds.H <= 0 || bounds.Contains(ev.Window) {
+				w.revealUnlockPrompt()
+			}
+		}
+		return
+	}
 	switch ev.Kind {
 	case ui.PointerPress:
+		// On mobile touch screens, tapping the video stage while any sheet/popover is open
+		// must dismiss the sheet first without toggling playback, OSC, or starting a drag.
+		if w.isTouchGestureEnabled() && w.anyOSCPopoverOpenPeek() {
+			w.closeOSCPopovers()
+			w.scheduleControlsAutoHide()
+			w.cancelPendingSingleClick()
+			w.clearRecentSingleClick()
+			w.cancelTouchGesture()
+			w.forcePress, w.forceFired = nil, false
+			w.stagePressConsumed = false
+			w.stagePressBlocked = false
+			w.stagePressSuppressed = true
+			if ev.Button == 0 {
+				w.stageSuppressedClicks = ev.Clicks
+			} else {
+				w.stageSuppressedClicks = 0
+			}
+			return
+		}
 		suppressed := w.stagePressBlocked
 		w.stagePressBlocked = false
 		if suppressed {
@@ -800,7 +825,9 @@ func (w *MainWindow) handleStagePointer(ev ui.PointerEvent) {
 			w.forcePress = &effectiveEv
 		}
 		w.beginTouchGestureTrack(effectiveEv)
-		w.FadeInControls()
+		if !w.isTouchGestureEnabled() {
+			w.FadeInControls()
+		}
 	case ui.PointerMove:
 		if w.stagePressSuppressed {
 			return
@@ -836,7 +863,9 @@ func (w *MainWindow) handleStagePointer(ev ui.PointerEvent) {
 		w.stagePressConsumed = false
 		w.forceFired = false
 		if click {
-			w.FadeInControls()
+			if !w.isTouchGestureEnabled() {
+				w.FadeInControls()
+			}
 			w.handleMousePress(effectiveEv)
 		}
 	}

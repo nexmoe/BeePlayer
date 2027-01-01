@@ -107,6 +107,23 @@ class BeePlayerBridgePlugin : MyGoPlugin {
                 return reply.success(context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
                     modes.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION)
             }
+            "deviceName" -> {
+                val globalName = if (Build.VERSION.SDK_INT >= 25) {
+                    Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)?.trim().orEmpty()
+                } else ""
+                val fallback = buildString {
+                    val mfr = Build.MANUFACTURER.orEmpty().trim()
+                    val model = Build.MODEL.orEmpty().trim()
+                    if (model.isEmpty()) {
+                        append(if (mfr.isNotEmpty()) mfr else "Android")
+                    } else if (mfr.isNotEmpty() && !model.startsWith(mfr, ignoreCase = true)) {
+                        append(mfr).append(' ').append(model)
+                    } else {
+                        append(model)
+                    }
+                }
+                return reply.success(if (globalName.isNotEmpty() && !globalName.equals("localhost", ignoreCase = true)) globalName else fallback)
+            }
             "setFrameRate" -> {
                 // FileLoaded can arrive before MyGo creates the video underlay.
                 if (Build.VERSION.SDK_INT < 30) throw PluginFailure("Unsupported")

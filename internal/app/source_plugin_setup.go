@@ -1,7 +1,6 @@
 package app
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"io/fs"
@@ -24,29 +23,7 @@ func (a *Application) sourcePlugin(id string) *plugin.ManagedPlugin {
 }
 
 func bundledSourcePlugin(id string) bool {
-	return slices.ContainsFunc(sourceplugin.Store().BundledEntries, func(entry plugin.StoreEntry) bool { return entry.ID == id })
-}
-
-func (a *Application) availableSourcePlugins() []welcome.PluginSourceSchema {
-	var out []welcome.PluginSourceSchema
-	seen := make(map[string]bool)
-	for _, schema := range a.pluginSourceSchemas() {
-		seen[schema.PluginID] = true
-	}
-	for _, p := range a.Plugins.Plugins() {
-		id := p.Manifest.Identifier
-		if !seen[id] && !p.Builtin && p.Manifest.BeePlayerAPIVersion == plugin.BeePlayerAPIVersionV2 && p.Manifest.HasPermission(plugin.PermissionBeePlayerSource) {
-			out = append(out, welcome.PluginSourceSchema{PluginID: id, Label: p.Text(i18n.Locale(), p.Manifest.Name), NeedsSetup: true})
-			seen[id] = true
-		}
-	}
-	for _, entry := range sourceplugin.Store().BundledEntries {
-		if !seen[entry.ID] {
-			out = append(out, welcome.PluginSourceSchema{PluginID: entry.ID, Label: entry.Name, NeedsSetup: true})
-		}
-	}
-	slices.SortStableFunc(out, func(a, b welcome.PluginSourceSchema) int { return cmp.Compare(a.Label, b.Label) })
-	return out
+	return slices.ContainsFunc(sourceplugin.BundledPackages().BundledEntries, func(entry plugin.StoreEntry) bool { return entry.ID == id })
 }
 
 // prepareSourcePlugin is called by user-initiated actions only. Startup,
@@ -76,7 +53,7 @@ func (a *Application) prepareSourcePlugin(ctx context.Context, id string) ([]wel
 		if !bundledSourcePlugin(id) {
 			return nil, errors.New(i18n.T("welcome.sources.pluginMissing"))
 		}
-		installed, err := sourceplugin.Store().InstallBundled(ctx, id, a.Plugins)
+		installed, err := sourceplugin.BundledPackages().InstallBundled(ctx, id, a.Plugins)
 		changed = installed != nil
 		if err != nil {
 			return nil, err

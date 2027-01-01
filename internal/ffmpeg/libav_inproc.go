@@ -385,7 +385,7 @@ func avArtwork(ctx context.Context, path string) ([]byte, string, error) {
 	return bytes.Clone(b), mime, nil
 }
 
-func (in *avInput) decoder(s *avStream) (uintptr, error) {
+func (in *avInput) decoder(s *avStream, keyframesOnly bool) (uintptr, error) {
 	codec := in.findDecoder(s.params.codec)
 	if codec == 0 {
 		return 0, fmt.Errorf("libav: decoder unavailable for %s", in.codecName(s.params.codec))
@@ -402,7 +402,7 @@ func (in *avInput) decoder(s *avStream) (uintptr, error) {
 		if rc >= 0 {
 			rc = in.dictSet(&opts, "threads", "1", 0)
 		}
-		if rc >= 0 {
+		if rc >= 0 && keyframesOnly {
 			rc = in.dictSet(&opts, "skip_frame", "nokey", 0)
 		}
 	}
@@ -482,7 +482,7 @@ func (in *avInput) jpegFrame(f *avFrame, s *avStream, limit int) ([]byte, error)
 	return data.Bytes(), nil
 }
 
-func avFrames(ctx context.Context, path string, width, count int, seek float64, progress func([]model.Thumbnail, float64)) (ThumbnailBatch, error) {
+func avFrames(ctx context.Context, path string, width, count int, seek float64, exact bool, progress func([]model.Thumbnail, float64)) (ThumbnailBatch, error) {
 	batch := ThumbnailBatch{width: width}
 	in, err := openAV(ctx, path)
 	if err != nil {
@@ -515,7 +515,7 @@ func avFrames(ctx context.Context, path string, width, count int, seek float64, 
 			}
 		}
 	}
-	decoder, err := in.decoder(s)
+	decoder, err := in.decoder(s, !exact)
 	if err != nil {
 		return batch, err
 	}
@@ -526,6 +526,9 @@ func avFrames(ctx context.Context, path string, width, count int, seek float64, 
 	}
 	defer in.freeFrame(&f)
 	next := 0.0
+	if exact {
+		next = seek
+	}
 	err = in.packets(s, func(pkt *avPacket) (bool, error) {
 		if rc := in.send(decoder, pkt); rc < 0 {
 			return true, in.failure("send video", rc)
@@ -579,9 +582,9 @@ func avFrames(ctx context.Context, path string, width, count int, seek float64, 
 }
 
 func avPoster(ctx context.Context, path string, width int, at float64) (thumbnailFrame, error) {
-	batch, err := avFrames(ctx, path, width, 1, at, nil)
+	batch, err := avFrames(ctx, path, width, 1, at, false, nil)
 	if err != nil && at > 0 && ctx.Err() == nil {
-		batch, err = avFrames(ctx, path, width, 1, 0, nil)
+		batch, err = avFrames(ctx, path, width, 1, 0, false, nil)
 	}
 	if err != nil {
 		return thumbnailFrame{}, err
@@ -662,7 +665,7 @@ func avWebVTT(ctx context.Context, path, selector string) ([]byte, error) {
 	default:
 		return nil, fmt.Errorf("unsupported text subtitle codec %q", name)
 	}
-	decoder, err := in.decoder(s)
+	decoder, err := in.decoder(s, false)
 	if err != nil {
 		return nil, err
 	}

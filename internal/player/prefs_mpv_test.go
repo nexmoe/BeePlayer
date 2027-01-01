@@ -17,7 +17,6 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/logger"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/mpv"
-	"github.com/nexmoe/BeePlayer/internal/subtitle"
 )
 
 func TestHDRSubtitlePreferencesAreOptional(t *testing.T) {
@@ -204,7 +203,7 @@ func TestMPVPreferencesOffscreen(t *testing.T) {
 		}
 		dataDir := t.TempDir()
 		manager := NewManager(ManagerDeps{
-			Config: cfg, YTDLP: &subtitle.YTDLPManager{DataDir: dataDir},
+			Config: cfg, DataDir: dataDir,
 			NewMPV: func() *mpv.Controller { return mpv.NewNativeController(lib) },
 		})
 		core := manager.NewPlayerCoreWithOptions(map[string]string{"vo": "null", "ao": "null", "force-window": "no"})
@@ -360,42 +359,22 @@ func TestMPVPreferencesOffscreen(t *testing.T) {
 		expectMPVPreferences(t, core, map[string]string{"tone-mapping-param": "1.8"})
 	})
 
-	t.Run("user changes raw options and the yt-dlp search path while mpv runs", func(t *testing.T) {
-		// Given an offscreen player and an existing executable in a custom search path.
+	t.Run("user changes raw options while mpv runs without a resolver plugin", func(t *testing.T) {
+		// Given an offscreen player with advanced settings turned off.
 		cfg := preferenceTestStore(t)
-		executable, err := os.Executable()
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		setTestPreference(t, cfg, config.KeyYtdlSearchPath, executable)
-		setTestPreference(t, cfg, config.KeyYtdlRawOptions, "format=best")
 		core := startOffscreenPreferenceCore(t, cfg, nil)
 		setTestPreference(t, cfg, config.KeyUserOptions, [][]string{{"contrast", "8"}})
 		expectMPVPreferences(t, core, map[string]string{"contrast": "0"})
+		// When the user enables advanced settings, the override takes effect.
 		setTestPreference(t, cfg, config.KeyEnableAdvancedSettings, true)
 		expectMPVPreferences(t, core, map[string]string{"contrast": "8"})
-		setTestPreference(t, cfg, config.KeyYtdlRawOptions, "format=worst")
-		setTestPreference(t, cfg, config.KeyYtdlEnabled, false)
-		setTestPreference(t, cfg, config.KeyYtdlSearchPath, "")
-		setTestPreference(t, cfg, config.KeyYtdlSearchPath, executable)
-		if _, err := core.MPV.GetString("option-info/ytdl/type"); err == nil {
-			expectMPVPreferences(t, core, map[string]string{"ytdl": "no", "ytdl-raw-options": "format=worst"})
-		}
-		var raw [][]string
-		if _, err := core.MPV.GetString("option-info/script-opts/type"); err == nil {
-			raw = [][]string{{"script-opts", "test-option=keep"}}
-		}
-		setTestPreference(t, cfg, config.KeyUserOptions, raw)
+		// Then clearing the overrides restores defaults without enabling an external tool.
+		setTestPreference(t, cfg, config.KeyUserOptions, [][]string{})
 		expectMPVPreferences(t, core, map[string]string{"contrast": "0"})
-		if len(raw) > 0 {
-			node, err := core.MPV.GetNode("options/script-opts")
-			options, _ := node.(map[string]any)
-			path, _ := options["ytdl_hook-ytdl_path"].(string)
-			if err != nil || !strings.HasPrefix(path, executable+string(os.PathListSeparator)) || options["test-option"] != "keep" {
-				t.Fatalf("yt-dlp path or existing script options lost: %v (%v)", node, err)
-			}
+		if _, err := core.MPV.GetString("option-info/ytdl/type"); err == nil {
+			expectMPVPreferences(t, core, map[string]string{"ytdl": "no"})
 		}
+
 	})
 
 }

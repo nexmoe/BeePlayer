@@ -14,7 +14,7 @@ import (
 )
 
 func TestMobileSession(t *testing.T) {
-	t.Run("user returns to downloads with current progress after background termination", func(t *testing.T) {
+	t.Run("user returns to me with current progress after background termination", func(t *testing.T) {
 		// Given a previous history checkpoint for the same playback session.
 		h, err := config.OpenHistoryStore(filepath.Join(t.TempDir(), "history.json"))
 		if err != nil {
@@ -25,14 +25,14 @@ func TestMobileSession(t *testing.T) {
 			t.Fatal(err)
 		}
 		a := &Application{History: h, WelcomeWindow: welcome.New(welcome.WelcomeDeps{})}
-		a.WelcomeWindow.SelectNav(welcome.NavDownloads)
+		a.WelcomeWindow.SelectNav(welcome.NavMe)
 		// When playback advances and the application is restored in a fresh window.
 		entry.Progress = 10500 * time.Millisecond
 		state := a.encodeMobileSession(entry)
 		a.WelcomeWindow = welcome.New(welcome.WelcomeDeps{})
 		a.restoreMobileSession(state)
 		// Then the tab and position return without launching a player.
-		if a.WelcomeWindow.CurrentNav() != welcome.NavDownloads || h.Entries()[0].Progress != entry.Progress {
+		if a.WelcomeWindow.CurrentNav() != welcome.NavMe || h.Entries()[0].Progress != entry.Progress {
 			t.Fatalf("state=%s history=%v", state, h.Entries())
 		}
 		entry.Date = entry.Date.Add(time.Hour)

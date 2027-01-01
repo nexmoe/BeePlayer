@@ -177,6 +177,11 @@ func (b welcomeSources) sourceItem(row library.Source) welcome.SourceItem {
 			}
 		}
 	}
+	if b.app.Plugins.InstallableSource(vfs.SourceKind(row.Kind)) {
+		if _, enabled := b.app.Plugins.NativeSource(vfs.SourceKind(row.Kind)); !enabled {
+			out.Status, out.ScanDisabled, out.LastError = welcome.SourceMissingPlugin, true, ""
+		}
+	}
 	if progress, ok := b.app.SourceScanProgress(row.ID); ok {
 		view := toScanProgressView(progress)
 		out.ScanProgress = &view
@@ -271,7 +276,7 @@ func (b welcomeSources) RemoveSource(id string) error {
 		return err
 	}
 	defer done()
-	ctx, cancel := context.WithTimeout(life, 15*time.Second)
+	ctx, cancel := context.WithTimeout(life, 60*time.Second)
 	defer cancel()
 	err = b.app.DeleteVFSSource(ctx, id)
 	if err == nil && b.app.SettingsWindow != nil {
@@ -462,6 +467,7 @@ func (b welcomeDownloads) ListTasks() []welcome.DownloadTaskView {
 			SourceName: idx.sources[row.SourceID].Name,
 			Title:      path.Base(row.RemotePath),
 			RemotePath: row.RemotePath,
+			Route:      row.Route,
 			LocalPath:  row.LocalPath,
 			DoneBytes:  row.DoneBytes,
 			TotalBytes: row.TotalBytes,
@@ -476,10 +482,16 @@ func (b welcomeDownloads) ListTasks() []welcome.DownloadTaskView {
 		}
 		if state == welcome.DownloadCompleted {
 			item.PlayURL = sourcePlayURL(row.SourceID, row.RemotePath)
+			if row.SourceID == "beeplayer.offline" {
+				item.PlayURL = filePlayURL(library.MediaFile{ID: "offline:" + row.ID})
+			}
 		}
 
 		// Enrich with linked MediaItem / Episode metadata & artwork from the cached snapshot.
 		file := idx.fileByID[row.OriginFileID]
+		if file == nil && row.SourceID == "beeplayer.offline" {
+			file = idx.fileByID["offline:"+row.ID]
+		}
 		if file == nil && row.SourceID != "" && row.RemotePath != "" {
 			file = idx.fileBySourcePath[sourcePathKey{sourceID: row.SourceID, remotePath: row.RemotePath}]
 		}
@@ -490,13 +502,15 @@ func (b welcomeDownloads) ListTasks() []welcome.DownloadTaskView {
 					itemID = firstNonempty(itemID, ep.SeriesID)
 				}
 			}
-			if mediaItem := idx.itemByID[itemID]; mediaItem != nil {
+			if original := idx.itemByID[itemID]; original != nil {
+				display := idx.displayPlayback(library.PlaybackEntry{Item: *original, Episode: idx.episodeByID[file.EpisodeID]})
+				mediaItem := display.Item
 				item.MediaID = mediaItem.ID
 				item.PosterKey = mediaItem.PosterKey
 				if file.EpisodeID != "" {
 					item.MediaKind = welcome.MediaSeries
 					item.Title = firstNonempty(mediaItem.Title, item.Title)
-					if ep := idx.episodeByID[file.EpisodeID]; ep != nil {
+					if ep := display.Episode; ep != nil {
 						if strings.TrimSpace(ep.Title) != "" {
 							item.Subtitle = fmt.Sprintf("S%d E%d · %s", ep.SeasonNum, ep.EpisodeNum, ep.Title)
 						} else {
@@ -518,6 +532,7 @@ func (b welcomeDownloads) ListTasks() []welcome.DownloadTaskView {
 				}
 			}
 		}
+		idx.enrichDownload(&item, row)
 		out = append(out, item)
 	}
 	return out
@@ -576,6 +591,10 @@ func (a *Application) EnqueueDownload(ctx context.Context, sourceID, name string
 		return nil, err
 	}
 	defer done()
+	return a.enqueueDownload(ctx, sourceID, name, download.EnqueueOptions{})
+}
+
+func (a *Application) enqueueDownload(ctx context.Context, sourceID, name string, opts download.EnqueueOptions) ([]library.Download, error) {
 	p, err := a.sourceProviderForUse(ctx, sourceID)
 	if err != nil {
 		return nil, err
@@ -587,9 +606,8 @@ func (a *Application) EnqueueDownload(ctx context.Context, sourceID, name string
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
-	rows, err := a.Downloads.Enqueue(ctx, sourceID, name, download.EnqueueOptions{
-		OriginFileID: origin.ID, AutoDeleteOnWatched: a.Config.Bool(config.KeyDownloadDeleteOnWatched),
-	})
+	opts.OriginFileID, opts.AutoDeleteOnWatched = origin.ID, a.Config.Bool(config.KeyDownloadDeleteOnWatched)
+	rows, err := a.Downloads.Enqueue(ctx, sourceID, name, opts)
 	a.media.changes.notify()
 	return rows, err
 }

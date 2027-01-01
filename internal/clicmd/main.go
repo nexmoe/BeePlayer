@@ -18,6 +18,7 @@ import (
 
 	i18n "github.com/nexmoe/BeePlayer/internal/i18n/cli"
 	"github.com/nexmoe/BeePlayer/internal/ipc"
+	"github.com/nexmoe/BeePlayer/internal/profile"
 )
 
 var Version = "1.0.0"
@@ -156,6 +157,8 @@ func open(ctx context.Context, req ipc.OpenRequest, stdin io.Reader) error {
 	client := ipc.Client{}
 	if _, err := client.Open(ctx, req, stdin); !errors.Is(err, ipc.ErrUnavailable) {
 		return err
+	} else if profile.IsDevelopment() {
+		return fmt.Errorf("start the development app with mygo dev first: %w", err)
 	}
 	path, err := os.Executable()
 	if err != nil {

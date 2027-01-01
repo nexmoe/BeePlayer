@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"github.com/nexmoe/BeePlayer/internal/sourceplugin"
 	"io/fs"
 	"net/url"
 	"os"
@@ -18,8 +17,11 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/player"
+	"github.com/nexmoe/BeePlayer/internal/plugin"
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
+	"github.com/nexmoe/BeePlayer/internal/sourceplugin/ytdlp"
 	"github.com/nexmoe/BeePlayer/internal/subtitle"
+	"github.com/nexmoe/BeePlayer/internal/syncv2"
 	beeui "github.com/nexmoe/BeePlayer/internal/ui"
 	"github.com/nexmoe/BeePlayer/internal/ui/mainwin"
 	"github.com/nexmoe/BeePlayer/internal/ui/menu"
@@ -60,8 +62,8 @@ func (a *Application) session(core *player.Core) *PlayerSession {
 	s.Main = mainwin.New(core, a.Config, s.Sidebar, mainActions)
 	s.Mini = miniplayer.New(core, a.Config, a.Actions)
 	s.Mini.SetPosterLoader(s.Sidebar.PosterLoader())
-	oldCommand := core.Input.IINACommand
-	core.Input.IINACommand = func(cmd string) bool {
+	oldCommand := core.Input.AppCommand
+	core.Input.AppCommand = func(cmd string) bool {
 		if a.handleCommand(core, cmd) {
 			return true
 		}
@@ -146,7 +148,7 @@ func (a *Application) openFilesWithResult(paths []string, invert bool) error {
 }
 
 func (a *Application) openRecent(location string) {
-	a.openFiles([]string{location}, false)
+	a.playWelcomeURL(location)
 }
 
 func (a *Application) openExternalURL(rawURL string) {
@@ -196,13 +198,14 @@ func (a *Application) prepareSettingsPage(page string) {
 		} else if a.SettingsWindow != nil {
 			a.SettingsWindow.SetAgentService(svc)
 		}
-	case settings.PageLibrary, settings.PageDownloads, settings.PageSync,
+	case settings.PageGeneral, settings.PageLibrary, settings.PageDownloads, settings.PageSync,
 		"sources", "cloud-sync", "extensions",
-		settings.PageStorage, settings.PageNetwork, settings.PagePlugin:
+		settings.PageStorage, settings.PagePlugin:
 		if err := a.ensureMediaPlatform(); err != nil {
 			mediaWarning("open media settings", err)
-		} else {
-			a.SettingsWindow.SetMediaServices(a.ExtMan, a.Library, a.VFSRegistry, a.Downloads, a.CloudSync)
+		} else if a.SettingsWindow != nil {
+			a.SettingsWindow.SetMediaServices(a.Library, a.VFSRegistry, a.Downloads, nil)
+			a.SettingsWindow.SetSyncV2(a.SyncV2)
 		}
 	}
 }
@@ -278,8 +281,6 @@ func (a *Application) initializeWindowsWithUpdater(version, build string, update
 		onOpen := func(raw string, enqueue bool) {
 			c := a.Players.ActiveOrNewForMenuAction(newWindow && !platform.IsSingleWindow())
 			if enqueue && len(c.Info.Snapshot().Playlist) > 0 {
-				a.prepareOnlinePlayback([]string{raw})
-				c.RefreshYTDLP()
 				_ = c.AppendToPlaylist(raw)
 			} else {
 				_, _ = a.openRequest(ipc.OpenRequest{Files: []string{raw}})
@@ -332,16 +333,9 @@ func (a *Application) initializeWindowsWithUpdater(version, build string, update
 			a.LogWindow.Show()
 		}
 	}
-	// About is integrated inline inside the Welcome Window's About pane (no separate About window).
+	// About is integrated as a subpage inside Settings (no separate About window).
 	a.Actions.OpenAboutWindow = func() {
-		if a.AboutWindow == nil {
-			a.AboutWindow = windows.NewAboutWindow(a.Config, version, build)
-			a.AboutWindow.OnCheckForUpdates = updates.CheckForUpdates
-		}
-		a.showWelcome()
-		if a.WelcomeWindow != nil {
-			a.WelcomeWindow.SelectNav(welcome.NavAbout)
-		}
+		a.showSettings(settings.PageAbout)
 	}
 	a.Actions.OpenGuideWindow = func() {
 		if a.GuideWindow == nil {
@@ -353,16 +347,21 @@ func (a *Application) initializeWindowsWithUpdater(version, build string, update
 	}
 	a.Actions.ToggleMusicMode = func(c *player.Core) {
 		if s := a.session(c); s != nil {
-			if platform.IsSingleWindow() && a.WelcomeWindow != nil {
-				if a.WelcomeWindow.IsPlayerMinimized() {
-					a.WelcomeWindow.RestorePlayer()
-					c.Info.Update(func(v *player.Snapshot) { v.InMiniPlayer = false })
-				} else {
-					if !a.WelcomeWindow.HasActivePlayer() {
-						a.presentPlayer(s)
+			if platform.IsSingleWindow() {
+				if a.WelcomeWindow == nil {
+					a.WelcomeWindow = a.newWelcomeWindow(Version)
+				}
+				if a.WelcomeWindow != nil {
+					if a.WelcomeWindow.IsPlayerMinimized() {
+						a.WelcomeWindow.RestorePlayer()
+						c.Info.Update(func(v *player.Snapshot) { v.InMiniPlayer = false })
+					} else {
+						if !a.WelcomeWindow.HasActivePlayer() {
+							a.presentPlayer(s)
+						}
+						a.WelcomeWindow.MinimizePlayer()
+						c.Info.Update(func(v *player.Snapshot) { v.InMiniPlayer = true })
 					}
-					a.WelcomeWindow.MinimizePlayer()
-					c.Info.Update(func(v *player.Snapshot) { v.InMiniPlayer = true })
 				}
 				return
 			}
@@ -508,11 +507,21 @@ func (a *Application) initializeWindowsWithUpdater(version, build string, update
 		}
 		a.showDesktopPlayer(s)
 	})
+	if a.Config.Bool(config.KeyCloudSyncEnabled) {
+		go func() { mediaWarning("start sync", a.ensureMediaPlatform()) }()
+	}
 	a.SystemSync = player.NewSystemSync(a.Players, mygo.Power, mygo.NowPlaying)
 }
 
 // A player started inside Big Screen needs desktop window bindings on its first exit.
 func (a *Application) showDesktopPlayer(s *PlayerSession) {
+	if s == nil {
+		return
+	}
+	if platform.IsSingleWindow() {
+		a.presentPlayer(s)
+		return
+	}
 	c := s.Core
 	existing := s.Main.Window()
 	if existing != nil && !existing.IsDestroyed() {
@@ -526,6 +535,9 @@ func (a *Application) showDesktopPlayer(s *PlayerSession) {
 		win.OnClosed(func() {
 			if mini := s.Mini.Window(); mini == nil || mini.IsDestroyed() || !mini.IsVisible() {
 				s.closePanels()
+				if a.Players.Active() == c {
+					a.Players.SetActive(nil)
+				}
 				go c.Shutdown()
 			}
 		})
@@ -533,23 +545,37 @@ func (a *Application) showDesktopPlayer(s *PlayerSession) {
 }
 
 func (a *Application) newSettingsWindow(version, build string, updates *UpdateController) *settings.SettingsWindow {
+	var ctrl settings.SyncV2Controller
+	a.media.mu.Lock()
+	if a.SyncV2 != nil {
+		ctrl = a.SyncV2
+	}
+	a.media.mu.Unlock()
 	w := settings.New(settings.SettingsDeps{
+		SyncV2:      ctrl,
 		PluginSlots: a.PluginSlots, PluginSDUI: a.PluginSDUI, PluginSurfaces: a.PluginSurfaces, PluginThemes: a.PluginThemes,
-		OnPluginAction: a.onPluginAction, OnPluginsChanged: a.pluginsChanged,
-		OnBuiltinPluginChanged: a.builtinPluginChanged,
-		OnPluginSettingChanged: a.setPluginSetting,
+		OnPluginAction: a.onPluginAction, OnPluginsChanged: func() { a.pluginsChanged(); a.syncChanged(syncv2.DomainPluginsReview) },
+		OnPluginSettingChanged: func(id, key string, value any) error {
+			err := a.setPluginSetting(id, key, value)
+			if err == nil {
+				a.syncChanged(syncv2.DomainPluginsReview)
+			}
+			return err
+		},
 
 		Config:              a.Config,
 		MCPHTTPConnection:   a.mcpHTTPConnection,
 		Secrets:             a.Secrets,
 		History:             a.History,
 		Keybinds:            a.Keybinds,
+		OnKeybindsChanged:   func(string) { a.syncChanged(syncv2.DomainSettings) },
 		KeybindsDir:         filepath.Join(a.dataDir, "keybindings"),
 		Subtitles:           a.Subtitles,
-		YTDLP:               a.YTDLP,
+		PluginTools:         map[string]plugin.ExecutableTool{ytdlp.ID: a.resolver},
+		OnPluginToolUpdated: a.refreshResolver,
 		Plugins:             a.Plugins,
 		PluginsDir:          filepath.Join(a.dataDir, "plugins"),
-		PluginStore:         sourceplugin.Store(),
+		PluginStore:         a.pluginStore(),
 		ThumbCache:          a.CacheManager,
 		SubCacheDir:         a.subtitleCacheDir(),
 		ArtworkCacheDir:     filepath.Join(a.dataDir, "artwork"),
@@ -567,7 +593,6 @@ func (a *Application) newSettingsWindow(version, build string, updates *UpdateCo
 		OnOMDbKeyChanged:    a.reloadOMDb,
 		OnTestOMDbKey:       a.TestOMDbKey,
 		OnCloudSync:         a.SyncCloud,
-		OnExtensionsChanged: func() { _ = a.RefreshExtensions() },
 		OnOpenWelcomeSources: func() {
 			a.showWelcome()
 			if a.WelcomeWindow != nil {

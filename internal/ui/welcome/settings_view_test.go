@@ -19,6 +19,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/plugin"
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
 	"github.com/nexmoe/BeePlayer/internal/review"
+	"github.com/nexmoe/BeePlayer/internal/sourceplugin"
 	"github.com/nexmoe/BeePlayer/internal/ui/settings"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
@@ -118,9 +119,13 @@ func TestWelcomeInlineSettingsTwoLayerSidebarDesktop(t *testing.T) {
 			settingsPageTitle := findUnclipped(t, tt, "Settings Page Title")
 
 			assertDIPNear(t, "layer2TopSpacer.Y", secHeader.Y, 0, tol)
-			assertDIPNear(t, "layer2TopSpacer.H", secHeader.H, PagePadX+2, tol)
+			assertDIPNear(t, "layer2TopSpacer.H", secHeader.H, 42, tol)
 			assertDIPNear(t, "settingsHeader.Y", settingsHeader.Y, 0, tol)
-			assertDIPNear(t, "settingsHeader.H", settingsHeader.H, PagePadX+HeaderRowH+HeaderBarGap, tol)
+			assertDIPNear(t, "settingsHeader.H", settingsHeader.H, 36+48+36, tol)
+			homeTile := findButtonUnclipped(t, tt, "Home")
+			searchSettings := findUnclipped(t, tt, "Search Settings")
+			assertDIPNear(t, "searchSettings.CenterY == home.CenterY", searchSettings.Y+searchSettings.H/2, homeTile.Y+homeTile.H/2, tol)
+			assertDIPNear(t, "settingsTitle.CenterY == home.CenterY", settingsPageTitle.Y+settingsPageTitle.H/2, homeTile.Y+homeTile.H/2, tol)
 			assertDIPNear(t, "settingsHeader.X", settingsHeader.X, SidebarRailWidth+studio.SidebarWidth, tol)
 			assertDIPNear(t, "settingsHeader.W", settingsHeader.W, 1080-SidebarRailWidth-studio.SidebarWidth, tol)
 			assertDIPNear(t, "settingsPageTitle.X", settingsPageTitle.X, SidebarRailWidth+studio.SidebarWidth+studio.ContentPadX, tol)
@@ -338,19 +343,19 @@ func TestWelcomeInlineSettingsUnifiedPluginsPage(t *testing.T) {
 	kbDir := t.TempDir()
 	pluginsDir := t.TempDir()
 
-	// Seed one installed plugin so the Installed Plugins card shows live stats too.
-	bundleDir := filepath.Join(pluginsDir, "io.iina.ytdl.iinaplugin")
+	// Seed a third-party plugin alongside the built-ins to cover both card types.
+	bundleDir := filepath.Join(pluginsDir, "example.plugin.ytdl.beeplugin")
 	if err := os.MkdirAll(bundleDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(bundleDir, "Info.json"), []byte(`{"beeplayerApiVersion":1,
 		"name": "Online Media",
-		"identifier": "io.iina.ytdl",
+		"identifier": "example.plugin.ytdl",
 		"version": "1.2.0",
-		"author": {"name": "IINA Team"},
+		"author": {"name": "Test Author"},
 		"description": "Play online media using yt-dlp.",
 		"entry": "index.js",
-		"ghRepo": "iina/plugin-online-media",
+		"ghRepo": "test-catalog/plugin-online-media",
 		"permissions": ["network-request", "show-osd"]
 	}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -359,38 +364,43 @@ func TestWelcomeInlineSettingsUnifiedPluginsPage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	mgr, err := plugin.DiscoverManager(pluginsDir, plugin.InstanceOptions{})
+	mgr, err := plugin.DiscoverManager(pluginsDir, plugin.InstanceOptions{IncludeStudio: true}, sourceplugin.NativeSources(cfg, t.TempDir())...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = mgr.Close() })
+	const embyID = "io.beeplayer.source.emby"
+	store := sourceplugin.Store()
+	if _, err := store.InstallBundled(t.Context(), embyID, mgr); err != nil {
+		t.Fatal(err)
+	}
 	slots := pluginui.NewSlotRegistry()
 
 	now := time.Now().UTC()
 	catalog := []plugin.StoreEntry{
 		{
 			Name:        "Online Media",
-			ID:          "io.iina.ytdl",
-			URL:         "https://github.com/iina/plugin-online-media",
+			ID:          "example.plugin.ytdl",
+			URL:         "https://github.com/test-catalog/plugin-online-media",
 			Description: "Play online media using yt-dlp with automatic quality selection.",
 			Official:    true,
 		},
 		{
 			Name:        "Jellyfin",
-			ID:          "dev.mhajder.iina-jellyfin",
-			URL:         "https://github.com/mhajder/iina-jellyfin",
+			ID:          "test.media.jellyfin",
+			URL:         "https://github.com/test-owner/jellyfin",
 			Description: "Browse and stream your Jellyfin media library with synced watch progress and subtitle tracks.",
 		},
 		{
 			Name:        "AirPlay",
-			ID:          "dev.faruk.iina-airplay",
-			URL:         "https://github.com/ozykhan/iina-airplay",
+			ID:          "test.media.airplay",
+			URL:         "https://github.com/test-owner/airplay",
 			Description: "Cast the current file to an Apple TV over AirPlay; BeePlayer stays the remote.",
 		},
 		{
 			Name:        "Danmaku Cosmos",
 			ID:          "com.karappo-yu.danmaku-cosmos",
-			URL:         "https://github.com/karappo-yu/iina-plugin-danmaku-cosmos",
+			URL:         "https://github.com/test-owner/danmaku-cosmos",
 			Description: "Niconico/Bilibili danmaku with smooth Canvas rendering and Comment Art support.",
 		},
 	}
@@ -400,19 +410,19 @@ func TestWelcomeInlineSettingsUnifiedPluginsPage(t *testing.T) {
 		pushedAt                string
 	}
 	statsByRepo := map[string]mockStats{
-		"iina/plugin-online-media": {
+		"test-catalog/plugin-online-media": {
 			stars: 51, forks: 14, downloads: 18400, version: "v1.2.0", license: "MIT",
 			pushedAt: now.Add(-3 * 24 * time.Hour).Format(time.RFC3339),
 		},
-		"mhajder/iina-jellyfin": {
+		"test-owner/jellyfin": {
 			stars: 1240, forks: 84, downloads: 42500, version: "v1.4.2", license: "MIT",
 			pushedAt: now.Add(-5 * time.Hour).Format(time.RFC3339),
 		},
-		"ozykhan/iina-airplay": {
+		"test-owner/airplay": {
 			stars: 318, forks: 21, downloads: 9600, version: "v0.9.4", license: "Apache-2.0",
 			pushedAt: now.Add(-14 * 24 * time.Hour).Format(time.RFC3339),
 		},
-		"karappo-yu/iina-plugin-danmaku-cosmos": {
+		"test-owner/danmaku-cosmos": {
 			stars: 186, forks: 19, downloads: 5400, version: "v2.1.0", license: "GPL-3.0",
 			pushedAt: now.Add(-45 * 24 * time.Hour).Format(time.RFC3339),
 		},
@@ -449,6 +459,9 @@ func TestWelcomeInlineSettingsUnifiedPluginsPage(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
+	store.URL = srv.URL + "/catalog.json"
+	store.GitHubAPIBase = srv.URL
+	store.Client = srv.Client()
 
 	for _, tc := range []struct {
 		name  string
@@ -466,12 +479,8 @@ func TestWelcomeInlineSettingsUnifiedPluginsPage(t *testing.T) {
 				Plugins:     mgr,
 				PluginsDir:  pluginsDir,
 				PluginSlots: slots,
-				PluginStore: &plugin.StoreClient{
-					URL:           srv.URL + "/catalog.json",
-					GitHubAPIBase: srv.URL,
-					Client:        srv.Client(),
-				},
-				Extras: platform.NewPlatformExtras(),
+				PluginStore: store,
+				Extras:      platform.NewPlatformExtras(),
 			})
 			if _, err := sw.Plugins().FetchStore(context.Background()); err != nil {
 				t.Fatalf("FetchStore: %v", err)
@@ -488,7 +497,7 @@ func TestWelcomeInlineSettingsUnifiedPluginsPage(t *testing.T) {
 				Settings:  sw,
 			})
 
-			tt := ui.NewTester(w.View(), 1120, 920)
+			tt := ui.NewTester(w.View(), 1600, 980)
 			t.Cleanup(tt.Close)
 			tt.SetDark(tc.theme == config.ThemeDark)
 			tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78, Bottom: 22, ControlsLeft: 14})
@@ -499,19 +508,30 @@ func TestWelcomeInlineSettingsUnifiedPluginsPage(t *testing.T) {
 			tt.Frame()
 
 			if _, ok := tt.Find("Plugin Page Tabs"); ok {
-				t.Fatal("expected a single embedded plugin page without tabs")
+				t.Fatal("expected unified plugin category tabs without separate Plugin Page Tabs")
 			}
 			for _, label := range []string{
-				"Installed Plugins Card",
 				"Developer Mode Card",
-				"Downloads mhajder/iina-jellyfin",
-				"Stars mhajder/iina-jellyfin",
+				"Downloads test-owner/jellyfin",
+				"Stars test-owner/jellyfin",
 				"Plugin Store Grid",
+				"Store Card " + embyID,
+				"Store Card io.beeplayer.source.jellyfin",
+				"Store Card io.beeplayer.source.plex",
+				"Installed Card " + plugin.StudioID,
+				"Installed Card io.beeplayer.source.local",
 				"Protected Chrome Card",
 				"UI Slots Overrides Card",
 			} {
 				if _, ok := tt.Find(label); !ok {
 					t.Fatalf("embedded plugin page missing %q", label)
+				}
+			}
+			for _, kind := range []string{"jellyfin", "plex", "fnos"} {
+				card, _ := tt.Find("Store Card io.beeplayer.source." + kind)
+				icon, ok := tt.Find("Plugin Icon io.beeplayer.source." + kind)
+				if !ok || !card.Contains(icon.Center()) || icon.W != 30 || icon.H != 30 {
+					t.Fatalf("missing App Store icon in %s store card: card=%v icon=%v", kind, card, icon)
 				}
 			}
 
@@ -524,6 +544,55 @@ func TestWelcomeInlineSettingsUnifiedPluginsPage(t *testing.T) {
 					}
 				}
 			}
+
+			// Switch to Installed tab: verifies Installed Plugins Grid, built-in plugins, and Local origin badge.
+			if err := mgr.SetInstallOrigin("example.plugin.ytdl", plugin.OriginLocal); err != nil {
+				t.Fatal(err)
+			}
+			sw.Plugins().RefreshInstalled()
+			if err := tt.Click("Installed"); err != nil {
+				t.Fatalf("click Installed tab: %v", err)
+			}
+			tt.Advance(250 * time.Millisecond)
+			tt.Frame()
+
+			for _, label := range []string{
+				"Installed Plugins Grid",
+				"Plugin Origin Local example.plugin.ytdl",
+				"Installed Card io.beeplayer.source.ftp",
+				"Installed Card io.beeplayer.source.local",
+			} {
+				if _, ok := tt.Find(label); !ok {
+					t.Fatalf("installed tab missing %q", label)
+				}
+			}
+			embyCard, hasEmby := tt.Find("Installed Card " + embyID)
+			onlineCard, hasOnline := tt.Find("Installed Card example.plugin.ytdl")
+			studioCard, hasStudio := tt.Find("Installed Card " + plugin.StudioID)
+			if !hasEmby || !hasOnline || !hasStudio || onlineCard.X <= embyCard.X+embyCard.W || studioCard.X <= onlineCard.X+onlineCard.W {
+				t.Fatalf("expected the first three installed cards side by side: emby=%+v online=%+v studio=%+v", embyCard, onlineCard, studioCard)
+			}
+			assertDIPNear(t, "installed grid row alignment", embyCard.Y, studioCard.Y, 1)
+			assertDIPNear(t, "installed grid row height", embyCard.H, studioCard.H, 1)
+
+			if outDir := os.Getenv("BEEPLAYER_DUMP_PLUGIN_PAGE_DIR"); outDir != "" {
+				if img := tt.Image(); img != nil {
+					if f, err := os.Create(filepath.Join(outDir, "plugins-installed-"+tc.name+".png")); err == nil {
+						_ = png.Encode(f, img)
+						_ = f.Close()
+					}
+				}
+			}
+
+			assertReactiveClean(t, tt)
+
+			tt.Resize(520, 980)
+			embyCard, hasEmby = tt.Find("Installed Card " + embyID)
+			onlineCard, hasOnline = tt.Find("Installed Card example.plugin.ytdl")
+			if !hasEmby || !hasOnline || onlineCard.Y <= embyCard.Y+embyCard.H {
+				t.Fatalf("expected the first two installed cards to stack: emby=%+v online=%+v", embyCard, onlineCard)
+			}
+			assertDIPNear(t, "compact installed grid alignment", embyCard.X, onlineCard.X, 1)
 			assertReactiveClean(t, tt)
 		})
 	}

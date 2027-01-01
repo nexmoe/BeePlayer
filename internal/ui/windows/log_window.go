@@ -15,7 +15,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/logger"
 )
 
-// LogWindow implements IINA's live-streaming LogWindowController.
+// LogWindow presents live application logs.
 type LogWindow struct {
 	log *logger.Logger
 	cfg *config.Store
@@ -166,6 +166,8 @@ func (w *LogWindow) Show() *mygo.Window {
 		win.Focus()
 		return win
 	}
+	w.mu.Unlock()
+
 	win := mygo.NewWindow(mygo.WindowOptions{
 		Title:     i18n.T("win.log.title"),
 		Width:     760,
@@ -175,6 +177,7 @@ func (w *LogWindow) Show() *mygo.Window {
 		StateKey:  "beeplayer.log",
 		Content:   ui.View(w.View),
 	})
+	w.mu.Lock()
 	w.win = win
 	w.mu.Unlock()
 

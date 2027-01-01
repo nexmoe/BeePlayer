@@ -18,16 +18,19 @@ type SidebarOptions struct {
 	// (e.g. WelcomeWindow's 80 DIP icon rail). It adds a 1 DIP left separator
 	// border, replaces the traffic-light spacer with a HeaderBar-aligned top bar,
 	// and uses balanced 14 DIP horizontal padding.
-	Embedded      bool
-	EmbeddedTitle func() string
+	Embedded             bool
+	EmbeddedTitle        func() string
+	EmbeddedHeaderHeight func() float32
 	// CustomWindowControls aligns the top spacer with BeePlayer's custom Windows
 	// titlebar chrome (20 DIP top margin) instead of macOS traffic lights.
 	CustomWindowControls bool
+	// Width overrides the default 236 DIP sidebar width reactively (e.g. 300 DIP in Big Screen mode).
+	Width func() float32
 }
 
 const embeddedSidebarPadX float32 = 14
 
-// SidebarContainer renders the pixel-aligned 236 DIP Kubai Studio left sidebar rail
+// SidebarContainer renders the pixel-aligned Kubai Studio left sidebar rail
 // with macOS traffic-light draggable spacing (or HeaderBar-aligned embedded chrome),
 // optional search slot, scrollable nav body, and optional sticky footer.
 func SidebarContainer(titleBar ui.Reader[ui.TitleBar], colors func() Colors, opts SidebarOptions, body func()) {
@@ -45,24 +48,31 @@ func SidebarContainer(titleBar ui.Reader[ui.TitleBar], colors func() Colors, opt
 	}
 
 	col := ui.Column().Style(
-		s.Width(SidebarWidth),
 		s.Height(s.Fill),
 		s.MinHeight(0),
 		s.NoShrink(true),
 		s.Dynamic(func() s.Attr {
 			sc := colors()
+			w := SidebarWidth
+			if opts.Width != nil {
+				if custom := opts.Width(); custom > 0 {
+					w = custom
+				}
+			}
 			if opts.Embedded {
 				divider := s.RGBA(0, 0, 0, 0.06)
 				if sc.Dark {
 					divider = s.RGBA(255, 255, 255, 0.07)
 				}
 				return s.Of(
+					s.Width(w),
 					s.Background(sc.Canvas),
 					s.BorderWidth(0, 1, 0, 0),
 					s.BorderColor(divider),
 				)
 			}
 			return s.Of(
+				s.Width(w),
 				s.Background(sc.SidebarBg),
 				s.BorderWidth(0, 1, 0, 0),
 				s.BorderColor(sc.SidebarBorder),
@@ -84,8 +94,11 @@ func SidebarContainer(titleBar ui.Reader[ui.TitleBar], colors func() Colors, opt
 					s.Width(s.Fill),
 					s.NoShrink(true),
 					s.Dynamic(func() s.Attr {
-						topPad, _ := HeaderChromeInsets(readTB(), opts.CustomWindowControls, ContentPadX, ContentPadX)
-						return s.Height(topPad + 2)
+						if opts.EmbeddedHeaderHeight != nil {
+							return s.Height(opts.EmbeddedHeaderHeight())
+						}
+						topPad, rowH := EmbeddedRailHeaderMetrics(readTB(), opts.CustomWindowControls)
+						return s.Height(topPad + (rowH-36)/2)
 					}),
 				)
 		} else {
@@ -181,6 +194,7 @@ type PillSearchFieldOptions struct {
 	ClearLabel  string
 	OnClear     func()
 	OnSubmit    func()
+	SubmitLabel string
 	ExtraStyle  s.Attr
 }
 
@@ -235,9 +249,10 @@ func PillSearchField(query *ui.Signal[string], colors func() Colors, opts PillSe
 	}
 
 	inp.Children(func() {
+		showSubmit := opts.OnSubmit != nil && opts.SubmitLabel != ""
 		iconBox := ui.Box().
 			Role(ui.RoleNone).
-			PassThrough(true).
+			PassThrough(!showSubmit).
 			Style(
 				s.Position(s.Absolute),
 				s.Top(0),
@@ -251,7 +266,16 @@ func PillSearchField(query *ui.Signal[string], colors func() Colors, opts PillSe
 			iconBox.Label(opts.IconLabel)
 		}
 		iconBox.Children(func() {
-			LineIconView(line.Search(), 13.5, 1.8, SubtleIconColor)
+			renderIcon := func() { LineIconView(line.Search(), 13.5, 1.8, SubtleIconColor) }
+			if showSubmit {
+				ui.ButtonBase().Label(opts.SubmitLabel).Tooltip(opts.SubmitLabel).OnClick(opts.OnSubmit).
+					Style(s.Width(24), s.Height(28), s.NoShrink(true), s.Radius(12),
+						s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+						s.Dynamic(func() s.Attr { return s.Hover(s.Background(colors().HoverBg)) }),
+					).Children(renderIcon)
+				return
+			}
+			renderIcon()
 		})
 
 		ui.Show(func() bool { return query.Get() != "" }, func() {
@@ -479,15 +503,17 @@ type NavRowOptions struct {
 	Trailing   func()
 	// Soft matches Welcome's borderless frosted sidebar selection/hover palette.
 	Soft bool
+	// BigScreen enables 10-foot row sizing, typography, and focus visuals.
+	BigScreen func() bool
 }
 
 // SidebarNavRow renders one calm Kubai sidebar navigation pill sharing the exact outer box,
 // inner icon slot (20x20), and label rail of SidebarSearchField.
 func SidebarNavRow(opts NavRowOptions, colors func() Colors) ui.Element {
-	return sidebarNavRow(opts, colors, nil)
+	return sidebarNavRow(opts, colors, nil, nil)
 }
 
-func sidebarNavRow(opts NavRowOptions, colors func() Colors, highlighted func() bool) ui.Element {
+func sidebarNavRow(opts NavRowOptions, colors func() Colors, highlighted func() bool, onFocus func(bool)) ui.Element {
 	var rowHovered bool
 	var iconEl ui.Element
 
@@ -501,6 +527,7 @@ func sidebarNavRow(opts NavRowOptions, colors func() Colors, highlighted func() 
 	if opts.Soft {
 		rowH = 36
 	}
+	isBig := func() bool { return opts.BigScreen != nil && opts.BigScreen() }
 
 	btn := ui.ButtonBase().
 		Label(ariaLabel).
@@ -511,7 +538,6 @@ func sidebarNavRow(opts NavRowOptions, colors func() Colors, highlighted func() 
 		}).
 		Style(
 			s.Width(s.Fill),
-			s.Height(rowH),
 			s.Padding(0, SidebarInnerPadX, 0, SidebarInnerPadX),
 			s.Radius(rowR),
 			s.Align(s.Center),
@@ -521,24 +547,36 @@ func sidebarNavRow(opts NavRowOptions, colors func() Colors, highlighted func() 
 			ui.Animate(NavTransition),
 			s.Dynamic(func() s.Attr {
 				sc := colors()
+				big := isBig()
+				h := rowH
+				var focusAttr s.Attr
+				if big {
+					tk := BigScreenLayoutTokens(0)
+					h = 50
+					focusAttr = BigScreenFocusPillAttr(sc, tk)
+				}
 				selected := opts.Selected != nil && opts.Selected()
 				if highlighted != nil {
 					if selected || highlighted() {
-						return s.TextColor(sc.TextPrimary)
+						return s.Of(s.Height(h), s.TextColor(sc.TextPrimary), focusAttr)
 					}
-					return s.TextColor(sc.TextSecondary)
+					return s.Of(s.Height(h), s.TextColor(sc.TextSecondary), focusAttr)
 				}
 
 				if selected {
 					return s.Of(
+						s.Height(h),
 						s.Background(sidebarNavHighlightColor(sc, opts.Soft, true)),
 						s.TextColor(sc.TextPrimary),
+						focusAttr,
 					)
 				}
 				return s.Of(
+					s.Height(h),
 					s.Background(s.Transparent),
 					s.TextColor(sc.TextSecondary),
 					s.Hover(s.Background(sidebarNavHighlightColor(sc, opts.Soft, false)), s.TextColor(sc.TextPrimary)),
+					focusAttr,
 				)
 			}),
 		)
@@ -553,6 +591,9 @@ func sidebarNavRow(opts NavRowOptions, colors func() Colors, highlighted func() 
 			iconEl.Repaint()
 		}
 	})
+	if onFocus != nil {
+		btn.OnFocus(onFocus)
+	}
 
 	btn.Children(func() {
 		if opts.RenderIcon != nil {
@@ -566,14 +607,17 @@ func sidebarNavRow(opts NavRowOptions, colors func() Colors, highlighted func() 
 			Style(
 				s.Grow(1),
 				s.MinWidth(0),
-				s.FontSize(13),
 				s.SingleLine(true),
 				s.Ellipsis("…"),
 				s.Dynamic(func() s.Attr {
-					if opts.Selected != nil && opts.Selected() {
-						return s.FontWeight(s.Semibold)
+					fs := float32(13)
+					if isBig() {
+						fs = BigScreenLayoutTokens(0).Type.Control
 					}
-					return s.FontWeight(s.Medium)
+					if opts.Selected != nil && opts.Selected() {
+						return s.Of(s.FontSize(fs), s.FontWeight(s.Semibold))
+					}
+					return s.Of(s.FontSize(fs), s.FontWeight(s.Medium))
 				}),
 			)
 		if opts.ID != "" {
@@ -599,6 +643,16 @@ type HeaderBarOptions struct {
 	// Settings keeps the default false; Welcome enables FlushLeft so page titles
 	// align flush with section headers, filter bars, and media grids beneath them.
 	FlushLeft bool
+	// BigScreen enables 10-foot header height, typography, and PagePadX alignment.
+	BigScreen func() bool
+	// MaxWidth optionally returns a maximum width (> 0) to constrain and
+	// horizontally center the header's inner content column so it aligns with a
+	// centered max-width reading column beneath it. Ignored when nil, <= 0, or
+	// in BigScreen mode.
+	MaxWidth func() float32
+	// WindowControls optionally renders custom window chrome pinned to the outer
+	// right edge of the header bar even when MaxWidth centers the title column.
+	WindowControls func()
 }
 
 // HeaderBar renders a compact, calm draggable top header bar aligned to macOS traffic lights
@@ -611,10 +665,121 @@ func HeaderBar(titleBar ui.Reader[ui.TitleBar], colors func() Colors, opts Heade
 		}
 		return titleBar.Get()
 	}
+	isBig := func() bool { return opts.BigScreen != nil && opts.BigScreen() }
+	readMaxWidth := func() float32 {
+		if opts.MaxWidth == nil || isBig() {
+			return 0
+		}
+		return opts.MaxWidth()
+	}
 
-	padLeft := ContentPadX + CardInnerRailX
-	if opts.FlushLeft {
-		padLeft = ContentPadX
+	renderTitleContent := func() {
+		if opts.Leading != nil {
+			opts.Leading()
+		}
+		titleEl := ui.Text(func() string {
+			if opts.Title != nil {
+				return opts.Title()
+			}
+			return ""
+		}).Style(
+			s.Grow(1),
+			s.MinWidth(0),
+			s.LetterSpacing(-0.2),
+			s.SingleLine(true),
+			s.Ellipsis("…"),
+			s.Dynamic(func() s.Attr {
+				if isBig() {
+					tk := BigScreenLayoutTokens(0)
+					return s.Of(s.FontSize(tk.Settings.PageTitleFontSize), s.FontWeight(s.Bold), s.TextColor(colors().TextPrimary))
+				}
+				return s.Of(s.FontSize(16), s.FontWeight(s.Semibold), s.TextColor(colors().TextPrimary))
+			}),
+		)
+		if opts.TitleLabel != "" {
+			titleEl.Label(opts.TitleLabel)
+		}
+		if opts.Trailing != nil {
+			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(opts.Trailing)
+		}
+	}
+
+	if opts.MaxWidth != nil {
+		outer := ui.Column().
+			DragWindow().
+			Style(
+				s.Width(s.Fill),
+				s.NoShrink(true),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.Dynamic(func() s.Attr {
+					b := readTB()
+					if isBig() {
+						tk := BigScreenLayoutTokens(0)
+						headerH := max(b.Height, tk.Chrome.HeaderHeight+12)
+						return s.Of(
+							s.Height(headerH),
+							s.Padding(0, b.Right+tk.Settings.PadX, 0, tk.Settings.PadX),
+						)
+					}
+					headerH := max(b.Height, float32(48))
+					padRight := ContentPadX
+					if readMaxWidth() <= 0 {
+						padRight = b.Right + ContentPadX
+					}
+					return s.Of(
+						s.Height(headerH),
+						s.Padding(0, padRight, 0, ContentPadX),
+					)
+				}),
+			)
+		if opts.Label != "" {
+			outer.Label(opts.Label)
+		}
+		outer.Children(func() {
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Align(s.Center),
+				s.Gap(10),
+				s.Dynamic(func() s.Attr {
+					if isBig() {
+						return s.Attr{}
+					}
+					padLeft := CardInnerRailX
+					if opts.FlushLeft {
+						padLeft = 0
+					}
+					if mw := readMaxWidth(); mw > 0 {
+						return s.Of(
+							s.MaxWidth(mw),
+							s.Padding(0, 0, 0, padLeft),
+						)
+					}
+					return s.Padding(0, 0, 0, padLeft)
+				}),
+			).Children(func() {
+				renderTitleContent()
+				if opts.WindowControls != nil {
+					ui.Show(func() bool { return isBig() || readMaxWidth() <= 0 }, opts.WindowControls)
+				}
+			})
+			if opts.WindowControls != nil {
+				ui.Show(func() bool { return !isBig() && readMaxWidth() > 0 }, func() {
+					ui.Row().Style(
+						s.Position(s.Absolute),
+						s.Top(0),
+						s.Bottom(0),
+						s.Right(0),
+						s.Align(s.Center),
+						s.Dynamic(func() s.Attr {
+							b := readTB()
+							return s.Padding(0, b.Right+ContentPadX, 0, 0)
+						}),
+					).Children(opts.WindowControls)
+				})
+			}
+		})
+		return
 	}
 
 	row := ui.Row().
@@ -626,6 +791,18 @@ func HeaderBar(titleBar ui.Reader[ui.TitleBar], colors func() Colors, opts Heade
 			s.Gap(10),
 			s.Dynamic(func() s.Attr {
 				b := readTB()
+				if isBig() {
+					tk := BigScreenLayoutTokens(0)
+					headerH := max(b.Height, tk.Chrome.HeaderHeight+12)
+					return s.Of(
+						s.Height(headerH),
+						s.Padding(0, b.Right+tk.Settings.PadX, 0, tk.Settings.PadX),
+					)
+				}
+				padLeft := ContentPadX + CardInnerRailX
+				if opts.FlushLeft {
+					padLeft = ContentPadX
+				}
 				headerH := max(b.Height, float32(48))
 				return s.Of(
 					s.Height(headerH),
@@ -638,29 +815,9 @@ func HeaderBar(titleBar ui.Reader[ui.TitleBar], colors func() Colors, opts Heade
 	}
 
 	row.Children(func() {
-		if opts.Leading != nil {
-			opts.Leading()
-		}
-		titleEl := ui.Text(func() string {
-			if opts.Title != nil {
-				return opts.Title()
-			}
-			return ""
-		}).Style(
-			s.Grow(1),
-			s.MinWidth(0),
-			s.FontSize(16),
-			s.FontWeight(s.Semibold),
-			s.LetterSpacing(-0.2),
-			s.SingleLine(true),
-			s.Ellipsis("…"),
-			s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
-		)
-		if opts.TitleLabel != "" {
-			titleEl.Label(opts.TitleLabel)
-		}
-		if opts.Trailing != nil {
-			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(opts.Trailing)
+		renderTitleContent()
+		if opts.WindowControls != nil {
+			opts.WindowControls()
 		}
 	})
 }

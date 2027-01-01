@@ -67,7 +67,7 @@ func TestBuildAppMenuOmitsTopLevelReviewAndContextMenuExposesStudioSubmenu(t *te
 
 	studioCore = deps.Manager.NewPlayerCore()
 
-	// Even in Studio mode, top-level app menu stays clean and faithful to IINA.
+	// Even in Studio mode, top-level app menu keeps the normal player structure.
 	if revTop := mc.BuildAppMenu().ItemByID("menu.review"); revTop != nil {
 		t.Fatalf("app menu must not include top-level menu.review even in Studio mode")
 	}

@@ -40,12 +40,14 @@ type SourceRoutes struct {
 	reload           func(context.Context, float64, float64) (TrackedMedia, error)
 	choices          []SourceChoice
 	selected         string
+	pinned           bool
 	resolve          func(context.Context, string) (TrackedMedia, error)
 	probe            func(context.Context, SourceReport, func(id, label string))
 	onSelected       func()
 	changing         atomic.Bool
 	mu               sync.Mutex
 	monitor          sourceMonitor
+	recommended      SourceChoice // guarded by mu, scoped to this loaded file
 }
 
 // WithChoices configures the route plan before it is handed to the player.
@@ -60,8 +62,17 @@ func (r *SourceRoutes) WithProbe(probe func(context.Context, SourceReport, func(
 	return r
 }
 
-// OnSelected commits a user selection only after mpv loads the replacement.
-// The callback runs on the player event path and must return promptly.
+func (r *SourceRoutes) WithPinnedSource(pinned bool) *SourceRoutes {
+	r.pinned = pinned
+	return r
+}
+
+func (r *SourceRoutes) HasChoices() bool {
+	return r != nil && len(r.choices) > 0
+}
+
+// OnSelected commits the choice when mpv accepts the resolved replacement.
+// Keep that choice even if the new stream cannot be decoded.
 func (r *SourceRoutes) OnSelected(f func()) *SourceRoutes {
 	r.onSelected = f
 	return r
@@ -93,8 +104,8 @@ func (c *Core) PlaybackSources() (choices []SourceChoice, selected string, activ
 	return slices.Clone(r.choices), r.selected, r.status.Label, r.changing.Load()
 }
 
-// ProbePlaybackSources runs off the UI thread. A playback change or sidebar
-// teardown cancels the probes, even if the next episode uses the same labels.
+// ProbePlaybackSources follows the current comparison off the UI thread.
+// A playback change or sidebar teardown detaches this subscriber.
 func (c *Core) ProbePlaybackSources(view context.Context, revision uint64, report SourceReport, recommend func(id, label string)) bool {
 	s := c.Info.published()
 	r, _ := c.currentRoutes(s)
@@ -121,8 +132,13 @@ func (c *Core) ProbePlaybackSources(view context.Context, revision uint64, repor
 					report(id, size, network)
 				}
 			}, func(id, label string) {
-				if recommend != nil && current() {
-					recommend(id, label)
+				if current() {
+					r.mu.Lock()
+					r.recommended = SourceChoice{ID: id, Label: label}
+					r.mu.Unlock()
+					if recommend != nil {
+						recommend(id, label)
+					}
 				}
 			})
 		}
@@ -133,13 +149,33 @@ func (c *Core) ProbePlaybackSources(view context.Context, revision uint64, repor
 // SwitchPlaybackSource resolves another route in the current file's worker
 // scope. Keep the original playing until there is a usable replacement.
 func (c *Core) SwitchPlaybackSource(id string) error {
+	return c.switchPlaybackSource(id, 0, SourceChoice{})
+}
+
+// SwitchRecommendedSource reapplies Smart at the current playhead. A stale
+// popup cannot pin a site or switch a different episode.
+func (c *Core) SwitchRecommendedSource(revision uint64, choice SourceChoice) error {
+	if choice.ID == "" || choice.Label == "" {
+		return fs.ErrInvalid
+	}
+	return c.switchPlaybackSource("", revision, choice)
+}
+
+func (c *Core) switchPlaybackSource(id string, revision uint64, expected SourceChoice) error {
 	before := c.Info.published()
 	r, _ := c.currentRoutes(before)
 	if r == nil || r.resolve == nil || len(r.choices) == 0 ||
 		(id != "" && !slices.ContainsFunc(r.choices, func(choice SourceChoice) bool { return choice.ID == id })) {
 		return fs.ErrInvalid
 	}
-	if id == r.selected {
+	if expected.ID != "" {
+		r.mu.Lock()
+		recommended := r.recommended
+		r.mu.Unlock()
+		if before.SourceRevision != revision || recommended != expected || r.pinned || r.selected != "" || r.status.Label == expected.Label {
+			return fs.ErrInvalid
+		}
+	} else if id == r.selected && !(id == "" && r.pinned) {
 		return nil
 	}
 	c.workers.mu.Lock()
@@ -152,6 +188,9 @@ func (c *Core) SwitchPlaybackSource(id string) error {
 		ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 		defer cancel()
 		next, err := r.resolve(ctx, id)
+		if err == nil && expected.ID != "" && (next.SourcePinned || next.Routes.Status().Label != expected.Label) {
+			err = fs.ErrNotExist
+		}
 		if err == nil && c.replaceSource(ctx, r, before, &next, true) {
 			return
 		}
@@ -216,7 +255,11 @@ func (m *sourceMonitor) trigger(s Snapshot, atRisk bool, now time.Time) bool {
 
 func (c *Core) updateSources(s Snapshot, atRisk bool) SourceStatus {
 	r, _ := c.currentRoutes(&s)
-	if r == nil || r.reload == nil || r.selected != "" || r.changing.Load() || c.deps.Config == nil || !c.deps.Config.Bool(config.KeyAutoFailover) {
+	if r == nil || r.changing.Load() {
+		return r.Status()
+	}
+	pinned := r.pinned || r.selected != ""
+	if !pinned && (r.reload == nil || c.deps.Config == nil || !c.deps.Config.Bool(config.KeyAutoFailover)) {
 		return r.Status()
 	}
 	if r.ExpectedTimeline != [32]byte{} {
@@ -231,6 +274,10 @@ func (c *Core) updateSources(s Snapshot, atRisk bool) SourceStatus {
 	start := r.monitor.trigger(s, atRisk, time.Now())
 	r.mu.Unlock()
 	if start {
+		if pinned {
+			c.osd(model.OSDCustom, i18n.T("player.failure.network"))
+			return r.Status()
+		}
 		c.workers.mu.Lock()
 		if ctx := c.workers.ctx; !c.workers.closed && ctx != nil && ctx.Err() == nil {
 			c.workers.wg.Go(func() { c.recoverSource(ctx, r, s) })
@@ -298,11 +345,14 @@ func (c *Core) replaceSource(ctx context.Context, r *SourceRoutes, before *Snaps
 	defer c.behavior.openMu.Unlock()
 	s := c.Info.published()
 	current, key := c.currentRoutes(s)
+	// A stalled origin can remain in mpv's seeking state for the entire
+	// resume. Let a user leave it at the displayed playhead. A new seek
+	// during resolution, or any seek during automatic failover, still wins.
 	if ctx.Err() != nil || s.PlaybackGeneration != before.PlaybackGeneration || s.CurrentURL != before.CurrentURL ||
-		s.Seeking || current != r {
+		s.Seeking && (!manual || !before.Seeking || s.Position != before.Position) || current != r {
 		return false
 	}
-	if !manual && (s.State != model.StatePlaying || !c.deps.Config.Bool(config.KeyAutoFailover) ||
+	if !manual && (r.pinned || r.selected != "" || s.State != model.StatePlaying || !c.deps.Config.Bool(config.KeyAutoFailover) ||
 		(!s.PausedForCache && s.CacheDuration > 6*max(1, s.Speed)) || next.URL == s.CurrentURL) {
 		return false
 	}

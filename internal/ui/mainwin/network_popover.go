@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
@@ -28,15 +29,15 @@ func FormatNetworkSpeed(bytesPerSec int64) string {
 	v := float64(bytesPerSec)
 	switch {
 	case v >= gb:
-		return fmt.Sprintf("%.2f GB/s", v/gb)
+		return fmt.Sprintf("%.2f GiB/s", v/gb)
 	case v >= 10*mb:
-		return fmt.Sprintf("%.1f MB/s", v/mb)
+		return fmt.Sprintf("%.1f MiB/s", v/mb)
 	case v >= mb:
-		return fmt.Sprintf("%.2f MB/s", v/mb)
+		return fmt.Sprintf("%.2f MiB/s", v/mb)
 	case v >= 100*kb:
-		return fmt.Sprintf("%.0f KB/s", v/kb)
+		return fmt.Sprintf("%.0f KiB/s", v/kb)
 	case v >= kb:
-		return fmt.Sprintf("%.1f KB/s", v/kb)
+		return fmt.Sprintf("%.1f KiB/s", v/kb)
 	default:
 		return fmt.Sprintf("%d B/s", bytesPerSec)
 	}
@@ -129,10 +130,16 @@ func networkStatusLabel(snap player.Snapshot) string {
 	return i18n.T("osc.network.statusHealthy")
 }
 
+func shouldShowNetworkControl(snap player.Snapshot, _ bool) bool {
+	if !snap.IsNetworkResource {
+		return false
+	}
+	return snap.State == model.StateLoading || snap.State == model.StatePaused || snap.State == model.StatePlaying
+}
+
 func (w *MainWindow) renderCinemaNetworkControl(layout ui.Reader[CinemaOSCLayout], stageWidth ui.Reader[float32]) {
 	visible := func() bool {
-		snap := w.snapSig.Get()
-		return snap.IsNetworkResource && (snap.State == model.StateLoading || snap.State == model.StatePaused || snap.State == model.StatePlaying)
+		return shouldShowNetworkControl(w.snapSig.Get(), w.isMobileChrome())
 	}
 	ui.Watch(visible, func(on, _ bool) {
 		if !on {
@@ -172,11 +179,15 @@ func (w *MainWindow) renderCinemaNetworkControl(layout ui.Reader[CinemaOSCLayout
 				return s.Of(
 					s.Width(btnW),
 					s.Margin(0, 0, 0, marginL),
-					s.Padding(3, lay.SpeedPadX),
+					s.Padding(3, min(lay.SpeedPadX, float32(3))),
 					s.Background(bg),
 				)
 			})).
 			OnClick(func() {
+				if w.isMobileChromePeek() {
+					mygo.Haptics.Selection()
+				}
+				w.FadeInControls()
 				w.setExclusivePopover(w.networkPopoverOpen, !w.networkPopoverOpen.Peek())
 			})
 
@@ -190,7 +201,7 @@ func (w *MainWindow) renderCinemaNetworkControl(layout ui.Reader[CinemaOSCLayout
 				Style(s.Dynamic(func() s.Attr {
 					col := s.RGBA(255, 255, 255, 0.88)
 					if w.networkPopoverOpen.Get() {
-						col = w.palette().Accent
+						col = s.RGB(255, 255, 255)
 					}
 					lay := layout.Get()
 					fs := max(11.5, lay.SpeedFontSize-0.5)
@@ -212,228 +223,274 @@ func (w *MainWindow) renderCinemaNetworkControl(layout ui.Reader[CinemaOSCLayout
 }
 
 func (w *MainWindow) renderCinemaNetworkPopover(anchor ui.Element, stageWidth ui.Reader[float32]) {
-	ui.PopoverBase(anchor, w.networkPopoverOpen, func(panel ui.Element) {
+	ui.Show(func() bool { return !w.isMobileChrome() }, func() {
+		ui.PopoverBase(anchor, w.networkPopoverOpen, func(panel ui.Element) {
+			w.renderNetworkDiagnosticsContent(panel, false, false, func() float32 {
+				return clampCinemaPopoverWidth(cinemaNetworkPopoverDefaultW, stageWidth.Get())
+			})
+		}, ui.Placement{Side: ui.SideTop, Align: s.End, Offset: 12, EdgeMargin: cinemaPopoverEdgeMargin})
+	})
+}
+
+func (w *MainWindow) renderNetworkDiagnosticsContent(panel ui.Element, embedded, touch bool, maxW func() float32) {
+	if !embedded {
 		components.StyleCinemaPopoverSurface(panel, components.CinemaPopoverRadius, w.useVideoGlass)
-		panel.
-			Label("Network Info Popover").
-			OnHover(w.setControlsHovered).
-			Style(s.Dynamic(func() s.Attr {
-				pw := clampCinemaPopoverWidth(cinemaNetworkPopoverDefaultW, stageWidth.Get())
+		panel.OnHover(w.setControlsHovered)
+	}
+
+	titleFS := float32(12.5)
+	statusFS := float32(11)
+	labelFS := float32(11.5)
+	tabH := float32(23)
+	tabFS := float32(11)
+	rowGap := float32(5)
+	if touch {
+		titleFS = 14.5
+		statusFS = 12
+		labelFS = 13
+		tabH = 34
+		tabFS = 12.5
+		rowGap = 8
+	}
+
+	panel.
+		Label("Network Info Popover").
+		Style(s.Dynamic(func() s.Attr {
+			if embedded {
 				return s.Of(
-					s.Width(pw),
-					s.MaxWidth(pw),
+					s.Width(s.Fill),
 					s.Direction(s.Vertical),
-					s.Padding(14, 16),
-					s.Gap(11),
+					s.Padding(16, 16),
+					s.Gap(12),
 					s.Overflow(s.Clip),
 				)
-			})).
-			Children(func() {
-				// Header: Title + live status pill
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-					ui.Text(i18n.T("osc.network.title")).Style(
-						s.Shrink(1),
-						s.MinWidth(0),
-						s.FontSize(12.5),
-						s.FontWeight(s.Semibold),
-						s.SingleLine(true),
-						s.Ellipsis("…"),
-						s.TextColor(s.RGBA(255, 255, 255, 0.94)),
-					)
-					ui.Row().Style(s.Align(s.Center), s.Gap(5), s.NoShrink(true)).Children(func() {
-						ui.Box().Role(ui.RoleNone).Style(s.Dynamic(func() s.Attr {
-							return s.Of(
-								s.Width(6),
-								s.Height(6),
-								s.Radius(3),
-								s.Background(networkStatusColor(w.snapSig.Get())),
-							)
-						}))
-						ui.Text(func() string {
-							return networkStatusLabel(w.snapSig.Get())
-						}).Style(s.Dynamic(func() s.Attr {
-							return s.Of(
-								s.FontSize(11),
-								s.FontWeight(s.Medium),
-								s.FontFeatures("tnum"),
-								s.TextColor(s.RGBA(255, 255, 255, 0.72)),
-							)
-						}))
-					})
-				})
-
-				// Hero speed + buffered duration highlight
-				ui.Row().
-					Style(
-						s.Width(s.Fill),
-						s.Padding(10, 12),
-						s.Radius(9),
-						s.Background(s.RGBA(255, 255, 255, 0.06)),
-						s.Align(s.Center),
-						s.Justify(s.SpaceBetween),
-						s.Gap(10),
-					).Children(func() {
-					ui.Column().Style(s.Align(s.Start), s.Gap(2)).Children(func() {
-						ui.Text(i18n.T("osc.network.downloadSpeed")).Style(
-							s.FontSize(10.5),
-							s.TextColor(s.RGBA(255, 255, 255, 0.55)),
+			}
+			pw := cinemaNetworkPopoverDefaultW
+			if maxW != nil {
+				if m := maxW(); m > 0 {
+					pw = m
+				}
+			}
+			return s.Of(
+				s.Width(pw),
+				s.MaxWidth(pw),
+				s.Direction(s.Vertical),
+				s.Padding(14, 16),
+				s.Gap(11),
+				s.Overflow(s.Clip),
+			)
+		})).
+		Children(func() {
+			// Header: Title + live status pill
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+				ui.Text(i18n.T("osc.network.title")).Style(
+					s.Shrink(1),
+					s.MinWidth(0),
+					s.FontSize(titleFS),
+					s.FontWeight(s.Semibold),
+					s.SingleLine(true),
+					s.Ellipsis("…"),
+					s.TextColor(s.RGBA(255, 255, 255, 0.94)),
+				)
+				ui.Row().Style(s.Align(s.Center), s.Gap(5), s.NoShrink(true)).Children(func() {
+					ui.Box().Role(ui.RoleNone).Style(s.Dynamic(func() s.Attr {
+						return s.Of(
+							s.Width(6),
+							s.Height(6),
+							s.Radius(3),
+							s.Background(networkStatusColor(w.snapSig.Get())),
 						)
-						ui.Text(func() string {
-							return FormatNetworkSpeed(w.snapSig.Get().CacheSpeed)
-						}).Style(
-							s.Font("monospace"),
-							s.FontSize(16),
-							s.FontWeight(s.Semibold),
-							s.FontFeatures("tnum"),
-							s.TextColor(s.RGBA(255, 255, 255, 0.96)),
-						)
-					})
-					ui.Column().Style(s.Align(s.End), s.Gap(2)).Children(func() {
-						ui.Text(i18n.T("osc.network.buffered")).Style(
-							s.FontSize(10.5),
-							s.TextColor(s.RGBA(255, 255, 255, 0.55)),
-						)
-						ui.Text(func() string {
-							return formatNetworkBufferDuration(w.snapSig.Get().DemuxCacheDuration)
-						}).Style(
-							s.Font("monospace"),
-							s.FontSize(13.5),
+					}))
+					ui.Text(func() string {
+						return networkStatusLabel(w.snapSig.Get())
+					}).Style(s.Dynamic(func() s.Attr {
+						return s.Of(
+							s.FontSize(statusFS),
 							s.FontWeight(s.Medium),
 							s.FontFeatures("tnum"),
-							s.TextColor(s.RGBA(255, 255, 255, 0.88)),
+							s.TextColor(s.RGBA(255, 255, 255, 0.72)),
 						)
-					})
-				})
-
-				// Key-value detail rows
-				kvRow := func(label string, valueFn func() string) {
-					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12)).Children(func() {
-						ui.Text(label).Style(
-							s.FontSize(11.5),
-							s.TextColor(s.RGBA(255, 255, 255, 0.56)),
-							s.NoShrink(true),
-						)
-						ui.Text(valueFn).Style(
-							s.Grow(1),
-							s.MinWidth(0),
-							s.Font("monospace"),
-							s.FontSize(11.5),
-							s.FontFeatures("tnum"),
-							s.TextAlign(s.End),
-							s.SingleLine(true),
-							s.Ellipsis("…"),
-							s.TextColor(s.RGBA(255, 255, 255, 0.88)),
-						)
-					})
-				}
-
-				section := ui.NewSignal(0)
-				ui.Row().Style(s.Width(s.Fill), s.Gap(3), s.Padding(3), s.Radius(8), s.Background(s.RGBA(255, 255, 255, .07))).Children(func() {
-					for i, key := range []string{"overview", "quality", "cache"} {
-						label := i18n.T("osc.network." + key)
-						ui.ButtonBase().Label(label).Style(s.Dynamic(func() s.Attr {
-							bg := s.Transparent
-							if section.Get() == i {
-								bg = s.RGBA(255, 255, 255, .15)
-							}
-							return s.Of(s.Width(0), s.Grow(1), s.Height(23), s.MinWidth(0), s.Radius(6), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), s.Background(bg), s.Hover(s.Background(s.RGBA(255, 255, 255, .2))))
-						})).OnClick(func() { section.Set(i) }).Children(func() {
-							ui.Text(label).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(s.RGBA(255, 255, 255, .95)), s.SingleLine(true), s.Ellipsis("…"))
-						})
-					}
-				})
-				quality := func() player.StreamQuality { return w.snapSig.Get().Quality }
-				detail := func(key string, read func(player.StreamQuality) string) {
-					kvRow(i18n.T("osc.network."+key), func() string { return read(quality()) })
-				}
-				millis := func(v int64) string {
-					if v <= 0 {
-						return "—"
-					}
-					return fmt.Sprintf("%d ms", v)
-				}
-				seconds := func(sec float64) string {
-					if sec <= 0 {
-						return "—"
-					}
-					return formatNetworkBufferDuration(sec)
-				}
-				page := func(index int, body func()) {
-					ui.Show(func() bool { return section.Get() == index }, func() {
-						ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(body)
-					})
-				}
-				page(0, func() {
-					detail("route", func(q player.StreamQuality) string {
-						if q.Route != "" {
-							return q.Route
-						}
-						return "—"
-					})
-					detail("backup", func(q player.StreamQuality) string { return fmt.Sprint(q.Alternatives) })
-					kvRow(i18n.T("osc.network.cacheUsed"), func() string {
-						return formatNetworkCacheBytes(w.snapSig.Get().CacheUsed)
-					})
-					kvRow(i18n.T("osc.network.videoBitrate"), func() string {
-						return formatNetworkBitrate(w.snapSig.Get().VideoBitrate)
-					})
-					kvRow(i18n.T("osc.network.audioBitrate"), func() string {
-						return formatNetworkBitrate(w.snapSig.Get().AudioBitrate)
-					})
-					kvRow(i18n.T("osc.network.format"), func() string {
-						if f := strings.TrimSpace(w.snapSig.Get().FileFormat); f != "" {
-							return f
-						}
-						return "—"
-					})
-					kvRow(i18n.T("osc.network.source"), func() string {
-						return formatNetworkSourceHost(w.snapSig.Get().CurrentURL)
-					})
-				})
-				page(1, func() {
-					detail("rate", func(q player.StreamQuality) string {
-						if q.Consumption <= 0 {
-							return "—"
-						}
-						return FormatNetworkSpeed(q.Consumption)
-					})
-					detail("ratio", func(q player.StreamQuality) string {
-						if q.Consumption <= 0 {
-							return "—"
-						}
-						return fmt.Sprintf("%.2f×", q.Ratio)
-					})
-					detail("depletion", func(q player.StreamQuality) string { return seconds(q.DepletionSeconds) })
-					detail("initial", func(q player.StreamQuality) string { return millis(q.StartupMillis) })
-					detail("stalls", func(q player.StreamQuality) string { return fmt.Sprintf("%d / %.1f s", q.Stalls, q.StallSeconds) })
-					detail("switches", func(q player.StreamQuality) string { return fmt.Sprint(q.Switches) })
-					detail("abr", func(q player.StreamQuality) string { return fmt.Sprint(q.ABRSwitches) })
-					detail("frameLoss", func(q player.StreamQuality) string { return fmt.Sprintf("%.2f%%", q.DroppedPercent) })
-				})
-				page(2, func() {
-					detail("memory", func(q player.StreamQuality) string { return formatNetworkCacheBytes(float64(q.MemoryBytes)) })
-					detail("disk", func(q player.StreamQuality) string { return formatNetworkCacheBytes(float64(q.DiskBytes)) })
-					detail("goal", func(q player.StreamQuality) string { return seconds(float64(q.TargetSeconds)) })
-					detail("recovery", func(q player.StreamQuality) string { return seconds(q.Recovery) })
-					detail("requests", func(q player.StreamQuality) string {
-						if q.Target <= 0 {
-							return "—"
-						}
-						return fmt.Sprintf("%d / %d", q.Active, q.Target)
-					})
-					detail("firstByte", func(q player.StreamQuality) string { return millis(q.TTFBMillis) })
-					detail("retry", func(q player.StreamQuality) string { return fmt.Sprint(q.Retries) })
-					detail("segmentHits", func(q player.StreamQuality) string { return fmt.Sprint(q.CacheHits) })
-					detail("preload", func(q player.StreamQuality) string {
-						switch q.NextEpisode {
-						case "ready", "failed":
-							return i18n.T("osc.network." + q.NextEpisode)
-						case "resolving":
-							return i18n.T("osc.network.preparing")
-						}
-						return "—"
-					})
+					}))
 				})
 			})
-	}, ui.Placement{Side: ui.SideTop, Align: s.End, Offset: 12, EdgeMargin: cinemaPopoverEdgeMargin})
+
+			// Hero speed + buffered duration highlight
+			ui.Row().
+				Style(
+					s.Width(s.Fill),
+					s.Padding(10, 12),
+					s.Radius(10),
+					s.Background(s.RGBA(255, 255, 255, 0.06)),
+					s.Align(s.Center),
+					s.Justify(s.SpaceBetween),
+					s.Gap(10),
+				).Children(func() {
+				ui.Column().Style(s.Align(s.Start), s.Gap(2)).Children(func() {
+					ui.Text(i18n.T("osc.network.downloadSpeed")).Style(
+						s.FontSize(statusFS),
+						s.TextColor(s.RGBA(255, 255, 255, 0.55)),
+					)
+					ui.Text(func() string {
+						return FormatNetworkSpeed(w.snapSig.Get().CacheSpeed)
+					}).Style(
+						s.Font("monospace"),
+						s.FontSize(16),
+						s.FontWeight(s.Semibold),
+						s.FontFeatures("tnum"),
+						s.TextColor(s.RGBA(255, 255, 255, 0.96)),
+					)
+				})
+				ui.Column().Style(s.Align(s.End), s.Gap(2)).Children(func() {
+					ui.Text(i18n.T("osc.network.buffered")).Style(
+						s.FontSize(statusFS),
+						s.TextColor(s.RGBA(255, 255, 255, 0.55)),
+					)
+					ui.Text(func() string {
+						return formatNetworkBufferDuration(w.snapSig.Get().DemuxCacheDuration)
+					}).Style(
+						s.Font("monospace"),
+						s.FontSize(13.5),
+						s.FontWeight(s.Medium),
+						s.FontFeatures("tnum"),
+						s.TextColor(s.RGBA(255, 255, 255, 0.88)),
+					)
+				})
+			})
+
+			// Key-value detail rows
+			kvRow := func(label string, valueFn func() string) {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12)).Children(func() {
+					ui.Text(label).Style(
+						s.FontSize(labelFS),
+						s.TextColor(s.RGBA(255, 255, 255, 0.56)),
+						s.NoShrink(true),
+					)
+					ui.Text(valueFn).Style(
+						s.Grow(1),
+						s.MinWidth(0),
+						s.Font("monospace"),
+						s.FontSize(labelFS),
+						s.FontFeatures("tnum"),
+						s.TextAlign(s.End),
+						s.SingleLine(true),
+						s.Ellipsis("…"),
+						s.TextColor(s.RGBA(255, 255, 255, 0.88)),
+					)
+				})
+			}
+
+			section := ui.NewSignal(0)
+			ui.Row().Style(s.Width(s.Fill), s.Gap(3), s.Padding(3), s.Radius(9), s.Background(s.RGBA(255, 255, 255, .07))).Children(func() {
+				for i, key := range []string{"overview", "quality", "cache"} {
+					idx := i
+					label := i18n.T("osc.network." + key)
+					ui.ButtonBase().Label(label).Style(s.Dynamic(func() s.Attr {
+						bg := s.Transparent
+						if section.Get() == idx {
+							bg = s.RGBA(255, 255, 255, .15)
+						}
+						return s.Of(s.Width(0), s.Grow(1), s.Height(tabH), s.MinWidth(0), s.Radius(6), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), s.Background(bg), s.Hover(s.Background(s.RGBA(255, 255, 255, .2))))
+					})).OnClick(func() {
+						if touch {
+							mygo.Haptics.Selection()
+						}
+						section.Set(idx)
+					}).Children(func() {
+						ui.Text(label).Style(s.FontSize(tabFS), s.FontWeight(s.Medium), s.TextColor(s.RGBA(255, 255, 255, .95)), s.SingleLine(true), s.Ellipsis("…"))
+					})
+				}
+			})
+			quality := func() player.StreamQuality { return w.snapSig.Get().Quality }
+			detail := func(key string, read func(player.StreamQuality) string) {
+				kvRow(i18n.T("osc.network."+key), func() string { return read(quality()) })
+			}
+			millis := func(v int64) string {
+				if v <= 0 {
+					return "—"
+				}
+				return fmt.Sprintf("%d ms", v)
+			}
+			seconds := func(sec float64) string {
+				if sec <= 0 {
+					return "—"
+				}
+				return formatNetworkBufferDuration(sec)
+			}
+			page := func(index int, body func()) {
+				ui.Show(func() bool { return section.Get() == index }, func() {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(rowGap)).Children(body)
+				})
+			}
+			page(0, func() {
+				detail("route", func(q player.StreamQuality) string {
+					if q.Route != "" {
+						return q.Route
+					}
+					return "—"
+				})
+				detail("backup", func(q player.StreamQuality) string { return fmt.Sprint(q.Alternatives) })
+				kvRow(i18n.T("osc.network.cacheUsed"), func() string {
+					return formatNetworkCacheBytes(w.snapSig.Get().CacheUsed)
+				})
+				kvRow(i18n.T("osc.network.videoBitrate"), func() string {
+					return formatNetworkBitrate(w.snapSig.Get().VideoBitrate)
+				})
+				kvRow(i18n.T("osc.network.audioBitrate"), func() string {
+					return formatNetworkBitrate(w.snapSig.Get().AudioBitrate)
+				})
+				kvRow(i18n.T("osc.network.format"), func() string {
+					if f := strings.TrimSpace(w.snapSig.Get().FileFormat); f != "" {
+						return f
+					}
+					return "—"
+				})
+				kvRow(i18n.T("osc.network.source"), func() string {
+					return formatNetworkSourceHost(w.snapSig.Get().CurrentURL)
+				})
+			})
+			page(1, func() {
+				detail("rate", func(q player.StreamQuality) string {
+					if q.Consumption <= 0 {
+						return "—"
+					}
+					return FormatNetworkSpeed(q.Consumption)
+				})
+				detail("ratio", func(q player.StreamQuality) string {
+					if q.Consumption <= 0 {
+						return "—"
+					}
+					return fmt.Sprintf("%.2f×", q.Ratio)
+				})
+				detail("depletion", func(q player.StreamQuality) string { return seconds(q.DepletionSeconds) })
+				detail("initial", func(q player.StreamQuality) string { return millis(q.StartupMillis) })
+				detail("stalls", func(q player.StreamQuality) string { return fmt.Sprintf("%d / %.1f s", q.Stalls, q.StallSeconds) })
+				detail("switches", func(q player.StreamQuality) string { return fmt.Sprint(q.Switches) })
+				detail("abr", func(q player.StreamQuality) string { return fmt.Sprint(q.ABRSwitches) })
+				detail("frameLoss", func(q player.StreamQuality) string { return fmt.Sprintf("%.2f%%", q.DroppedPercent) })
+			})
+			page(2, func() {
+				detail("memory", func(q player.StreamQuality) string { return formatNetworkCacheBytes(float64(q.MemoryBytes)) })
+				detail("disk", func(q player.StreamQuality) string { return formatNetworkCacheBytes(float64(q.DiskBytes)) })
+				detail("goal", func(q player.StreamQuality) string { return seconds(float64(q.TargetSeconds)) })
+				detail("recovery", func(q player.StreamQuality) string { return seconds(q.Recovery) })
+				detail("requests", func(q player.StreamQuality) string {
+					if q.Target <= 0 {
+						return "—"
+					}
+					return fmt.Sprintf("%d / %d", q.Active, q.Target)
+				})
+				detail("firstByte", func(q player.StreamQuality) string { return millis(q.TTFBMillis) })
+				detail("retry", func(q player.StreamQuality) string { return fmt.Sprint(q.Retries) })
+				detail("segmentHits", func(q player.StreamQuality) string { return fmt.Sprint(q.CacheHits) })
+				detail("preload", func(q player.StreamQuality) string {
+					switch q.NextEpisode {
+					case "ready", "failed":
+						return i18n.T("osc.network." + q.NextEpisode)
+					case "resolving":
+						return i18n.T("osc.network.preparing")
+					}
+					return "—"
+				})
+			})
+		})
 }

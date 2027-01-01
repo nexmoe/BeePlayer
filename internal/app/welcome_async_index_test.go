@@ -75,7 +75,7 @@ func TestWelcomeAsyncIndexNeverBlocksMainThread(t *testing.T) {
 	a.media.once.Do(func() {})
 	a.VFSRegistry = &a.media.sources
 	a.Library = library.NewService(db, a.VFSRegistry, nil, nil, library.ScrapeQueueOptions{})
-	checkPluginE2E(t, db.PutSource(ctx, library.Source{ID: "src-1", Kind: "plugin", Name: "OpenStream", ConfigJSON: `{"pluginId":"org.beeplayer.openstream"}`}))
+	checkPluginE2E(t, db.PutSource(ctx, library.Source{ID: "src-1", Kind: "plugin", Name: "OnlineCatalog", ConfigJSON: `{"pluginId":"org.example.catalog"}`}))
 	checkPluginE2E(t, db.PutMediaItem(ctx, library.MediaItem{ID: "item-1", Kind: "movie", Title: "Initial Movie"}))
 	checkPluginE2E(t, db.PutMediaFile(ctx, library.MediaFile{ID: "file-1", ItemID: "item-1", SourceID: "src-1", Path: "m1.mp4"}))
 
@@ -159,7 +159,7 @@ func TestWelcomeAsyncIndexNeverBlocksMainThread(t *testing.T) {
 	a.media.work.Wait()
 }
 
-// With a plugin library provider registered (e.g. OpenStream), ListMedia and RecentlyAdded
+// With a plugin library provider registered, ListMedia and RecentlyAdded
 // must still reuse cached cards instead of re-decoding every item's MetadataJSON on each call.
 func TestWelcomeListMediaWithPluginProvidersCachesCards(t *testing.T) {
 	sources := welcomeSources1600(t, ":memory:")
@@ -168,9 +168,9 @@ func TestWelcomeListMediaWithPluginProvidersCachesCards(t *testing.T) {
 	a.pluginHosts.register(&pluginBinding{
 		kind: "source",
 		key:  "catalog",
-		call: plugin.HostCall{PluginID: "org.beeplayer.openstream", Instance: "global"},
+		call: plugin.HostCall{PluginID: "org.example.catalog", Instance: "global"},
 		data: pluginSourceMeta{
-			pluginID: "org.beeplayer.openstream",
+			pluginID: "org.example.catalog",
 			key:      "catalog",
 			library:  vfs.PluginLibrarySchema{GroupMoviesByTitleYear: true},
 		},
@@ -326,7 +326,7 @@ func seedRealisticCatalogForBench(b *testing.B, movieCount, seriesCount, epsPerS
 		b.Fatal(err)
 	}
 	b.Cleanup(func() { _ = db.Close() })
-	if err := db.PutSource(ctx, library.Source{ID: "src", Kind: "plugin", Name: "OpenStream", ConfigJSON: `{"pluginId":"org.beeplayer.openstream"}`}); err != nil {
+	if err := db.PutSource(ctx, library.Source{ID: "src", Kind: "plugin", Name: "OnlineCatalog", ConfigJSON: `{"pluginId":"org.example.catalog"}`}); err != nil {
 		b.Fatal(err)
 	}
 	metaJSON := `{"genres":["Drama","Sci-Fi"],"status":"Released","countries":["US"],"runtimeSec":7200,"directors":["Director"],"cast":["Actor A","Actor B"],"ratings":[{"source":"tmdb","value":8.2,"scale":10}]}`

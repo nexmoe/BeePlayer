@@ -69,7 +69,7 @@ func (c *Core) bindPlaybackEnd() {
 	c.endFileHook.Store(id)
 }
 
-func (c *Core) handlePlaybackEnd(e mpv.Event, offline bool) {
+func (c *Core) handlePlaybackEnd(e mpv.Event, offline bool, failure PlaybackFailure) {
 	c.loadedMediaMu.Lock()
 	media := c.loadedMedia
 	c.loadedMedia = loadedMedia{}
@@ -77,7 +77,11 @@ func (c *Core) handlePlaybackEnd(e mpv.Event, offline bool) {
 	cfg := c.deps.Config
 	switch e.Reason {
 	case endFileError:
-		switch cfg.String(config.KeyOnPlaybackError) {
+		policy := cfg.String(config.KeyOnPlaybackError)
+		if failure.sourcePinned && failure.Network {
+			policy = config.PlaybackErrorShow
+		}
+		switch policy {
 		case config.PlaybackErrorSkip:
 			// mpv advances once when the failed entry is released.
 		case config.PlaybackErrorClose:
@@ -86,7 +90,6 @@ func (c *Core) handlePlaybackEnd(e mpv.Event, offline bool) {
 		case config.PlaybackErrorIgnore:
 			_ = c.MPV.Command("stop", "keep-playlist")
 		default:
-			failure := c.capturePlaybackFailure(e.PlaylistEntryID)
 			_ = c.MPV.Command("stop", "keep-playlist")
 			c.Info.Update(func(s *Snapshot) {
 				if s.State == model.StateIdle {
@@ -117,9 +120,10 @@ func (c *Core) handlePlaybackEnd(e mpv.Event, offline bool) {
 
 // PlaybackFailure remains visible while the failed item is idle.
 type PlaybackFailure struct {
-	Title   string
-	Network bool
-	entryID int64
+	Title        string
+	Network      bool
+	sourcePinned bool
+	entryID      int64
 }
 
 func (f *PlaybackFailure) CanRetry() bool {
@@ -130,14 +134,30 @@ func (c *Core) capturePlaybackFailure(id int64) PlaybackFailure {
 	snap := c.Info.Snapshot()
 	failure := PlaybackFailure{Title: snap.Title, Network: snap.IsNetworkResource}
 	node, _ := c.MPV.GetNode("playlist")
-	if _, filename, ok := mpv.FindPlaylistEntry(node, id); ok {
+	_, filename, found := mpv.FindPlaylistEntry(node, id)
+	if found {
 		failure.entryID = id
+		if item, ok := c.trackedItemForKey(filename); ok {
+			failure.Network = failure.Network || item.IsNetwork
+			failure.sourcePinned = item.SourcePinned != nil && item.SourcePinned()
+		}
 		if title := c.trackedTitle(filename); title != "" {
 			failure.Title = title
 		} else if name := mediaFilename(filename); name != "" {
 			failure.Title = name
 		}
 	}
+	c.history.mu.Lock()
+	if media := c.history.tracked; media != nil {
+		failure.sourcePinned = failure.sourcePinned || media.SourcePinned
+	}
+	c.history.mu.Unlock()
+	c.pendingMediaMu.Lock()
+	if media := c.pendingMedia; media != nil && ((found && (media.URL == filename || media.PlaylistKey == filename)) || (!found && media.URL == snap.CurrentURL)) {
+		failure.sourcePinned = failure.sourcePinned || media.SourcePinned
+		failure.Network = failure.Network || localPath(media.URL) == ""
+	}
+	c.pendingMediaMu.Unlock()
 	return failure
 }
 

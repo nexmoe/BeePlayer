@@ -2,6 +2,7 @@ package platform
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"unsafe"
 
@@ -19,32 +20,28 @@ func (platformExtras) IsDarkSystemTheme() bool {
 	return err == nil && light == 0
 }
 
-func setDefaultPlayer([]string) error {
-	// Windows protects the per-user default associations. Open Settings and
-	// leave confirmation to the owner of the desktop session.
-	uri := "ms-settings:defaultapps"
-	for _, registration := range []struct {
-		hive  registry.Key
-		query string
-	}{
-		{registry.CURRENT_USER, "registeredAppUser"},
-		{registry.LOCAL_MACHINE, "registeredAppMachine"},
-	} {
-		key, err := registry.OpenKey(registration.hive, `Software\RegisteredApplications`, registry.QUERY_VALUE)
-		if err != nil {
-			continue
-		}
-		_, _, err = key.GetStringValue("BeePlayer")
-		key.Close()
-		if err == nil {
-			uri += "?" + registration.query + "=BeePlayer"
-			break
-		}
-	}
-	if err := openWindowsSettingsURI(uri); err != nil {
+func setDefaultPlayer(exts []string) error {
+	exe, err := os.Executable()
+	if err != nil {
 		return err
 	}
-	return ErrUserActionRequired
+	associationApplyMu.Lock()
+	defer associationApplyMu.Unlock()
+	p := platformExtras{}
+	if err := registerWindowsFileTypes(currentUserAssociations{}, exe, FileAssociationRequest{Extensions: exts}); err != nil {
+		return err
+	}
+	if err := p.RefreshFileIcons(); err != nil {
+		return err
+	}
+	// Registration can succeed while Windows keeps existing defaults.
+	status := p.QueryDefaultExtensions(exts)
+	for _, ext := range exts {
+		if !status[ext] {
+			return ErrUserActionRequired
+		}
+	}
+	return nil
 }
 
 type memoryStatus struct {

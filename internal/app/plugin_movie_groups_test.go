@@ -6,10 +6,43 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/library"
+	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/ui/welcome"
 	"github.com/nexmoe/BeePlayer/internal/vfs"
 )
+
+func testMovieSelector(t *testing.T, a *Application, det *welcome.MediaDetail) {
+	t.Helper()
+	w := a.newWelcomeWindow("test")
+	tt := ui.NewTester(w.View(), 1360, 920)
+	defer tt.Close()
+	w.SelectNav(welcome.NavAllMedia)
+	tt.Frame()
+	w.OpenDetail(det.ID)
+	tt.Frame()
+	tt.Frame()
+	var picked string
+	w.OnOpenURL = func(raw string) { picked = raw }
+	for _, v := range det.Versions {
+		checkPluginE2E(t, tt.Click(i18n.T("welcome.detail.version")))
+		tt.Frame()
+		checkPluginE2E(t, tt.Click(v.Label))
+		tt.Frame()
+		picked = ""
+		checkPluginE2E(t, tt.Click(i18n.T("welcome.detail.play")))
+		want := v.PlayURL
+		if !v.Automatic {
+			want = model.PinPlaybackSource(want)
+		}
+		if picked != want {
+			t.Fatalf("selection ignored for %s", v.Label)
+		}
+		tt.Frame()
+	}
+}
 
 func TestPluginMovieGroups(t *testing.T) {
 	// The same title can return different routes between refreshes.
@@ -105,7 +138,7 @@ func TestCatalogMovieVersionsAndEnrichment(t *testing.T) {
 	if !ok || len(det.Versions) != 5 || len(det.ExternalIDs) != 0 {
 		t.Fatalf("versions before scrape: %+v", det)
 	}
-	testMovieSelector(t, a, det, false)
+	testMovieSelector(t, a, det)
 	waitForPlugin(t, "missing fields filled", func() bool {
 		got, _ := lib.GetDetail(det.ID)
 		return got != nil && got.Overview == "A detailed story." && len(got.Cast) == 1 && got.Runtime == 6100*time.Second && len(got.Genres) > 0 && got.Genres[0] == "Drama" && len(got.Versions) == len(det.Versions)

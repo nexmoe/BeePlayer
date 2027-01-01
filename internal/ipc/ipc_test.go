@@ -123,6 +123,42 @@ func testEndpoint(t *testing.T) string {
 	return filepath.Join(dir, "ipc")
 }
 
+func TestDefaultEndpointsAllowReleaseAndDev(t *testing.T) {
+	root := filepath.Dir(testEndpoint(t))
+	t.Setenv("XDG_RUNTIME_DIR", root)
+	t.Setenv("LOCALAPPDATA", root)
+	profiles := []struct {
+		env, id, unixDir, windowsDir string
+	}{
+		{"", "release", "beeplayer", "BeePlayer"},
+		{"development", "dev", "beeplayer-dev", "BeePlayer Dev"},
+	}
+	for _, profile := range profiles {
+		t.Setenv("MYGO_ENV", profile.env)
+		want := filepath.Join(root, profile.unixDir, "beeplayer.sock")
+		if runtime.GOOS == "windows" {
+			want = filepath.Join(root, profile.windowsDir, "ipc.json")
+		}
+		if got, err := DefaultEndpoint(); err != nil || got != want {
+			t.Fatalf("%s endpoint = %q, %v, want %q", profile.id, got, err, want)
+		}
+		server, err := Listen("", func(context.Context, OpenRequest, io.Reader) (Session, error) {
+			return Session{ID: profile.id}, nil
+		})
+		if err != nil {
+			t.Fatalf("start %s server: %v", profile.id, err)
+		}
+		t.Cleanup(func() { server.Close() })
+	}
+	for _, profile := range profiles {
+		t.Setenv("MYGO_ENV", profile.env)
+		response, err := (Client{}).Open(t.Context(), OpenRequest{Files: []string{"https://example.com/video.mp4"}}, nil)
+		if err != nil || !response.OK || response.SessionID != profile.id {
+			t.Fatalf("%s client got %+v, %v", profile.id, response, err)
+		}
+	}
+}
+
 func TestServerLifecycle(t *testing.T) {
 	t.Run("user can reopen IPC after closing the first app", func(t *testing.T) {
 		// Given a running server protecting its endpoint.

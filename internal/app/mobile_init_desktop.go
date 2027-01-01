@@ -2,19 +2,12 @@
 
 package app
 
-import (
-	"os"
-	"path/filepath"
-)
+import "github.com/nexmoe/BeePlayer/internal/profile"
 
 func initMobilePlatform() {}
 
 func mobileAppDataDir() (string, error) {
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, "BeePlayer"), nil
+	return profile.DataDir()
 }
 
 func (a *Application) bindMobileLifecycle() func() { return func() {} }

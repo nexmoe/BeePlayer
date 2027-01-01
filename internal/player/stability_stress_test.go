@@ -170,7 +170,7 @@ func TestStabilityWorkerSwitch(t *testing.T) {
 					}
 					// Use a live context to test the ticket independently of cancellation.
 					c.scanDovi(t.Context(), ticket, path)
-					c.Info.updateThumbnails([]model.Thumbnail{{Width: 1, Height: 1, RGBA: []byte{1, 2, 3, 4}}}, 1, true, epoch, true)
+					c.Info.updateThumbnails([]model.Thumbnail{{Width: 1, Height: 1, RGBA: []byte{1, 2, 3, 4}}}, 1, true, epoch, true, false)
 					// Then neither the old HDR badge nor its preview is visible.
 					snap := c.Info.Snapshot()
 					if snap.VideoHDR || snap.DoviProfile != 0 || snap.ThumbnailCount != 0 || snap.CurrentURL != "https://example.invalid/new" || snap.PlaybackGeneration != uint64(2*(i+1)) {

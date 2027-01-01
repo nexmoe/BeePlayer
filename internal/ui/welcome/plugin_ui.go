@@ -70,8 +70,6 @@ func (w *WelcomeWindow) SetPluginUI(deps WelcomeDeps) {
 	w.deps.MountPluginWebView = deps.MountPluginWebView
 	w.deps.PluginSearchProviders = deps.PluginSearchProviders
 	w.deps.PluginSourceSchemas = deps.PluginSourceSchemas
-	w.deps.AvailableSourcePlugins = deps.AvailableSourcePlugins
-	w.deps.PrepareSourcePlugin = deps.PrepareSourcePlugin
 	w.deps.PrepareExistingSource = deps.PrepareExistingSource
 	w.deps.OnPluginAction = deps.OnPluginAction
 	w.deps.OnPluginRouteActivate = deps.OnPluginRouteActivate
@@ -131,17 +129,6 @@ func (w *WelcomeWindow) pluginSourceSchemas() []PluginSourceSchema {
 		return fn()
 	}
 	return nil
-}
-
-func (w *WelcomeWindow) pluginSourceChoices() []PluginSourceSchema {
-	w.pluginMu.RLock()
-	available := w.deps.AvailableSourcePlugins
-	w.pluginMu.RUnlock()
-	schemas := w.pluginSourceSchemas()
-	if available == nil {
-		return schemas
-	}
-	return append(slices.Clone(schemas), available()...)
 }
 
 // RefreshPluginLayout reapplies plugin settings without reloading the source,
@@ -648,8 +635,7 @@ func (w *WelcomeWindow) renderPluginPageView(_ context.Context, activeRoute stri
 			s.Width(s.Fill),
 			s.Gap(16),
 			s.Dynamic(func() s.Attr {
-				px := currentPagePadX()
-				return s.Padding(PagePadTop, px, PagePadBottom, px)
+				return s.Padding(PagePadTop, effectivePagePadRight(), PagePadBottom+nativeDockScrollBottomInset(), effectivePagePadLeft())
 			}),
 		).Children(func() {
 		ui.Dynamic(func() {

@@ -98,19 +98,37 @@ func TestSettingsDesktopOnlyFilteringAndSearchExclusionOnMobile(t *testing.T) {
 }
 
 func TestSettingsTVMetricsOverscanAndExitBigScreenButton(t *testing.T) {
-	// Verify 10-foot metrics satisfy >= 18pt titles, >= 15pt descriptions, >= 54 DIP rows, >= 48/27 overscan.
+	// Verify 10-foot Big Screen design token metrics (300 DIP sidebar, 34pt page title,
+	// 24pt section headers, 20pt row titles, 16pt descriptions, 64 DIP rows, 48 DIP margins).
 	m := SettingsTVMetrics(true, 1920, 1080)
-	if m.TitleFontSize < 18 || m.TitleFontSize > 20 {
-		t.Fatalf("expected 18-20pt TV title font size, got %.1f", m.TitleFontSize)
+	if m.SidebarWidth != 300 {
+		t.Fatalf("expected 300 DIP Big Screen sidebar width, got %.1f", m.SidebarWidth)
 	}
-	if m.DescFontSize < 15 || m.DescFontSize > 16 {
-		t.Fatalf("expected 15-16pt TV description font size, got %.1f", m.DescFontSize)
+	if m.PageTitleFontSize != 34 {
+		t.Fatalf("expected 34pt Big Screen page title font size, got %.1f", m.PageTitleFontSize)
 	}
-	if m.RowMinHeight < 54 {
-		t.Fatalf("expected TV row height >= 54 DIP, got %.1f", m.RowMinHeight)
+	if m.SectionHeaderFontSize != 24 {
+		t.Fatalf("expected 24pt Big Screen section header font size, got %.1f", m.SectionHeaderFontSize)
 	}
-	if m.OverscanPadX < 48 || m.OverscanPadY < 27 {
-		t.Fatalf("expected TV overscan >= (48, 27), got (%.1f, %.1f)", m.OverscanPadX, m.OverscanPadY)
+	if m.TitleFontSize != 20 {
+		t.Fatalf("expected 20pt Big Screen title font size, got %.1f", m.TitleFontSize)
+	}
+	if m.DescFontSize != 16 {
+		t.Fatalf("expected 16pt Big Screen description font size, got %.1f", m.DescFontSize)
+	}
+	if m.RowMinHeight != 64 || m.RowPadV != 16 {
+		t.Fatalf("expected Big Screen row height/padV = 64/16 DIP, got %.1f/%.1f", m.RowMinHeight, m.RowPadV)
+	}
+	if m.ContentPadX != 48 || m.OverscanPadX < 48 || m.OverscanPadY < 24 {
+		t.Fatalf("expected 10-foot Big Screen margins (48, 24), got content=%.1f overscan=(%.1f, %.1f)", m.ContentPadX, m.OverscanPadX, m.OverscanPadY)
+	}
+
+	// Verify TV hardware uses >= 48x27 overscan safe margin.
+	platform.SetTVDeviceDetected(true)
+	tvM := SettingsTVMetrics(true, 1920, 1080)
+	platform.SetTVDeviceDetected(false)
+	if tvM.OverscanPadX < 48 || tvM.OverscanPadY < 27 {
+		t.Fatalf("expected TV hardware overscan >= (48, 27), got (%.1f, %.1f)", tvM.OverscanPadX, tvM.OverscanPadY)
 	}
 
 	prevBig := platform.IsBigScreen()
@@ -131,6 +149,11 @@ func TestSettingsTVMetricsOverscanAndExitBigScreenButton(t *testing.T) {
 	if _, ok := tt.Find("Exit Big Screen Mode"); !ok {
 		t.Fatalf("expected Exit Big Screen Mode button when platform.IsBigScreen() is true, texts=%v", tt.Texts())
 	}
+	if sb, ok := tt.Find("Settings Categories"); ok {
+		if sb.W < 299 || sb.W > 301 {
+			t.Fatalf("expected Big Screen Settings sidebar width 300 DIP, got %.1f", sb.W)
+		}
+	}
 	if err := tt.Click("Exit Big Screen Mode"); err != nil {
 		t.Fatalf("click Exit Big Screen Mode: %v", err)
 	}
@@ -138,11 +161,16 @@ func TestSettingsTVMetricsOverscanAndExitBigScreenButton(t *testing.T) {
 		t.Fatalf("expected OnExitBigScreen called once, got %d", exitCalled)
 	}
 
-	// Reactive WatchBigScreen hides Exit Big Screen Mode when Big Screen turns off.
+	// Reactive WatchBigScreen hides Exit Big Screen Mode and restores desktop 236 DIP sidebar when Big Screen turns off.
 	platform.SetBigScreenMode(false)
 	tt.Frame()
 	if _, ok := tt.Find("Exit Big Screen Mode"); ok {
 		t.Fatal("expected Exit Big Screen Mode button hidden when platform.IsBigScreen() is false")
+	}
+	if sb, ok := tt.Find("Settings Categories"); ok {
+		if sb.W < 235 || sb.W > 237 {
+			t.Fatalf("expected restored desktop Settings sidebar width 236 DIP, got %.1f", sb.W)
+		}
 	}
 
 	if u := tt.Untracked(); len(u) > 0 {

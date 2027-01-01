@@ -11,7 +11,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
 
-// CropAspectPresets lists IINA's interactive crop aspect ratio presets.
+// CropAspectPresets lists aspect ratio presets for interactive cropping.
 var CropAspectPresets = []string{"4:3", "16:9", "16:10", "2.35:1", "Free"}
 
 // CropHandle identifies which edge, corner, or interior of the crop box is being dragged.
@@ -200,7 +200,7 @@ func DragCropState(start CropState, handle CropHandle, dx, dy float64) CropState
 	return next
 }
 
-// EnterInteractiveCrop activates IINA's interactive crop mode: pauses playback,
+// EnterInteractiveCrop activates interactive crop mode: pauses playback,
 // hides normal OSC/titlebar controls, and shows the draggable crop overlay.
 func (w *MainWindow) EnterInteractiveCrop() {
 	if w.cropActiveSig.Peek() {

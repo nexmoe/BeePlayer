@@ -19,6 +19,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
+	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/ui/emptystate"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
@@ -51,23 +52,35 @@ type libraryCategoryCacheEntry struct {
 	genres       []string
 	regions      []string
 	years        []int
+	hasRatings   bool
 	topGenres    []string
 	topGenresLim int
 	topGenresSet bool
 }
 
-type libraryFilteredCacheKey struct {
-	cat    LibraryCategory
+type libraryMediaFilters struct {
 	genre  string
 	region string
+	decade int
 	year   int
+	rating libraryRatingFilter
 	filter LibraryFilter
-	sortBy LibrarySort
+}
+
+type libraryFilteredCacheKey struct {
+	cat     LibraryCategory
+	filters libraryMediaFilters
+	sortBy  LibrarySort
 }
 
 // libraryQueryCache memoizes LibraryProvider queries, top genres, filtered/sorted
 // grids, recently added, spotlight, and continue-watching slices per WelcomeWindow
 // dataRev. It automatically invalidates whenever dataRev advances or deps change.
+type detailCacheEntry struct {
+	det *MediaDetail
+	ok  bool
+}
+
 type libraryQueryCache struct {
 	mu               sync.Mutex
 	rev              uint64
@@ -75,6 +88,7 @@ type libraryQueryCache struct {
 	lib              LibraryProvider
 	categories       map[LibraryCategory]*libraryCategoryCacheEntry
 	filtered         map[libraryFilteredCacheKey][]MediaCard
+	details          map[string]detailCacheEntry
 	recentlyAdded    []MediaCard
 	recentlyAddedLim int
 	recentlyAddedSet bool
@@ -91,6 +105,7 @@ func newLibraryQueryCache() libraryQueryCache {
 	return libraryQueryCache{
 		categories: make(map[LibraryCategory]*libraryCategoryCacheEntry, 6),
 		filtered:   make(map[libraryFilteredCacheKey][]MediaCard, 8),
+		details:    make(map[string]detailCacheEntry, 4),
 	}
 }
 
@@ -108,6 +123,7 @@ func (c *libraryQueryCache) invalidate() {
 	c.lib = nil
 	clear(c.categories)
 	clear(c.filtered)
+	clear(c.details)
 	c.recentlyAdded = nil
 	c.recentlyAddedLim = 0
 	c.recentlyAddedSet = false
@@ -137,6 +153,11 @@ func (c *libraryQueryCache) ensureRevLocked(rev uint64, lib LibraryProvider) {
 	} else {
 		clear(c.filtered)
 	}
+	if c.details == nil {
+		c.details = make(map[string]detailCacheEntry, 4)
+	} else {
+		clear(c.details)
+	}
 	c.recentlyAdded = nil
 	c.recentlyAddedLim = 0
 	c.recentlyAddedSet = false
@@ -164,14 +185,53 @@ func (w *WelcomeWindow) cachedCategoryEntryLocked(rev uint64, cat LibraryCategor
 		}
 	}
 	entry := &libraryCategoryCacheEntry{
-		raw:     raw,
-		facets:  libraryFacets(raw),
-		genres:  collectTopGenres(raw, 0),
-		regions: collectTopRegions(raw),
-		years:   collectDistinctYears(raw),
+		raw:        raw,
+		facets:     libraryFacets(raw),
+		genres:     collectTopGenres(raw, 0),
+		regions:    collectTopRegions(raw),
+		years:      collectDistinctYears(raw),
+		hasRatings: hasLibraryRatings(raw),
 	}
 	w.libCache.categories[cat] = entry
 	return entry
+}
+
+func (w *WelcomeWindow) cachedDetail(rev uint64, id string) (*MediaDetail, bool) {
+	if id == "" || w.deps.Library == nil {
+		return nil, false
+	}
+	w.libCache.mu.Lock()
+	w.libCache.ensureRevLocked(rev, w.deps.Library)
+	if entry, found := w.libCache.details[id]; found {
+		w.libCache.mu.Unlock()
+		return entry.det, entry.ok
+	}
+	lib := w.deps.Library
+	w.libCache.mu.Unlock()
+
+	det, ok := lib.GetDetail(id)
+
+	w.libCache.mu.Lock()
+	if w.libCache.valid && w.libCache.rev == rev && sameProvider(w.libCache.lib, lib) {
+		if w.libCache.details == nil {
+			w.libCache.details = make(map[string]detailCacheEntry, 4)
+		} else if len(w.libCache.details) >= 8 {
+			clear(w.libCache.details)
+		}
+		w.libCache.details[id] = detailCacheEntry{det: det, ok: ok}
+	}
+	w.libCache.mu.Unlock()
+	return det, ok
+}
+
+func (w *WelcomeWindow) invalidateDetailCache(id string) {
+	w.libCache.mu.Lock()
+	if id == "" {
+		clear(w.libCache.details)
+	} else {
+		delete(w.libCache.details, id)
+	}
+	w.libCache.mu.Unlock()
 }
 
 func (w *WelcomeWindow) cachedCategoryMedia(rev uint64, cat LibraryCategory) []MediaCard {
@@ -200,36 +260,26 @@ func (w *WelcomeWindow) cachedLibraryGridMedia(
 	filter LibraryFilter,
 	sortBy LibrarySort,
 ) (rawCount int, items []MediaCard) {
-	return w.cachedLibraryGridMediaFacets(rev, cat, genre, "", 0, filter, sortBy)
+	return w.cachedLibraryGridMediaFacets(rev, cat, libraryMediaFilters{genre: genre, filter: filter}, sortBy)
 }
 
 func (w *WelcomeWindow) cachedLibraryGridMediaFacets(
 	rev uint64,
 	cat LibraryCategory,
-	genre string,
-	region string,
-	year int,
-	filter LibraryFilter,
+	filters libraryMediaFilters,
 	sortBy LibrarySort,
 ) (rawCount int, items []MediaCard) {
-	normGenre := trimSpaceFast(genre)
-	normRegion := normalizeLibraryRegionKey(region)
+	filters.genre = trimSpaceFast(filters.genre)
+	filters.region = normalizeLibraryRegionKey(filters.region)
 	w.libCache.mu.Lock()
 	defer w.libCache.mu.Unlock()
 	entry := w.cachedCategoryEntryLocked(rev, cat)
 	rawCount = len(entry.raw)
-	key := libraryFilteredCacheKey{
-		cat:    cat,
-		genre:  normGenre,
-		region: normRegion,
-		year:   year,
-		filter: filter,
-		sortBy: sortBy,
-	}
+	key := libraryFilteredCacheKey{cat: cat, filters: filters, sortBy: sortBy}
 	if cached, ok := w.libCache.filtered[key]; ok {
 		return rawCount, cached
 	}
-	result := filterFacetsAndSortMedia(entry.raw, normGenre, normRegion, year, filter, sortBy)
+	result := filterFacetsAndSortMedia(entry.raw, filters, sortBy)
 	if len(w.libCache.filtered) >= libraryFilteredCacheMaxCount {
 		clear(w.libCache.filtered)
 	}
@@ -256,14 +306,16 @@ func (w *WelcomeWindow) cachedRecentlyAdded(rev uint64, limit int) []MediaCard {
 
 func (w *WelcomeWindow) cachedSpotlightItems(rev uint64) []MediaCard {
 	w.libCache.mu.Lock()
-	defer w.libCache.mu.Unlock()
 	w.libCache.ensureRevLocked(rev, w.deps.Library)
 	if w.libCache.spotlightSet {
-		return w.libCache.spotlight
+		items := w.libCache.spotlight
+		w.libCache.mu.Unlock()
+		return items
 	}
 	if w.deps.Library == nil {
 		w.libCache.spotlight = nil
 		w.libCache.spotlightSet = true
+		w.libCache.mu.Unlock()
 		return nil
 	}
 	var recentlyAdded []MediaCard
@@ -275,12 +327,48 @@ func (w *WelcomeWindow) cachedSpotlightItems(rev uint64) []MediaCard {
 		w.libCache.recentlyAddedLim = 16
 		w.libCache.recentlyAddedSet = true
 	}
+	favorites := w.cachedCategoryEntryLocked(rev, CategoryFavorites).raw
 	movies := w.cachedCategoryEntryLocked(rev, CategoryMovies).raw
 	series := w.cachedCategoryEntryLocked(rev, CategorySeries).raw
+	all := w.cachedCategoryEntryLocked(rev, CategoryAll).raw
 	videos := w.cachedCategoryEntryLocked(rev, CategoryVideos).raw
-	w.libCache.spotlight = buildSpotlightItems(recentlyAdded, movies, series, videos)
+	w.libCache.mu.Unlock()
+
+	var historyCards []MediaCard
+	if countNonVideoCards(recentlyAdded, favorites, movies, series, all) < 12 {
+		historyCards = w.historySpotlightCards()
+	}
+	computed := buildSpotlightItems(recentlyAdded, favorites, movies, series, all, videos, historyCards, nil)
+
+	w.libCache.mu.Lock()
+	w.libCache.ensureRevLocked(rev, w.deps.Library)
+	w.libCache.spotlight = computed
 	w.libCache.spotlightSet = true
-	return w.libCache.spotlight
+	w.libCache.mu.Unlock()
+	return computed
+}
+
+func (w *WelcomeWindow) effectiveSpotlightItems(rev uint64) []MediaCard {
+	local := w.cachedSpotlightItems(rev)
+	catalog := w.spotlightCatalogCards()
+	if len(catalog) == 0 {
+		return local
+	}
+	if len(local) == 0 {
+		return buildSpotlightItems(nil, nil, nil, nil, nil, nil, nil, catalog)
+	}
+	var localNonVideo, localVideos []MediaCard
+	for _, c := range local {
+		if c.Kind == MediaVideo {
+			localVideos = append(localVideos, c)
+		} else {
+			localNonVideo = append(localNonVideo, c)
+		}
+	}
+	if len(localNonVideo) >= 12 {
+		return local
+	}
+	return buildSpotlightItems(localNonVideo, nil, nil, nil, nil, localVideos, nil, catalog)
 }
 
 func (w *WelcomeWindow) cachedContinueItems(rev uint64) []ContinueItem {
@@ -616,6 +704,7 @@ func (w *WelcomeWindow) renderGenreChipStrip(labelPrefix string, genres []string
 		chip := func(val, text string) {
 			v := val
 			ui.ButtonBase().
+				FocusRing(false).
 				Label(labelPrefix + "Genre " + text).
 				OnClick(func() { selected.Set(v) }).
 				Style(tvSecondaryChipStyle(colors, func() bool { return selected.Get() == v })).
@@ -648,63 +737,6 @@ type mediaSortKey struct {
 	year       int
 	rating     float64
 	addedAt    time.Time
-}
-
-var regionKeyAliases = map[string]string{
-	"USA": "US",
-	"CHN": "CN",
-	"JPN": "JP",
-	"KOR": "KR",
-	"GBR": "GB",
-	"UK":  "GB",
-	"FRA": "FR",
-	"DEU": "DE",
-	"BRA": "BR",
-	"CAN": "CA",
-	"AUS": "AU",
-	"ESP": "ES",
-	"ITA": "IT",
-	"IND": "IN",
-	"THA": "TH",
-	"SWE": "SE",
-	"DNK": "DK",
-	"NOR": "NO",
-	"MEX": "MX",
-	"RUS": "RU",
-}
-
-func normalizeLibraryRegionKey(raw string) string {
-	s := trimSpaceFast(raw)
-	if s == "" {
-		return ""
-	}
-	upper := strings.ToUpper(s)
-	if mapped, ok := regionKeyAliases[upper]; ok {
-		return mapped
-	}
-	if _, ok := countryNamesEN[upper]; ok {
-		return upper
-	}
-	return s
-}
-
-func localizeLibraryRegion(key string) string {
-	k := trimSpaceFast(key)
-	if k == "" {
-		return ""
-	}
-	upper := strings.ToUpper(k)
-	isZH := strings.HasPrefix(strings.ToLower(i18n.Locale()), "zh")
-	if isZH {
-		if mapped, ok := countryNamesZH[upper]; ok {
-			return mapped
-		}
-	} else {
-		if mapped, ok := countryNamesEN[upper]; ok {
-			return mapped
-		}
-	}
-	return k
 }
 
 func collectTopRegions(items []MediaCard) []string {
@@ -777,11 +809,11 @@ func cardMatchesRegion(card *MediaCard, regionKey string) bool {
 }
 
 func filterAndSortMedia(items []MediaCard, filter LibraryFilter, sortBy LibrarySort) []MediaCard {
-	return filterFacetsAndSortMedia(items, "", "", 0, filter, sortBy)
+	return filterFacetsAndSortMedia(items, libraryMediaFilters{filter: filter}, sortBy)
 }
 
 func filterGenreAndSortMedia(items []MediaCard, genre string, filter LibraryFilter, sortBy LibrarySort) []MediaCard {
-	return filterFacetsAndSortMedia(items, genre, "", 0, filter, sortBy)
+	return filterFacetsAndSortMedia(items, libraryMediaFilters{genre: genre, filter: filter}, sortBy)
 }
 
 // compareLowerFold compares strings identically to strings.Compare(strings.ToLower(a), strings.ToLower(b))
@@ -822,14 +854,22 @@ func compareLowerFold(a, b string) int {
 	return cmp.Compare(len(a)-ia, len(b)-ib)
 }
 
-func filterFacetsAndSortMedia(items []MediaCard, genre, region string, year int, filter LibraryFilter, sortBy LibrarySort) []MediaCard {
+func filterFacetsAndSortMedia(items []MediaCard, filters libraryMediaFilters, sortBy LibrarySort) []MediaCard {
 	if len(items) == 0 {
 		return []MediaCard{}
 	}
-	g := trimSpaceFast(genre)
+	g := trimSpaceFast(filters.genre)
 	gASCII := g != "" && isASCII(g)
-	r := normalizeLibraryRegionKey(region)
-	filtered := g != "" || r != "" || year > 0 || filter != FilterAll
+	r := normalizeLibraryRegionKey(filters.region)
+	filtered := filters.activeCount() > 0
+	matches := func(card *MediaCard) bool {
+		return (filters.year <= 0 || card.Year == filters.year) &&
+			(filters.decade == 0 || decadeStart(card.Year) == filters.decade) &&
+			filters.rating.matches(card.Rating) &&
+			(g == "" || cardMatchesGenre(card, g, gASCII)) &&
+			(r == "" || cardMatchesRegion(card, r)) &&
+			matchesLibraryFilterPtr(card, filters.filter)
+	}
 
 	if sortBy == SortRelevance {
 		if !filtered {
@@ -838,17 +878,7 @@ func filterFacetsAndSortMedia(items []MediaCard, genre, region string, year int,
 		var stack [256]int32
 		idxs := stack[:0]
 		for i := range items {
-			card := &items[i]
-			if g != "" && !cardMatchesGenre(card, g, gASCII) {
-				continue
-			}
-			if r != "" && !cardMatchesRegion(card, r) {
-				continue
-			}
-			if year > 0 && card.Year != year {
-				continue
-			}
-			if !matchesLibraryFilterPtr(card, filter) {
+			if !matches(&items[i]) {
 				continue
 			}
 			idxs = append(idxs, int32(i))
@@ -879,19 +909,8 @@ func filterFacetsAndSortMedia(items []MediaCard, genre, region string, year int,
 		var asciiNeedBytes int
 		for i := range items {
 			card := &items[i]
-			if filtered {
-				if g != "" && !cardMatchesGenre(card, g, gASCII) {
-					continue
-				}
-				if r != "" && !cardMatchesRegion(card, r) {
-					continue
-				}
-				if year > 0 && card.Year != year {
-					continue
-				}
-				if !matchesLibraryFilterPtr(card, filter) {
-					continue
-				}
+			if filtered && !matches(card) {
+				continue
 			}
 			t := card.Title
 			var lower string
@@ -980,19 +999,8 @@ func filterFacetsAndSortMedia(items []MediaCard, genre, region string, year int,
 		keys := make([]yearKey, 0, initCap)
 		for i := range items {
 			card := &items[i]
-			if filtered {
-				if g != "" && !cardMatchesGenre(card, g, gASCII) {
-					continue
-				}
-				if r != "" && !cardMatchesRegion(card, r) {
-					continue
-				}
-				if year > 0 && card.Year != year {
-					continue
-				}
-				if !matchesLibraryFilterPtr(card, filter) {
-					continue
-				}
+			if filtered && !matches(card) {
+				continue
 			}
 			keys = append(keys, yearKey{year: int32(card.Year), idx: int32(i), title: card.Title})
 		}
@@ -1023,19 +1031,8 @@ func filterFacetsAndSortMedia(items []MediaCard, genre, region string, year int,
 		keys := make([]ratingKey, 0, initCap)
 		for i := range items {
 			card := &items[i]
-			if filtered {
-				if g != "" && !cardMatchesGenre(card, g, gASCII) {
-					continue
-				}
-				if r != "" && !cardMatchesRegion(card, r) {
-					continue
-				}
-				if year > 0 && card.Year != year {
-					continue
-				}
-				if !matchesLibraryFilterPtr(card, filter) {
-					continue
-				}
+			if filtered && !matches(card) {
+				continue
 			}
 			keys = append(keys, ratingKey{rating: card.Rating, idx: int32(i), title: card.Title})
 		}
@@ -1070,19 +1067,8 @@ func filterFacetsAndSortMedia(items []MediaCard, genre, region string, year int,
 		keys := make([]addedKey, 0, initCap)
 		for i := range items {
 			card := &items[i]
-			if filtered {
-				if g != "" && !cardMatchesGenre(card, g, gASCII) {
-					continue
-				}
-				if r != "" && !cardMatchesRegion(card, r) {
-					continue
-				}
-				if year > 0 && card.Year != year {
-					continue
-				}
-				if !matchesLibraryFilterPtr(card, filter) {
-					continue
-				}
+			if filtered && !matches(card) {
+				continue
 			}
 			keys = append(keys, addedKey{
 				sec:   card.AddedAt.Unix(),
@@ -1170,8 +1156,6 @@ func nativeLibraryTabs() []tvTabOption {
 		{id: string(CategoryMovies), label: i18n.T("welcome.nav.movies")},
 		{id: string(CategorySeries), label: i18n.T("welcome.nav.series")},
 		{id: string(CategoryVideos), label: i18n.T("welcome.nav.videos")},
-		{id: string(CategoryFavorites), label: i18n.T("welcome.nav.favorites")},
-		{id: string(CategoryRecents), label: i18n.T("welcome.nav.recents")},
 	}
 }
 
@@ -1208,47 +1192,46 @@ func (w *WelcomeWindow) renderLibraryHeaderLeft(colors func() studio.Colors) {
 	})
 }
 
-func (w *WelcomeWindow) activeLibraryFilterCount() int {
+func (w *WelcomeWindow) libraryMediaFilters() libraryMediaFilters {
+	return libraryMediaFilters{
+		genre:  strings.TrimSpace(w.libraryGenre.Get()),
+		region: normalizeLibraryRegionKey(w.libraryRegion.Get()),
+		decade: w.libraryDecade.Get(),
+		year:   w.libraryYear.Get(),
+		rating: w.libraryRating.Get(),
+		filter: w.libraryFilter.Get(),
+	}
+}
+
+func (f libraryMediaFilters) activeCount() int {
 	n := 0
-	if strings.TrimSpace(w.libraryGenre.Get()) != "" {
+	if f.genre != "" {
 		n++
 	}
-	if strings.TrimSpace(w.libraryRegion.Get()) != "" {
+	if f.region != "" {
 		n++
 	}
-	if w.libraryYear.Get() > 0 {
+	if f.decade > 0 {
 		n++
 	}
-	if w.libraryFilter.Get() != FilterAll {
+	if f.year > 0 {
 		n++
 	}
-	n += len(w.libraryFacets.Get())
+	if f.rating != "" {
+		n++
+	}
+	if f.filter != FilterAll {
+		n++
+	}
 	return n
+}
+
+func (w *WelcomeWindow) activeLibraryFilterCount() int {
+	return w.libraryMediaFilters().activeCount() + len(w.libraryFacets.Get())
 }
 
 func (w *WelcomeWindow) renderLibraryHeaderRight(colors func() studio.Colors) {
 	ui.Dynamic(func() {
-		if w.libraryCategory.Get() == CategoryRecents {
-			ui.Row().Style(
-				s.Align(s.Center),
-				s.Justify(s.Start),
-				s.Gap(8),
-				s.Dynamic(func() s.Attr {
-					if isCompactLayout() {
-						return s.Of(s.Width(s.Fill), s.MinWidth(0))
-					}
-					return s.NoShrink(true)
-				}),
-			).Children(func() {
-				ui.Show(func() bool { return !isCompactLayout() }, func() {
-					ui.Box().Label("Library Search Bar").Style(s.NoShrink(true)).Children(func() {
-						w.renderLibrarySearchField(colors)
-					})
-				})
-				w.renderRecentsHeaderRight(colors)
-			})
-			return
-		}
 		ui.Row().Style(
 			s.Align(s.Center),
 			s.Justify(s.Start),
@@ -1262,20 +1245,19 @@ func (w *WelcomeWindow) renderLibraryHeaderRight(colors func() studio.Colors) {
 				return s.Of(s.NoShrink(true), s.Gap(10))
 			}),
 		).Children(func() {
-			// Quiet borderless pill search field embedded directly in the desktop/medium header toolbar.
-			ui.Show(func() bool { return !isCompactLayout() }, func() {
-				ui.Box().Label("Library Search Bar").Style(s.NoShrink(true)).Children(func() {
-					w.renderLibrarySearchField(colors)
-				})
+			// Quiet borderless pill search field embedded directly in the header toolbar
+			// (grows inline beside action buttons on compact phone widths, matching Sources).
+			ui.Box().Label("Library Search Bar").Style(s.Dynamic(func() s.Attr {
+				if isCompactLayout() {
+					return s.Of(s.Grow(1), s.MinWidth(0))
+				}
+				return s.NoShrink(true)
+			})).Children(func() {
+				w.renderLibrarySearchField(colors)
 			})
 
 			ui.Dynamic(func() {
-				if w.libraryCategory.Get() != CategoryFavorites && (len(w.catalogSources()) != 0 || w.catalogScope.Get() != "") {
-					w.catalogWall.rev.Get()
-					if len(w.catalogWall.pages) > 0 {
-						label := welcomeText("Refresh catalog", "刷新目录")
-						ui.ButtonBase().Label(label).Tooltip(label).OnClick(w.refreshCatalog).Style(tvTactileIconBtnStyle(colors)).Children(func() { welcomeLineIcon("refresh", 15, 1.9, studio.PrimaryIconColor) })
-					}
+				if len(w.catalogSources()) != 0 || w.catalogScope.Get() != "" {
 					return
 				}
 				searching := strings.TrimSpace(w.searchQuery.Get()) != ""
@@ -1398,15 +1380,6 @@ func pluginFacetsCoverRegion(fields []libraryFacet) bool {
 	return false
 }
 
-func pluginFacetsCoverYears(fields []libraryFacet) bool {
-	for _, f := range fields {
-		if isYearFacet(f) {
-			return true
-		}
-	}
-	return false
-}
-
 func measureFacetTextWidth(text string, fontSize float32, weight s.Weight, tnum bool) float32 {
 	if text == "" {
 		return 0
@@ -1466,7 +1439,7 @@ func measureFacetToggleWidth(text string, fontSize, padX, gap, iconSize float32)
 }
 
 func libraryFilterPanelWidth() float32 {
-	vw := viewportWidth()
+	vw := safeViewportWidth()
 	if vw <= 0 {
 		vw = float32(DefaultWindowWidth)
 	}
@@ -1560,10 +1533,7 @@ func fitFacetRowOptions(
 
 func libraryFacetChipStyle(colors func() studio.Colors, padX, maxW float32, isAllChip, isSelected bool) s.Attr {
 	attrs := []s.Attr{
-		s.Height(36),
-		s.MinHeight(36),
 		s.Padding(0, padX),
-		s.Radius(18),
 		s.Align(s.Center),
 		s.Justify(s.Center),
 		s.NoShrink(true),
@@ -1571,19 +1541,29 @@ func libraryFacetChipStyle(colors func() studio.Colors, padX, maxW float32, isAl
 		ui.Animate(studio.RowTransition),
 		s.Dynamic(func() s.Attr {
 			sc := colors()
+			tk := currentLayoutTokens()
+			h := float32(36)
+			if tk.BigScreen {
+				h = 44
+			}
+			dim := s.Of(s.Height(h), s.MinHeight(h), s.Radius(h/2))
 			if isSelected {
 				if isAllChip {
 					if sc.Dark {
 						return s.Of(
+							dim,
 							s.Background(s.RGBA(255, 255, 255, 0.13)),
 							s.TextColor(sc.TextPrimary),
 							s.Focused(s.Background(s.RGBA(255, 255, 255, 0.22)), s.Scale(1.05)),
+							bigScreenFocusPillAttr(sc, tk),
 						)
 					}
 					return s.Of(
+						dim,
 						s.Background(s.RGBA(15, 23, 42, 0.09)),
 						s.TextColor(sc.TextPrimary),
 						s.Focused(s.Background(s.RGBA(15, 23, 42, 0.15)), s.Scale(1.05)),
+						bigScreenFocusPillAttr(sc, tk),
 					)
 				}
 				bgAlpha := float32(0.18)
@@ -1593,17 +1573,21 @@ func libraryFacetChipStyle(colors func() studio.Colors, padX, maxW float32, isAl
 					hoverAlpha = 0.19
 				}
 				return s.Of(
+					dim,
 					s.Background(sc.Brand.Alpha(bgAlpha)),
 					s.TextColor(sc.Brand),
 					s.Hover(s.Background(sc.Brand.Alpha(hoverAlpha))),
 					s.Focused(s.Background(sc.Brand.Alpha(hoverAlpha)), s.Scale(1.05)),
+					bigScreenFocusPillAttr(sc, tk),
 				)
 			}
 			return s.Of(
+				dim,
 				s.Background(s.Transparent),
 				s.TextColor(sc.TextSecondary),
 				s.Hover(s.Background(sc.HoverBg), s.TextColor(sc.TextPrimary)),
 				s.Focused(s.Background(sc.HoverBg), s.TextColor(sc.TextPrimary), s.Scale(1.05)),
+				bigScreenFocusPillAttr(sc, tk),
 			)
 		}),
 	}
@@ -1614,24 +1598,22 @@ func libraryFacetChipStyle(colors func() studio.Colors, padX, maxW float32, isAl
 }
 
 func (w *WelcomeWindow) renderLibraryFilterPanel(
-	cat LibraryCategory,
+	filters libraryMediaFilters,
 	genres []string,
 	regions []string,
 	years []int,
+	hasRatings bool,
 	pluginFields []libraryFacet,
 	validFacets map[string]string,
 	matchedCount int,
 	rawCount int,
 	colors func() studio.Colors,
 ) {
-	if rawCount == 0 {
+	if rawCount == 0 && filters.activeCount() == 0 {
 		return
 	}
 
-	activeGenre := strings.TrimSpace(w.libraryGenre.Get())
-	activeRegion := normalizeLibraryRegionKey(w.libraryRegion.Get())
-	activeYear := w.libraryYear.Get()
-	activeFilter := w.libraryFilter.Get()
+	activeGenre, activeRegion := filters.genre, filters.region
 
 	// Ensure active values remain visible even if a search narrows options.
 	if activeGenre != "" && !slices.Contains(genres, activeGenre) {
@@ -1639,10 +1621,6 @@ func (w *WelcomeWindow) renderLibraryFilterPanel(
 	}
 	if activeRegion != "" && !slices.Contains(regions, activeRegion) {
 		regions = append(slices.Clone(regions), activeRegion)
-	}
-	if activeYear > 0 && !slices.Contains(years, activeYear) {
-		years = append(slices.Clone(years), activeYear)
-		slices.SortFunc(years, func(a, b int) int { return b - a })
 	}
 
 	var visiblePluginFields []libraryFacet
@@ -1679,31 +1657,16 @@ func (w *WelcomeWindow) renderLibraryFilterPanel(
 			onSelect:    func(v string) { w.libraryRegion.Set(v) },
 		})
 	}
-	if len(years) > 0 && !pluginFacetsCoverYears(visiblePluginFields) {
-		opts := make([]libraryFacetOption, len(years))
-		for i, y := range years {
-			ys := strconv.Itoa(y)
-			opts[i] = libraryFacetOption{value: ys, label: ys}
-		}
-		selYear := ""
-		if activeYear > 0 {
-			selYear = strconv.Itoa(activeYear)
-		}
-		nativeRows = append(nativeRows, libraryFacetRowSpec{
-			id:          "year",
-			label:       i18n.T("welcome.library.facetYear"),
-			options:     opts,
-			selectedVal: selYear,
-			onSelect: func(v string) {
-				if v == "" {
-					w.libraryYear.Set(0)
-					return
-				}
-				if parsed, err := strconv.Atoi(v); err == nil {
-					w.libraryYear.Set(parsed)
-				}
-			},
-		})
+	decadeRow, yearRow := w.libraryReleaseRows(years, filters)
+	if len(decadeRow.options) > 0 && (filters.decade > 0 || !slices.ContainsFunc(visiblePluginFields, isDecadeFacet)) {
+		nativeRows = append(nativeRows, decadeRow)
+	}
+	if len(yearRow.options) > 0 && (filters.year > 0 || !slices.ContainsFunc(visiblePluginFields, isExactYearFacet)) {
+		nativeRows = append(nativeRows, yearRow)
+	}
+
+	if hasRatings || filters.rating != "" {
+		nativeRows = append(nativeRows, w.libraryRatingRow(filters.rating))
 	}
 
 	var pluginRows []libraryFacetRowSpec
@@ -1723,21 +1686,7 @@ func (w *WelcomeWindow) renderLibraryFilterPanel(
 		})
 	}
 
-	activeCount := 0
-	if activeGenre != "" {
-		activeCount++
-	}
-	if activeRegion != "" {
-		activeCount++
-	}
-	if activeYear > 0 {
-		activeCount++
-	}
-	if activeFilter != FilterAll {
-		activeCount++
-	}
-	activeCount += len(validFacets)
-
+	activeCount := filters.activeCount() + len(validFacets)
 	w.renderFacetRows(nativeRows, pluginRows, activeCount, matchedCount, rawCount, colors)
 }
 
@@ -1769,6 +1718,7 @@ func (w *WelcomeWindow) renderFacetRows(nativeRows, pluginRows []libraryFacetRow
 	}
 
 	compact := isCompactLayout()
+	tk := w.layoutTokens()
 	panelW := libraryFilterPanelWidth()
 	allLabel := i18n.T("welcome.library.filterAll")
 	expandText := i18n.T("welcome.library.expandRow")
@@ -1782,7 +1732,20 @@ func (w *WelcomeWindow) renderFacetRows(nativeRows, pluginRows []libraryFacetRow
 	togglePadX := float32(12)
 	toggleGap := float32(5)
 	toggleIconSize := float32(13.5)
-	if compact {
+	chipRowH := float32(36)
+	labelFontSize := float32(14)
+	if tk.BigScreen {
+		chipFontSize = tk.Type.Control
+		chipPadX = 20
+		chipGap = 12
+		labelGap = 18
+		toggleFontSize = tk.Type.Control
+		togglePadX = 16
+		toggleGap = 6
+		toggleIconSize = 18
+		chipRowH = 44
+		labelFontSize = tk.Type.Meta
+	} else if compact {
 		chipFontSize = 13.5
 		chipPadX = 12
 		chipGap = 6
@@ -1791,7 +1754,9 @@ func (w *WelcomeWindow) renderFacetRows(nativeRows, pluginRows []libraryFacetRow
 	}
 
 	rowLabelW := labelColW
-	if compact && rowLabelW > 68 {
+	if tk.BigScreen && rowLabelW < 92 {
+		rowLabelW = 92
+	} else if compact && rowLabelW > 68 {
 		rowLabelW = 68
 	}
 	chipsAvailW := max(float32(120), panelW-rowLabelW-labelGap)
@@ -1828,6 +1793,7 @@ func (w *WelcomeWindow) renderFacetRows(nativeRows, pluginRows []libraryFacetRow
 				allWeight = s.Semibold
 			}
 			ui.ButtonBase().
+				FocusRing(false).
 				Label(row.label + " " + allLabel).
 				OnClick(func() { row.onSelect("") }).
 				Style(libraryFacetChipStyle(colors, chipPadX, chipsAvailW, true, allSelected)).
@@ -1854,6 +1820,7 @@ func (w *WelcomeWindow) renderFacetRows(nativeRows, pluginRows []libraryFacetRow
 					btnLabel = row.label + " " + o.label
 				}
 				ui.ButtonBase().
+					FocusRing(false).
 					Label(btnLabel).
 					OnClick(func() {
 						if sel && row.control != "multi-select" {
@@ -1884,6 +1851,7 @@ func (w *WelcomeWindow) renderFacetRows(nativeRows, pluginRows []libraryFacetRow
 					iconName = "chevron-up"
 				}
 				ui.ButtonBase().
+					FocusRing(false).
 					Label(row.label+" "+btnText).
 					OnClick(func() {
 						next := maps.Clone(w.libraryFacetExpanded.Peek())
@@ -1898,10 +1866,10 @@ func (w *WelcomeWindow) renderFacetRows(nativeRows, pluginRows []libraryFacetRow
 						w.libraryFacetExpanded.Set(next)
 					}).
 					Style(
-						s.Height(36),
-						s.MinHeight(36),
+						s.Height(chipRowH),
+						s.MinHeight(chipRowH),
 						s.Padding(0, togglePadX),
-						s.Radius(18),
+						s.Radius(chipRowH/2),
 						s.Align(s.Center),
 						s.Justify(s.Center),
 						s.Gap(toggleGap),
@@ -1915,6 +1883,7 @@ func (w *WelcomeWindow) renderFacetRows(nativeRows, pluginRows []libraryFacetRow
 								s.TextColor(sc.TextMuted),
 								s.Hover(s.Background(sc.HoverBg), s.TextColor(sc.TextPrimary)),
 								s.Focused(s.Background(sc.HoverBg), s.TextColor(sc.TextPrimary), s.Scale(1.04)),
+								bigScreenFocusPillAttr(sc, w.layoutTokens()),
 							)
 						}),
 					).Children(func() {
@@ -1935,12 +1904,12 @@ func (w *WelcomeWindow) renderFacetRows(nativeRows, pluginRows []libraryFacetRow
 				s.Justify(s.Start),
 				s.Gap(labelGap),
 			).Children(func() {
-			// Left dimension label vertically centered with the first 36px chip row.
+			// Left dimension label vertically centered with the first chip row.
 			ui.Row().
 				Role(ui.RoleNone).
 				Style(
 					s.Width(rowLabelW),
-					s.Height(36),
+					s.Height(chipRowH),
 					s.Align(s.Center),
 					s.Justify(s.Start),
 					s.NoShrink(true),
@@ -1949,7 +1918,7 @@ func (w *WelcomeWindow) renderFacetRows(nativeRows, pluginRows []libraryFacetRow
 					Role(ui.RoleNone).
 					Style(
 						s.Width(s.Fill),
-						s.FontSize(14),
+						s.FontSize(labelFontSize),
 						s.FontWeight(s.Medium),
 						s.SingleLine(true),
 						s.Ellipsis("…"),
@@ -2030,34 +1999,48 @@ func (w *WelcomeWindow) renderFacetRows(nativeRows, pluginRows []libraryFacetRow
 					"count": matchedCount,
 					"total": rawCount,
 				})).Style(
-					s.FontSize(13),
 					s.FontWeight(s.Medium),
 					s.FontFeatures("tnum"),
-					s.Dynamic(func() s.Attr { return s.TextColor(colors().TextMuted) }),
+					s.Dynamic(func() s.Attr {
+						fs := float32(13)
+						if t := w.layoutTokens(); t.BigScreen {
+							fs = t.Type.Meta
+						}
+						return s.Of(s.FontSize(fs), s.TextColor(colors().TextMuted))
+					}),
 				)
 				resetLabel := i18n.T("welcome.library.resetFilter")
+				resetH := float32(32)
+				resetFS := float32(13)
+				if tk.BigScreen {
+					resetH = 42
+					resetFS = tk.Type.Control
+				}
 				ui.ButtonBase().
+					FocusRing(false).
 					Label(resetLabel).
 					OnClick(w.resetLibraryFilters).
 					Style(
-						s.Height(32),
-						s.MinHeight(32),
-						s.Padding(0, 12),
-						s.Radius(16),
+						s.Height(resetH),
+						s.MinHeight(resetH),
+						s.Padding(0, 14),
+						s.Radius(resetH/2),
 						s.Align(s.Center),
 						s.Justify(s.Center),
-						s.Gap(5),
+						s.Gap(6),
 						s.NoShrink(true),
 						s.Cursor(s.CursorPointer),
 						ui.Animate(studio.RowTransition),
 						s.Dynamic(func() s.Attr {
 							sc := colors()
+							t := w.layoutTokens()
 							if sc.Dark {
 								return s.Of(
 									s.Background(s.RGBA(255, 255, 255, 0.07)),
 									s.TextColor(sc.TextSecondary),
 									s.Hover(s.Background(s.RGBA(255, 255, 255, 0.14)), s.TextColor(sc.TextPrimary)),
 									s.Focused(s.Background(s.RGBA(255, 255, 255, 0.20)), s.TextColor(sc.TextPrimary), s.Scale(1.04)),
+									bigScreenFocusPillAttr(sc, t),
 								)
 							}
 							return s.Of(
@@ -2065,13 +2048,14 @@ func (w *WelcomeWindow) renderFacetRows(nativeRows, pluginRows []libraryFacetRow
 								s.TextColor(sc.TextSecondary),
 								s.Hover(s.Background(s.RGBA(15, 23, 42, 0.095)), s.TextColor(sc.TextPrimary)),
 								s.Focused(s.Background(s.RGBA(15, 23, 42, 0.13)), s.TextColor(sc.TextPrimary), s.Scale(1.04)),
+								bigScreenFocusPillAttr(sc, t),
 							)
 						}),
 					).Children(func() {
-					welcomeLineIcon("x", 12.5, 1.9, studio.MutedIconColor)
+					welcomeLineIcon("x", 14, 1.9, studio.MutedIconColor)
 					ui.Text(resetLabel).
 						Role(ui.RoleNone).
-						Style(s.FontSize(13), s.FontWeight(s.Medium), s.SingleLine(true))
+						Style(s.FontSize(resetFS), s.FontWeight(s.Medium), s.SingleLine(true))
 				})
 			})
 		}
@@ -2086,10 +2070,7 @@ func (w *WelcomeWindow) watchLibraryGridLimit() {
 		w.searchQuery.Get()
 		w.searchSort.Get()
 		w.librarySort.Get()
-		w.libraryFilter.Get()
-		w.libraryGenre.Get()
-		w.libraryRegion.Get()
-		w.libraryYear.Get()
+		w.libraryMediaFilters()
 		w.libraryFacets.Get()
 		w.catalogScope.Get()
 		w.catalogOrder.Get()
@@ -2148,33 +2129,13 @@ func (w *WelcomeWindow) renderLibraryGridView(viewCtx context.Context, colors fu
 		s.MinHeight(0),
 		s.Width(s.Fill),
 	).Children(func() {
-		// Compact phone width: full-width search bar below stacked header controls.
-		// On desktop/medium widths, the search field sits inline in the top header toolbar.
-		ui.Show(isCompactLayout, func() {
-			ui.Row().
-				Label("Library Search Bar").
-				Style(
-					s.Width(s.Fill),
-					s.NoShrink(true),
-					s.Align(s.Center),
-					s.Justify(s.Start),
-					s.Gap(10),
-					s.Dynamic(func() s.Attr {
-						px := currentPagePadX()
-						return s.Padding(0, px, 10, px)
-					}),
-				).Children(func() {
-				w.renderLibrarySearchField(colors)
-			})
-		})
-
 		contentGap := s.Dynamic(func() s.Attr {
 			if isCompactLayout() {
 				return s.Gap(18)
 			}
 			return s.Gap(28)
 		})
-		ui.ScrollView().
+		wall := ui.ScrollView().
 			TrackScroll(scroll).
 			Label("Library Poster Wall "+NavAllMedia).
 			Style(
@@ -2182,13 +2143,49 @@ func (w *WelcomeWindow) renderLibraryGridView(viewCtx context.Context, colors fu
 				s.MinHeight(0),
 				s.Width(s.Fill),
 				s.Dynamic(func() s.Attr {
-					px := currentPagePadX()
+					padL := effectivePagePadLeft()
+					padR := effectivePagePadRight()
+					bottom := PagePadBottom + nativeDockScrollBottomInset()
 					if isCompactLayout() {
-						return s.Padding(2, px, PagePadBottom, px)
+						return s.Padding(2, padR, bottom, padL)
 					}
-					return s.Padding(6, px, PagePadBottom, px)
+					return s.Padding(6, padR, bottom, padL)
 				}),
-			).Children(emptystate.Viewport(contentGap, func() {
+			)
+		studio.AttachTabSwipe(wall, studio.TabSwipeOptions{
+			Enabled: func() bool {
+				return (platform.IsMobile() || isCompactLayoutPeek()) && strings.TrimSpace(w.searchQuery.Peek()) == ""
+			},
+			CanStep: func(delta int) bool {
+				opts := w.libraryTabs().options
+				if len(opts) <= 1 {
+					return false
+				}
+				cur := string(w.libraryCategory.Peek())
+				idx := slices.IndexFunc(opts, func(o tvTabOption) bool { return o.id == cur })
+				if idx < 0 {
+					idx = 0
+				}
+				next := idx + delta
+				return next >= 0 && next < len(opts)
+			},
+			OnStep: func(delta int) {
+				opts := w.libraryTabs().options
+				if len(opts) <= 1 {
+					return
+				}
+				cur := string(w.libraryCategory.Peek())
+				idx := slices.IndexFunc(opts, func(o tvTabOption) bool { return o.id == cur })
+				if idx < 0 {
+					idx = 0
+				}
+				next := max(0, min(len(opts)-1, idx+delta))
+				if next != idx {
+					w.selectLibraryTab(opts[next].id)
+				}
+			},
+		})
+		wall.Children(emptystate.Viewport(contentGap, func() {
 			w.renderTMDBSetupHintSlot("Library TMDB Setup Hint", func() bool {
 				if strings.TrimSpace(w.searchQuery.Get()) != "" {
 					return false
@@ -2203,22 +2200,16 @@ func (w *WelcomeWindow) renderLibraryGridView(viewCtx context.Context, colors fu
 				pRev := w.pluginRev.Get()
 				cat := w.libraryCategory.Get()
 				q := strings.TrimSpace(w.searchQuery.Get())
-				if src := w.catalogSources(); (len(src) != 0 || w.catalogScope.Get() != "") && cat != CategoryRecents && cat != CategoryFavorites {
+				if src := w.catalogSources(); len(src) != 0 || w.catalogScope.Get() != "" {
 					maxSectionCards = w.renderCatalogGrid(viewCtx, rev, pRev, src, cat, q, colors)
 					return
 				}
 				w.catalogWall.reset()
-				if cat == CategoryRecents {
-					w.renderRecentsContent(viewCtx, q, colors)
-					return
-				}
 
 				if q != "" {
 					maxSectionCards = w.renderLibrarySearchResults(viewCtx, rev, pRev, cat, q, colors)
 					return
 				}
-
-				_, favoritesOnly := libraryCategoryQuery(cat)
 
 				w.libCache.mu.Lock()
 				entry := w.cachedCategoryEntryLocked(rev, cat)
@@ -2226,40 +2217,33 @@ func (w *WelcomeWindow) renderLibraryGridView(viewCtx context.Context, colors fu
 				genres := entry.genres
 				regions := entry.regions
 				years := entry.years
+				hasRatings := entry.hasRatings
 				w.libCache.mu.Unlock()
 
 				selected := w.validLibraryFacets(fields)
-				activeGenre := w.libraryGenre.Get()
-				activeRegion := w.libraryRegion.Get()
-				activeYear := w.libraryYear.Get()
-				activeFilter := w.libraryFilter.Get()
-				activeSort := w.librarySort.Get()
-				rawCount, items := w.cachedLibraryGridMediaFacets(rev, cat, activeGenre, activeRegion, activeYear, activeFilter, activeSort)
+				filters := w.libraryMediaFilters()
+				rawCount, items := w.cachedLibraryGridMediaFacets(rev, cat, filters, w.librarySort.Get())
 				items = filterPluginCards(items, selected)
 
-				w.renderLibraryFilterPanel(cat, genres, regions, years, fields, selected, len(items), rawCount, colors)
+				w.renderLibraryFilterPanel(filters, genres, regions, years, hasRatings, fields, selected, len(items), rawCount, colors)
 
 				if len(items) == 0 {
-					filteredEmpty := rawCount > 0 && (activeFilter != FilterAll || activeGenre != "" || activeRegion != "" || activeYear > 0 || len(selected) != 0)
+					filteredEmpty := rawCount > 0 && (filters.activeCount() > 0 || len(selected) != 0)
 					cfg := emptystate.Config{
 						Label:        "Library Empty Card",
 						FillHeight:   true,
 						Illustration: emptystate.MediaIllustration(),
 						Colors:       studio.EmptyStatePalette(colors),
 					}
-					switch {
-					case filteredEmpty:
+					if filteredEmpty {
 						cfg.Illustration = emptystate.SearchIllustration()
 						cfg.Title = i18n.T("welcome.library.filteredEmptyTitle")
 						cfg.Description = i18n.T("welcome.library.filteredEmptyHint")
-					case favoritesOnly:
-						cfg.Title = i18n.T("welcome.library.emptyFavoritesTitle")
-						cfg.Description = i18n.T("welcome.library.emptyFavoritesHint")
-					default:
+					} else {
 						cfg.Title = i18n.T("welcome.library.emptyTitle")
 						cfg.Description = i18n.T("welcome.library.emptyHint")
 						cfg.Actions = []emptystate.Action{
-							{Label: i18n.T("welcome.action.addSource"), Primary: true, OnClick: func() { w.openAddSourceModal() }},
+							{Label: i18n.T("welcome.action.addSource"), Primary: true, OnClick: w.showSourceChoices},
 						}
 					}
 					emptystate.Render(cfg)
@@ -2288,19 +2272,16 @@ func (w *WelcomeWindow) renderLibrarySearchResults(
 	fields := libraryFacets(catMatches)
 	selected := w.validLibraryFacets(fields)
 
-	activeGenre := w.libraryGenre.Get()
-	activeRegion := w.libraryRegion.Get()
-	activeYear := w.libraryYear.Get()
-	activeFilter := w.libraryFilter.Get()
-	activeSort := w.searchSort.Get()
-	items := filterFacetsAndSortMedia(catMatches, activeGenre, activeRegion, activeYear, activeFilter, activeSort)
+	filters := w.libraryMediaFilters()
+	items := filterFacetsAndSortMedia(catMatches, filters, w.searchSort.Get())
 	items = filterPluginCards(items, selected)
 
 	w.renderLibraryFilterPanel(
-		cat,
+		filters,
 		collectTopGenres(catMatches, 0),
 		collectTopRegions(catMatches),
 		collectDistinctYears(catMatches),
+		hasLibraryRatings(catMatches),
 		fields,
 		selected,
 		len(items),
@@ -2308,7 +2289,7 @@ func (w *WelcomeWindow) renderLibrarySearchResults(
 		colors,
 	)
 
-	mediaFilterActive := activeFilter != FilterAll || activeGenre != "" || activeRegion != "" || activeYear > 0 || len(selected) != 0
+	mediaFilterActive := filters.activeCount() > 0 || len(selected) != 0
 	var (
 		matchedRecents []model.HistoryEntry
 		matchedFiles   []BrowserEntry
@@ -2362,11 +2343,16 @@ func (w *WelcomeWindow) renderLibrarySearchResults(
 		ui.Text(i18n.Tf("welcome.search.totalCount", map[string]any{"count": total})).
 			Label("Welcome Search Results Count").
 			Style(
-				s.FontSize(12),
 				s.FontWeight(s.Medium),
 				s.FontFeatures("tnum"),
 				s.TextAlign(s.Start),
-				s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+				s.Dynamic(func() s.Attr {
+					fs := float32(12)
+					if tk := w.layoutTokens(); tk.BigScreen {
+						fs = tk.Type.Meta
+					}
+					return s.Of(s.FontSize(fs), s.TextColor(colors().TextSecondary))
+				}),
 			)
 	})
 
@@ -2388,6 +2374,7 @@ func (w *WelcomeWindow) renderLibrarySearchResults(
 				)
 			})
 			ui.ButtonBase().
+				FocusRing(false).
 				Label(i18n.T("welcome.library.resetFilter")).
 				OnClick(w.resetLibraryFilters).
 				Style(studio.SecondaryBtnStyle(colors), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).
@@ -2463,18 +2450,8 @@ func (w *WelcomeWindow) renderLibraryMediaSections(
 				s.Width(s.Fill),
 				s.Align(s.Start),
 				s.Dynamic(func() s.Attr {
-					if isCompactLayout() {
-						return s.Of(
-							s.Columns(s.RepeatAutoFill(s.Fr(1).Min(140))),
-							s.GapX(14),
-							s.GapY(18),
-						)
-					}
-					return s.Of(
-						s.Columns(s.RepeatAutoFill(s.Fr(1).Min(posterWallMinWidth))),
-						s.GapX(20),
-						s.GapY(26),
-					)
+					tk := w.layoutTokens()
+					return posterGridColumnsStyle(tk.BigScreen, tk, posterWallMinWidth)
 				}),
 			).Children(func() {
 			renderVisibleCards(cards, func(card *MediaCard) {
@@ -2495,6 +2472,13 @@ func (w *WelcomeWindow) renderLibraryMediaSections(
 							s.Columns(s.RepeatAutoFill(s.Fr(1).Min(260))),
 							s.GapX(14),
 							s.GapY(18),
+						)
+					}
+					if tk := w.layoutTokens(); tk.BigScreen {
+						return s.Of(
+							s.Columns(s.RepeatAutoFill(s.Fr(1).Min(tk.Card.VideoWidth))),
+							s.GapX(tk.Space.GridGap),
+							s.GapY(tk.Space.GridGap+6),
 						)
 					}
 					return s.Of(

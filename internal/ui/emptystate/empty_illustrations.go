@@ -1,10 +1,70 @@
 package emptystate
 
 import (
+	"strings"
 	"sync"
 
 	"github.com/egoist/mygo/ui"
 )
+
+type themedSVGEntry struct {
+	darkRaw   string
+	lightOnce sync.Once
+	lightSVG  *ui.SVG
+}
+
+var themedIllustrations sync.Map // map[*ui.SVG]*themedSVGEntry
+
+var lightIllustrationReplacer = strings.NewReplacer(
+	// Base bottom 3D extrusion slab
+	`fill="#23252A" fill-opacity="0.72" stroke="#363A42"`,
+	`fill="#DDE3EC" fill-opacity="0.92" stroke="#C7D0DD"`,
+	// Base top platform slab
+	`fill="#18191D" stroke="#3A3F47"`,
+	`fill="#FFFFFF" stroke="#CDD5E0"`,
+	// Inner recessed cavity well (must precede generic #0A0A0B replacement)
+	`fill="#0A0A0B" stroke="#32363E"`,
+	`fill="#F1F4F9" stroke="#DCE2EC"`,
+	// Lifted hero 3D extrusion in transferBase (Folder / Download)
+	`fill="#234576"`,
+	`fill="#C8DFFD"`,
+	// Lifted hero top face & hollow node fills
+	`fill="#0A0A0B"`,
+	`fill="#FFFFFF"`,
+	// Muted detail wireframes (rows, waveforms, ticks, slots)
+	`#888E96`,
+	`#64748B`,
+	// Brand blue accent -> richer contrast on light surfaces
+	`#5393FF`,
+	`#3B82F6`,
+)
+
+func lightModeIllustrationSVG(darkRaw string) string {
+	return lightIllustrationReplacer.Replace(darkRaw)
+}
+
+// ParseIllustration parses a dark-mode isometric empty-state SVG and registers
+// its matching light-mode variant so Render can switch seamlessly with theme.
+func ParseIllustration(darkRaw string) *ui.SVG {
+	dark := ui.MustParseSVG([]byte(darkRaw))
+	themedIllustrations.Store(dark, &themedSVGEntry{darkRaw: darkRaw})
+	return dark
+}
+
+func resolveIllustration(svg *ui.SVG, light bool) *ui.SVG {
+	if !light || svg == nil {
+		return svg
+	}
+	v, ok := themedIllustrations.Load(svg)
+	if !ok {
+		return svg
+	}
+	entry := v.(*themedSVGEntry)
+	entry.lightOnce.Do(func() {
+		entry.lightSVG = ui.MustParseSVG([]byte(lightModeIllustrationSVG(entry.darkRaw)))
+	})
+	return entry.lightSVG
+}
 
 type cachedEmptySVG struct {
 	once sync.Once
@@ -13,7 +73,7 @@ type cachedEmptySVG struct {
 
 func (c *cachedEmptySVG) get(raw string) *ui.SVG {
 	c.once.Do(func() {
-		c.svg = ui.MustParseSVG([]byte(raw))
+		c.svg = ParseIllustration(raw)
 	})
 	return c.svg
 }

@@ -4,18 +4,35 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	"github.com/nexmoe/BeePlayer/internal/compat"
 )
 
 func TestInputConf(t *testing.T) {
-	t.Run("user imports shortcuts with sections, quotes and IINA commands", func(t *testing.T) {
+	t.Run("legacy commands and the saved default name still load", func(t *testing.T) {
+		bindings := ParseInputConf(compat.LegacyBindingPrefix + " x open-file\n")
+		if len(bindings) != 1 || !bindings[0].IsAppCommand || FormatInputConf(bindings) != AppCommandPrefix+" x open-file\n" {
+			t.Fatalf("legacy command did not round-trip using the current syntax: %+v", bindings)
+		}
+		manager := NewManager(t.TempDir())
+		oldProfile, err := manager.LoadForPlatform(compat.LegacyDefaultProfile, "windows")
+		if err != nil {
+			t.Fatal(err)
+		}
+		current, err := manager.LoadForPlatform(BeePlayerDefault, "windows")
+		if err != nil || !reflect.DeepEqual(oldProfile, current) {
+			t.Fatalf("legacy profile differs from the current default: %v", err)
+		}
+	})
+	t.Run("user imports shortcuts with sections, quotes and application commands", func(t *testing.T) {
 		// Given bindings with an escaped hash, a quoted hash and an application action.
-		input := "# comment\r\n  #@iina Meta+Shift+v video-panel # panel\r\n" +
+		input := "# comment\r\n  #@beeplayer Meta+Shift+v video-panel # panel\r\n" +
 			"Ctrl++ {menu} show-text \"Hello # world\" # text\n" +
 			"x show-text one\\#two ; cycle pause\nwrong\n"
 		// When they parse and export the profile.
 		bindings := ParseInputConf(input)
 		// Then commands and comments round-trip and the visible action names are readable.
-		if len(bindings) != 3 || !bindings[0].IsIINACommand || bindings[0].NormalizedKey != "Meta+V" ||
+		if len(bindings) != 3 || !bindings[0].IsAppCommand || bindings[0].NormalizedKey != "Meta+V" ||
 			bindings[1].Section != "menu" || bindings[1].NormalizedKey != "Ctrl+PLUS" ||
 			!reflect.DeepEqual(bindings[1].Action, []string{"{menu}", "show-text", "Hello # world"}) ||
 			bindings[2].Action[1] != "one#two" {
@@ -34,14 +51,14 @@ func TestInputConf(t *testing.T) {
 	t.Run("user duplicates and shares a preset and sees conflicting shortcuts", func(t *testing.T) {
 		// Given the built-in profiles.
 		manager := NewManager(t.TempDir())
-		for _, name := range []string{"IINA Default", "mpv Default", "VLC Default", "Movist Default"} {
+		for _, name := range []string{"BeePlayer Default", "mpv Default", "VLC Default", "Movist Default"} {
 			profile, err := manager.Load(name)
 			if err != nil || len(profile) < 20 {
 				t.Fatalf("%s: %d bindings, %v", name, len(profile), err)
 			}
 		}
 		// When they duplicate and export one, then import it under a new name.
-		if err := manager.Duplicate("IINA Default", "Mine"); err != nil {
+		if err := manager.Duplicate("BeePlayer Default", "Mine"); err != nil {
 			t.Fatal(err)
 		}
 		path := filepath.Join(t.TempDir(), "export.conf")
@@ -52,7 +69,7 @@ func TestInputConf(t *testing.T) {
 			t.Fatal(err)
 		}
 		// Then the same bindings load and canonical duplicates share a conflict.
-		original, _ := manager.Load("IINA Default")
+		original, _ := manager.Load("BeePlayer Default")
 		imported, err := manager.Load("Imported")
 		if err != nil || !reflect.DeepEqual(imported, original) {
 			t.Fatalf("import: %v", err)
@@ -113,7 +130,7 @@ func TestPortableProfiles(t *testing.T) {
 			t.Fatal(err)
 		}
 		// When they open them on Windows.
-		builtin, err := manager.LoadForPlatform(IINADefault, "windows")
+		builtin, err := manager.LoadForPlatform(BeePlayerDefault, "windows")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -140,10 +157,10 @@ func TestPortableProfiles(t *testing.T) {
 			t.Fatal(err)
 		}
 		// When a duplicate, built-in overwrite, and path outside the profile directory are requested.
-		if err := manager.Duplicate(IINADefault, "Mine"); err == nil {
+		if err := manager.Duplicate(BeePlayerDefault, "Mine"); err == nil {
 			t.Fatal("duplicate overwrote an existing profile")
 		}
-		if err := manager.Save(IINADefault, original); err == nil {
+		if err := manager.Save(BeePlayerDefault, original); err == nil {
 			t.Fatal("built-in profile overwritten")
 		}
 		if err := manager.Save("../other", original); err == nil {
@@ -162,7 +179,7 @@ func TestPortableProfiles(t *testing.T) {
 }
 
 func TestTranslateActionLocalized(t *testing.T) {
-	videoPanel := ParseInputConf("#@iina Meta+Shift+v video-panel")[0]
+	videoPanel := ParseInputConf("#@beeplayer Meta+Shift+v video-panel")[0]
 	seekBack := ParseInputConf("LEFT no-osd seek -5 relative+exact")[0]
 
 	cases := []struct {

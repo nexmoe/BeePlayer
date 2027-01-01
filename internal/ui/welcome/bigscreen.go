@@ -3,7 +3,8 @@ package welcome
 import (
 	"context"
 	"strings"
-	"time"
+	"sync"
+	"sync/atomic"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -17,35 +18,73 @@ import (
 // NavTab identifies a primary navigation route in WelcomeWindow (e.g. NavHome, NavAllMedia, NavSources).
 type NavTab = string
 
-// BigScreen 10-foot UI baseline metrics (in DIPs / pt).
+// BigScreen 10-foot UI baseline metrics (in DIPs / pt), derived from studio.BigScreenLayoutTokens.
 const (
-	BigScreenRailWidth         float32 = 108
-	BigScreenRailExpandedWidth float32 = 236
-	BigScreenRailTileSize      float32 = 58
-	BigScreenRailIconSize      float32 = 26
-	BigScreenRowMinHeight      float32 = 56
-	BigScreenOverscanPadX      float32 = 48
-	BigScreenOverscanPadY      float32 = 27
-	BigScreenFocusRingWidth    float32 = 3.0
-	BigScreenFocusScale        float32 = 1.07
-	BigScreenShelfGap          float32 = 28
-	BigScreenGlyphBarHeight    float32 = 52
+	BigScreenRailWidth      float32 = 104
+	BigScreenRailTileSize   float32 = 62
+	BigScreenRailIconSize   float32 = 28
+	BigScreenRowMinHeight   float32 = 60
+	BigScreenOverscanPadX   float32 = 48
+	BigScreenTVOverscanPadX float32 = 48
+	BigScreenOverscanPadY   float32 = 24
+	BigScreenFocusRingWidth float32 = 2.0
+	BigScreenFocusScale     float32 = 1.0
+	BigScreenShelfGap       float32 = 24
+	BigScreenGlyphBarHeight float32 = 42
 )
 
-var bigScreenFocusTransition = &ui.Transition{
-	Animation: ui.Animation{
-		Spring: ui.SpringOptions{
-			Duration: 220 * time.Millisecond,
-			Bounce:   0.08,
-		},
-		Oklab: true,
-	},
-	Colors: true,
-	Pose:   true,
+var (
+	bigScreenCtxSignals sync.Map // map[*ui.Context]*ui.Signal[bool]
+	bigScreenCtxCount   atomic.Int32
+)
+
+func registerBigScreenContext(c *ui.Context, sig *ui.Signal[bool]) func() {
+	if c == nil || sig == nil {
+		return func() {}
+	}
+	bigScreenCtxSignals.Store(c, sig)
+	bigScreenCtxCount.Add(1)
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			bigScreenCtxSignals.Delete(c)
+			bigScreenCtxCount.Add(-1)
+		})
+	}
 }
+
+func currentUIContextSafe() (c *ui.Context) {
+	defer func() {
+		if recover() != nil {
+			c = nil
+		}
+	}()
+	return ui.Current()
+}
+
+// isBigScreenActive reactively reports whether TV / Big Screen mode is active
+// for the current mounted UI context, falling back to platform state when called
+// outside a mounted view.
+func isBigScreenActive() bool {
+	if bigScreenCtxCount.Load() > 0 {
+		if c := currentUIContextSafe(); c != nil {
+			if v, ok := bigScreenCtxSignals.Load(c); ok {
+				return v.(*ui.Signal[bool]).Get() || platform.IsTVOrBigScreen()
+			}
+		}
+	}
+	return platform.IsTVOrBigScreen()
+}
+
+func bigScreenOverscanPadX() float32 {
+	return studio.BigScreenLayoutTokens(viewportWidth()).Space.PagePadX
+}
+
+var bigScreenFocusTransition = studio.BigScreenFocusTransition
 
 // ScaleTokens holds typography, spacing, sizing, and focus tokens for either
 // standard desktop/mobile mode or 10-foot TV / Big Screen mode.
+// It delegates directly to studio.ResolveLayoutTokens as the single source of truth.
 type ScaleTokens struct {
 	BigScreen         bool
 	HeroTitleFontSize float32
@@ -55,7 +94,6 @@ type ScaleTokens struct {
 	SecondaryFontSize float32
 	MinFontSize       float32
 	RailWidth         float32
-	RailExpandedWidth float32
 	RailTileSize      float32
 	RailIconSize      float32
 	RowMinHeight      float32
@@ -68,75 +106,40 @@ type ScaleTokens struct {
 	HideHoverMicro    bool
 }
 
-// ScaleTokensFor computes the active UI scale tokens for bigScreen mode and viewportW.
+// ScaleTokensFor computes the active UI scale tokens for bigScreen mode and viewportW
+// by delegating to studio.ResolveLayoutTokens.
 func ScaleTokensFor(bigScreen bool, viewportW float32) ScaleTokens {
-	if !bigScreen {
-		return ScaleTokens{
-			BigScreen:         false,
-			HeroTitleFontSize: 40,
-			SectionTitleSize:  13.5,
-			CardTitleFontSize: 13,
-			BodyFontSize:      13,
-			SecondaryFontSize: 11.5,
-			MinFontSize:       9.5,
-			RailWidth:         SidebarRailWidth,
-			RailExpandedWidth: SidebarRailWidth,
-			RailTileSize:      SidebarItemTileSize,
-			RailIconSize:      SidebarItemIconSize,
-			RowMinHeight:      38,
-			OverscanPadX:      PagePadX,
-			OverscanPadY:      0,
-			PosterCardWidth:   148,
-			ShelfGap:          16,
-			FocusRingWidth:    1,
-			FocusScale:        1.0,
-			HideHoverMicro:    false,
-		}
-	}
-
-	// Converge horizontal poster shelves to 4–5 visible cards per row with generous
-	// spacing so 1.07x focused card scale-up never clips or overlaps neighbors.
-	vw := viewportW
-	if vw <= 0 {
-		vw = 1280
-	}
-	avail := vw - BigScreenRailWidth - 2*BigScreenOverscanPadX
-	if avail < 640 {
-		avail = 640
-	}
-	cardW := (avail - 4*BigScreenShelfGap) / 4.5
-	if cardW < 196 {
-		cardW = 196
-	} else if cardW > 312 {
-		cardW = 312
-	}
-
+	tk := studio.ResolveLayoutTokens(bigScreen, viewportW)
 	return ScaleTokens{
-		BigScreen:         true,
-		HeroTitleFontSize: 44,
-		SectionTitleSize:  22,
-		CardTitleFontSize: 20,
-		BodyFontSize:      19,
-		SecondaryFontSize: 16,
-		MinFontSize:       15,
-		RailWidth:         BigScreenRailWidth,
-		RailExpandedWidth: BigScreenRailExpandedWidth,
-		RailTileSize:      BigScreenRailTileSize,
-		RailIconSize:      BigScreenRailIconSize,
-		RowMinHeight:      BigScreenRowMinHeight,
-		OverscanPadX:      BigScreenOverscanPadX,
-		OverscanPadY:      BigScreenOverscanPadY,
-		PosterCardWidth:   cardW,
-		ShelfGap:          BigScreenShelfGap,
-		FocusRingWidth:    BigScreenFocusRingWidth,
-		FocusScale:        BigScreenFocusScale,
-		HideHoverMicro:    true,
+		BigScreen:         tk.BigScreen,
+		HeroTitleFontSize: tk.Type.DisplayHero,
+		SectionTitleSize:  tk.Type.SectionTitle,
+		CardTitleFontSize: tk.Type.CardTitle,
+		BodyFontSize:      tk.Type.Body,
+		SecondaryFontSize: tk.Type.Meta,
+		MinFontSize:       tk.Type.Badge,
+		RailWidth:         tk.Rail.Width,
+		RailTileSize:      tk.Rail.TileSize,
+		RailIconSize:      tk.Rail.IconSize,
+		RowMinHeight:      tk.Chrome.RowMinHeight,
+		OverscanPadX:      tk.Space.PagePadX,
+		OverscanPadY:      tk.Space.OverscanPadY,
+		PosterCardWidth:   tk.Card.PosterWidth,
+		ShelfGap:          tk.Space.CardGap,
+		FocusRingWidth:    tk.Focus.RingWidth,
+		FocusScale:        1.0,
+		HideHoverMicro:    tk.BigScreen,
 	}
 }
 
 // CurrentScaleTokens returns the active ScaleTokens using current platform state and viewport width.
 func CurrentScaleTokens() ScaleTokens {
 	return ScaleTokensFor(platform.IsTVOrBigScreen(), viewportWidth())
+}
+
+// currentLayoutTokens reactively resolves studio.LayoutTokens for the mounted UI context.
+func currentLayoutTokens() studio.LayoutTokens {
+	return studio.ResolveLayoutTokens(isBigScreenActive(), viewportWidth())
 }
 
 func (w *WelcomeWindow) isBigScreen() bool {
@@ -151,6 +154,10 @@ func (w *WelcomeWindow) isBigScreenPeek() bool {
 		return w.bigScreen.Peek() || platform.IsTVOrBigScreen()
 	}
 	return platform.IsTVOrBigScreen()
+}
+
+func (w *WelcomeWindow) layoutTokens() studio.LayoutTokens {
+	return studio.ResolveLayoutTokens(w.isBigScreen(), viewportWidth())
 }
 
 func (w *WelcomeWindow) scaleTokens() ScaleTokens {
@@ -420,7 +427,6 @@ func (w *WelcomeWindow) hasBlockingOverlayPeek() bool {
 func (w *WelcomeWindow) HasModalOverlay() bool {
 	return w.HasCardContextMenu() ||
 		w.HasAuxSheet() ||
-		w.IsLANPairModalOpen() ||
 		(w.openURLModalOpen != nil && w.openURLModalOpen.Peek()) ||
 		(w.sourceModalOpen != nil && w.sourceModalOpen.Peek()) ||
 		(w.deleteSourceOpen != nil && w.deleteSourceOpen.Peek()) ||
@@ -439,7 +445,7 @@ var bigScreenPrimaryTabs = []NavTab{
 	NavHome,
 	NavAllMedia,
 	NavSources,
-	NavDownloads,
+	NavMe,
 	NavSettings,
 	NavAbout,
 }
@@ -448,6 +454,8 @@ func (w *WelcomeWindow) cyclePrimaryTab(delta int) bool {
 	cur := w.CurrentNav()
 	if isLibraryNav(cur) {
 		cur = NavAllMedia
+	} else if isMeNav(cur) {
+		cur = NavMe
 	} else if _, ok := ParseSourceNavID(cur); ok {
 		cur = NavSources
 	}
@@ -473,7 +481,7 @@ func (w *WelcomeWindow) fallbackBrowseContextTarget() (CardContextTarget, bool) 
 		return target, true
 	}
 	// If on Home and no card reported explicit focus yet, fall back to active Continue/Spotlight item.
-	if w.CurrentNav() == NavHome && w.deps.Library != nil {
+	if w.CurrentNav() == NavHome {
 		if cont := w.mergedContinueItems(); len(cont) > 0 {
 			idx := 0
 			if w.spotlightIdx != nil {
@@ -483,13 +491,13 @@ func (w *WelcomeWindow) fallbackBrowseContextTarget() (CardContextTarget, bool) 
 			ci := cont[idx]
 			return w.continueContextTarget(ci, "nav:"+NavHome, "continue:"+ci.ID), true
 		}
-		if recent := w.deps.Library.RecentlyAdded(16); len(recent) > 0 {
+		if items := w.effectiveSpotlightItems(w.dataRev.Peek()); len(items) > 0 {
 			idx := 0
 			if w.spotlightIdx != nil {
 				raw := w.spotlightIdx.Peek()
-				idx = ((raw % len(recent)) + len(recent)) % len(recent)
+				idx = ((raw % len(items)) + len(items)) % len(items)
 			}
-			card := recent[idx]
+			card := items[idx]
 			return w.mediaCardContextTarget(card, "nav:"+NavHome, "spotlight:"+card.ID), true
 		}
 	}
@@ -583,7 +591,7 @@ func (w *WelcomeWindow) HandleGamepadAction(ev gamepad.Event) bool {
 			w.CloseCardContextMenu()
 			return true
 		}
-		if w.IsPlayerFullScreen() || w.HasAuxSheet() || w.IsLANPairModalOpen() {
+		if w.IsPlayerFullScreen() || w.HasAuxSheet() {
 			return false
 		}
 		if w.CurrentNav() == NavSettings && (w.detailID == nil || w.detailID.Peek() == "") {
@@ -597,22 +605,33 @@ func (w *WelcomeWindow) HandleGamepadAction(ev gamepad.Event) bool {
 	return false
 }
 
-// bigScreenFocusAttr returns high-contrast 10-foot focus visuals (bright 3px focus ring +
-// 1.07x spring scale) when Big Screen mode is active.
+func bigScreenFocusRingColor(sc studio.Colors) s.Color {
+	return studio.BigScreenFocusRingColor(sc)
+}
+
+func bigScreenFocusShadowAttr(sc studio.Colors) s.Attr {
+	return studio.BigScreenFocusShadow(sc, studio.BigScreenLayoutTokens(0))
+}
+
+// bigScreenFocusAttr returns Apple TV-grade 10-foot focus visuals (2.0 DIP luminous rim,
+// vertical -4 DIP lift with zero horizontal overhang, and deep ambient cinema shadow).
 func bigScreenFocusAttr(sc studio.Colors, tk ScaleTokens) s.Attr {
 	if !tk.BigScreen {
 		return s.Attr{}
 	}
-	ring := s.Hex("#FFFFFF")
-	if !sc.Dark {
-		ring = sc.Brand
-	}
-	return s.Focused(
-		s.BorderWidth(tk.FocusRingWidth),
-		s.BorderColor(ring),
-		s.Scale(tk.FocusScale),
-		s.Shadow(s.BoxShadow{Y: 12, Blur: 28, Color: s.RGBA(0, 0, 0, 0.52)}),
-	)
+	return studio.BigScreenFocusCardAttr(sc, studio.BigScreenLayoutTokens(0))
+}
+
+func bigScreenFocusCardActiveAttrs(sc studio.Colors, tk studio.LayoutTokens) s.Attr {
+	return studio.BigScreenFocusCardActiveAttrs(sc, tk)
+}
+
+func bigScreenFocusPillAttr(sc studio.Colors, tk studio.LayoutTokens) s.Attr {
+	return studio.BigScreenFocusPillAttr(sc, tk)
+}
+
+func bigScreenFocusPrimaryCTAAttr(sc studio.Colors, tk studio.LayoutTokens) s.Attr {
+	return studio.BigScreenFocusPrimaryCTAAttr(sc, tk)
 }
 
 func (w *WelcomeWindow) scrollFocusedIntoView(el ui.Element) {
@@ -675,21 +694,23 @@ func (w *WelcomeWindow) renderCardContextMenuOverlay(colors func() studio.Colors
 					ui.Text(target.Title).
 						Label("TV Card Context Menu Title").
 						Style(
-							s.FontSize(22),
 							s.FontWeight(s.Bold),
 							s.SingleLine(true),
 							s.Ellipsis("…"),
-							s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+							s.Dynamic(func() s.Attr {
+								tk := w.layoutTokens()
+								return s.Of(s.FontSize(tk.Type.SectionTitle), s.TextColor(colors().TextPrimary))
+							}),
 						)
 
 					renderRow := func(label, icon string, danger bool, onClick func()) {
 						btn := ui.ButtonBase().
+							FocusRing(false).
 							Label(label).
 							OnClick(onClick).
 							Style(
 								s.Width(s.Fill),
-								s.MinHeight(BigScreenRowMinHeight),
-								s.Padding(0, 18),
+								s.Padding(0, 20),
 								s.Radius(14),
 								s.Align(s.Center),
 								s.Justify(s.Start),
@@ -699,6 +720,7 @@ func (w *WelcomeWindow) renderCardContextMenuOverlay(colors func() studio.Colors
 								ui.Animate(bigScreenFocusTransition),
 								s.Dynamic(func() s.Attr {
 									sc := colors()
+									tk := studio.BigScreenLayoutTokens(viewportWidth())
 									txt := sc.TextPrimary
 									bg := sc.HoverBg
 									if danger {
@@ -706,23 +728,24 @@ func (w *WelcomeWindow) renderCardContextMenuOverlay(colors func() studio.Colors
 										bg = sc.Danger.Alpha(0.12)
 									}
 									return s.Of(
+										s.MinHeight(tk.Chrome.RowMinHeight),
 										s.Background(bg),
 										s.BorderColor(sc.CardBorder),
 										s.TextColor(txt),
-										bigScreenFocusAttr(sc, ScaleTokensFor(true, viewportWidth())),
+										bigScreenFocusPillAttr(sc, tk),
 									)
 								}),
 							)
 						btn.Children(func() {
-							welcomeLineIcon(icon, 20, 1.9, func(dark bool) s.Color {
+							welcomeLineIcon(icon, 22, 1.9, func(dark bool) s.Color {
 								if danger {
 									return colors().Danger
 								}
 								return studio.PrimaryIconColor(dark)
 							})
 							ui.Text(label).Style(
-								s.FontSize(19),
-								s.FontWeight(s.Medium),
+								s.FontSize(studio.BigScreenLayoutTokens(0).Type.Control),
+								s.FontWeight(s.Semibold),
 								s.SingleLine(true),
 							)
 						})
@@ -796,38 +819,46 @@ func glyphActionLabel(a gamepad.Action) string {
 	}
 }
 
-// renderInputGlyphLegendBar renders the unobtrusive bottom input glyph legend bar
-// in Big Screen / TV mode driven by gamepad.GlyphHints(device).
+// renderInputGlyphLegendBar renders a compact, unobtrusive floating bottom-right
+// translucent pill in Big Screen / TV mode driven by gamepad.GlyphHints(device),
+// reserving zero vertical layout space from the sidebar or home feed.
 func (w *WelcomeWindow) renderInputGlyphLegendBar(colors func() studio.Colors) {
 	ui.Show(func() bool {
 		return w.isBigScreen() && !w.IsPlayerFullScreen()
 	}, func() {
+		gp := studio.BigScreenLayoutTokens(0).GlyphPill
 		ui.Row().
 			Label("Input Glyph Legend Bar").
+			PassThrough(true).
 			Style(
 				s.Position(s.Absolute),
-				s.Left(0),
-				s.Right(0),
-				s.Bottom(0),
+				s.Right(gp.Right),
+				s.Bottom(gp.Bottom),
 				s.ZIndex(11),
-				s.Height(BigScreenGlyphBarHeight),
+				s.Height(gp.Height),
+				s.Padding(0, gp.PadX),
+				s.Radius(999),
+				s.BorderWidth(1),
 				s.Align(s.Center),
-				s.Justify(s.End),
-				s.Gap(20),
+				s.Justify(s.Center),
+				s.Gap(18),
 				s.Dynamic(func() s.Attr {
-					tk := w.scaleTokens()
 					sc := colors()
-					bg := s.RGBA(10, 12, 18, 0.78)
+					if !sc.Dark {
+						return s.Of(
+							s.Background(s.RGBA(255, 255, 255, 0.88)),
+							s.BorderColor(s.RGBA(15, 23, 42, 0.12)),
+							s.Shadow(s.BoxShadow{Y: 8, Blur: 22, Color: s.RGBA(15, 23, 42, 0.14)}),
+						)
+					}
+					bg := s.RGBA(14, 16, 22, 0.78)
 					if w.isReducedGlass() {
-						bg = s.RGBA(12, 14, 20, 0.94)
-					} else if !sc.Dark {
-						bg = s.RGBA(248, 250, 252, 0.90)
+						bg = s.RGBA(14, 16, 22, 0.92)
 					}
 					return s.Of(
-						s.Padding(0, tk.OverscanPadX, 0, tk.RailWidth+tk.OverscanPadX),
 						s.Background(bg),
-						s.BorderWidth(1, 0, 0, 0),
-						s.BorderColor(sc.CardBorder),
+						s.BorderColor(s.RGBA(255, 255, 255, 0.14)),
+						s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: s.RGBA(0, 0, 0, 0.44)}),
 					)
 				}),
 			).Children(func() {
@@ -858,33 +889,49 @@ func (w *WelcomeWindow) renderInputGlyphLegendBar(colors func() studio.Colors) {
 							ui.Box().
 								Label("Glyph Button "+hint.Button).
 								Style(
-									s.MinWidth(30),
-									s.Height(28),
-									s.Padding(0, 9),
-									s.Radius(8),
+									s.MinWidth(26),
+									s.Height(26),
+									s.Padding(0, 8),
+									s.Radius(7),
 									s.BorderWidth(1),
 									s.Align(s.Center),
 									s.Justify(s.Center),
 									s.Dynamic(func() s.Attr {
 										sc := colors()
+										if !sc.Dark {
+											return s.Of(
+												s.Background(s.RGBA(15, 23, 42, 0.06)),
+												s.BorderColor(s.RGBA(15, 23, 42, 0.14)),
+											)
+										}
 										return s.Of(
-											s.Background(sc.HoverBg),
-											s.BorderColor(sc.CardBorder),
+											s.Background(s.RGBA(255, 255, 255, 0.12)),
+											s.BorderColor(s.RGBA(255, 255, 255, 0.18)),
 										)
 									}),
 								).Children(func() {
 								ui.Text(hint.Button).Style(
-									s.FontSize(15),
+									s.FontSize(gp.KeyFontSize),
 									s.FontWeight(s.Bold),
 									s.SingleLine(true),
-									s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+									s.Dynamic(func() s.Attr {
+										if colors().Dark {
+											return s.TextColor(s.RGBA(255, 255, 255, 0.94))
+										}
+										return s.TextColor(colors().TextPrimary)
+									}),
 								)
 							})
 							ui.Text(lbl).Style(
-								s.FontSize(15),
+								s.FontSize(gp.LabelFontSize),
 								s.FontWeight(s.Medium),
 								s.SingleLine(true),
-								s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+								s.Dynamic(func() s.Attr {
+									if colors().Dark {
+										return s.TextColor(s.RGBA(255, 255, 255, 0.80))
+									}
+									return s.TextColor(colors().TextSecondary)
+								}),
 							)
 						})
 				}

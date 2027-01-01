@@ -68,8 +68,30 @@ interface SettingsPage {
   id: string;
   title: string;
 }
+interface CollectionListPreset {
+  collection?: string;
+  default?: boolean;
+  id?: string;
+  label?: string;
+  presentation?: string;
+}
+interface CollectionListConfig {
+  addLabel?: string;
+  allowCustom?: boolean;
+  customLabel?: string;
+  idPattern?: string;
+  linkError?: string;
+  linkPattern?: string;
+  linkPlaceholder?: string;
+  maxItems?: number;
+  namePlaceholder?: string;
+  presentations?: string[];
+  presets?: CollectionListPreset[];
+  presetsKey?: string;
+}
 interface SettingsItem {
   action?: string;
+  collectionList?: CollectionListConfig;
   default?: unknown;
   description?: string;
   key?: string;
@@ -80,7 +102,7 @@ interface SettingsItem {
   placeholder?: string;
   step?: number;
   title?: string;
-  type: "toggle" | "select" | "input" | "secret" | "path" | "button" | "color" | "number" | "slider";
+  type: "toggle" | "select" | "input" | "textarea" | "secret" | "path" | "button" | "color" | "number" | "slider" | "collection-list";
 }
 interface SettingsSection {
   id: string;
@@ -96,6 +118,7 @@ interface Manifest {
   allowedDomains?: string[];
   author: Author;
   beeplayerApiVersion: 1 | 2;
+  category?: string;
   contributes?: Contributes;
   dependencies?: Record<string, string>;
   description?: string;
@@ -105,6 +128,7 @@ interface Manifest {
   globalEntry?: string;
   helpPage?: string;
   i18n?: I18n;
+  icon?: string;
   identifier: string;
   minBeePlayerVersion?: string;
   name: string;
@@ -185,7 +209,7 @@ type TabItem = {
 }
 
 type FilterItem = { label: string } & (
-  | { field: "genre" | "region" | "year" | "sort" | "source", control?: "chips" | "select" }
+  | { field: "genre" | "region" | "decade" | "year" | "rating" | "sort" | "source", control?: "chips" | "select" }
   | { field: `filter:${string}`, control?: "chips" | "select" | "multi-select" }
 )
 
@@ -235,6 +259,8 @@ interface CatalogSchema {
 }
 
 interface CatalogQueryRequest {
+  /** Preferred metadata locale from the app UI, e.g. zh-CN or en-US. */
+  language?: string
   category: CatalogCategory
   genre?: string
   region?: string
@@ -247,6 +273,8 @@ interface CatalogQueryRequest {
 
 interface CatalogSearchRequest extends CatalogQueryRequest {
   query: string
+  /** When true, return individual source-backed cards so the player can select a replacement. */
+  sourceItemsOnly?: boolean
 }
 
 interface CatalogCard extends PluginSourceMetadata {
@@ -272,14 +300,34 @@ interface CatalogPage {
 }
 
 interface CatalogDetailRequest {
+  /** Preferred metadata locale from the app UI, e.g. zh-CN or en-US. */
+  language?: string
   id: string
+  season?: number
   cursor?: string
   limit: number
   // On first open from history, request the page containing this stable VFS path.
   anchorPath?: string
 }
 
+interface CatalogSeason extends PluginSourceMetadata {
+  /** All parts use continuous season numbering. */
+  combinedParts?: boolean
+  /** Dated specials without a playable route. Excluded from playback queues. */
+  unavailableSpecials?: { name: string, airDate: string }[]
+  number: number
+  title?: string
+  displayTitle?: string
+  episodeCount?: number
+  externalIds?: Record<string, string>
+  loaded?: boolean
+}
+
 interface CatalogEpisode {
+  /** First broadcast date (YYYY-MM-DD). */
+  airDate?: string
+  /** An unnumbered special or episode zero, outside the regular count. */
+  special?: boolean
   path: string
   name: string
   season?: number
@@ -291,6 +339,8 @@ interface CatalogEpisode {
 
 interface CatalogDetail {
   card: CatalogCard
+  seasons?: CatalogSeason[]
+  defaultSeason?: number
   episodes: CatalogEpisode[]
   nextCursor?: string
   unavailableReason?: string
@@ -432,7 +482,7 @@ interface PluginSourceSpec {
   library?: PluginLibrarySchema;
   /** Optional scan-time metadata for movie and video entries. */
   getMetadata?(path: string, ctx?: PluginSourceContext): PluginSourceMetadata | null | Promise<PluginSourceMetadata | null>;
-  configSchema?: PluginConfigField[] | { label?: string; icon?: string; defaultName?: string; fields: PluginConfigField[] };
+  configSchema?: PluginConfigField[] | { label?: string; icon?: string; defaultName?: string; category?: "protocol" | "media-server" | "cloud"; fields: PluginConfigField[] };
   /** Request a single index update after saving without opting into recurring background scans. */
   onConfigure?(fields: Record<string, string>, ctx?: PluginSourceContext): void | { scanOnSave?: boolean } | Promise<void | { scanOnSave?: boolean }>;
   /** Optional bounded view of list() for indexing. Keep playable paths identical to the browser. */

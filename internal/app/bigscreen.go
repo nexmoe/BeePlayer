@@ -67,7 +67,6 @@ func (a *Application) SetBigScreenMode(on bool) {
 	}
 	if !on && !platform.IsSingleWindow() && w != nil {
 		w.CloseAuxSheet()
-		w.CloseLANPairModal()
 		w.DetachPlayer(nil)
 		for _, s := range a.Sessions {
 			if s.Main == nil || !s.Main.IsEmbedded() {
@@ -136,9 +135,6 @@ func (a *Application) stopBigScreen() {
 		stop()
 	}
 	a.disableTVControls()
-	if w := a.WelcomeWindow; w != nil && w.IsLANPairModalOpen() {
-		w.CloseLANPairModal()
-	}
 	if a.bigScreen.entered {
 		platform.SetBigScreenMode(false)
 	}

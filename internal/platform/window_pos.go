@@ -24,7 +24,7 @@ type WindowPositioner struct {
 
 func NewWindowPositioner() *WindowPositioner { return &WindowPositioner{Wayland: IsWayland()} }
 
-// Resolve computes geometry relative to the display's usable area. As in IINA,
+// Resolve computes geometry relative to the display's usable area.
 // width takes precedence over height when both are supplied.
 func (p *WindowPositioner) Resolve(g model.GeometryDef, d mygo.Display, current mygo.Rectangle) mygo.Rectangle {
 	area := workArea(d)

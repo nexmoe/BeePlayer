@@ -15,9 +15,13 @@ import (
 )
 
 const (
-	rankingPreview    = 5
-	rankingGap        = 16
-	rankingItemHeight = 62
+	rankingPreview         = 5
+	rankingPageSize        = 20
+	rankingGap             = 16
+	rankingItemHeight      = 62
+	rankingItemBigHeight   = 84
+	rankingListRowGap      = 2
+	rankingDialogMaxHeight = 710
 )
 
 type homeRanking struct {
@@ -34,16 +38,28 @@ type homeRanking struct {
 // the next card instead of squeezing its titles into a narrower column.
 func rankingWidth(available float32, count int) float32 {
 	if available <= 0 || count < 1 {
+		if isBigScreenActive() {
+			return 460
+		}
 		return 340
 	}
-	columns := min(count, max(1, int((available+rankingGap)/(300+rankingGap))))
+	minCol := float32(300)
+	maxSingle := float32(520)
+	gap := float32(rankingGap)
+	if isBigScreenActive() {
+		tk := currentLayoutTokens()
+		minCol = 420
+		maxSingle = 680
+		gap = tk.Space.CardGap
+	}
+	columns := min(count, max(1, int((available+gap)/(minCol+gap))))
 	if columns < count {
 		available -= min(42, available/10)
 	}
 	if count == 1 {
-		return min(520, available)
+		return min(maxSingle, available)
 	}
-	return (available - float32(columns-1)*rankingGap) / float32(columns)
+	return (available - float32(columns-1)*gap) / float32(columns)
 }
 
 func (r *homeRanking) ink(c studio.Colors) s.Color {
@@ -53,7 +69,7 @@ func (r *homeRanking) ink(c studio.Colors) s.Color {
 	return r.accent.Mix(s.Hex("#000000"), 0.26)
 }
 
-func (w *WelcomeWindow) renderHomeRankings(viewCtx context.Context, items []pluginui.ResolvedItem, rows map[string]catalogHomeSection, colors func() studio.Colors) {
+func (w *WelcomeWindow) renderHomeRankings(viewCtx context.Context, items []pluginui.ResolvedItem, rows map[string]catalogHomeSection, requests chan struct{}, colors func() studio.Colors) {
 	ctx, cancel := context.WithCancel(viewCtx)
 	ui.OnCleanup(cancel)
 	charts := make([]*homeRanking, 0, len(items))
@@ -68,7 +84,15 @@ func (w *WelcomeWindow) renderHomeRankings(viewCtx context.Context, items []plug
 		r := &homeRanking{
 			row: row, key: item.AnchorID, page: p, open: ui.NewSignal(false),
 			accent: palette[i%len(palette)],
-			wall:   catalogWall{ctx: ctx, pages: []*catalogPageState{p}, rev: ui.NewSignal(uint64(0))},
+			wall: catalogWall{
+				ctx: ctx, requests: requests, pages: []*catalogPageState{p}, rev: ui.NewSignal(uint64(0)),
+				onPageLoaded: func(loaded []MediaCard) {
+					if len(loaded) > rankingPreview {
+						loaded = loaded[:rankingPreview]
+					}
+					w.recordSpotlightCatalogCards("ranking:"+item.AnchorID, row.source, row.revision, 2, loaded)
+				},
+			},
 		}
 		r.wall.loadPage(w, p, false)
 		r.visible = ui.NewMemo(func() bool {
@@ -90,7 +114,7 @@ func (w *WelcomeWindow) renderHomeRankings(viewCtx context.Context, items []plug
 		}
 		key := "rankings:" + charts[0].key
 		w.renderHorizontalShelf(horizontalShelfOpts{
-			key: key, label: "Home Rankings " + charts[0].key, usePagePadX: true,
+			key: key, label: "Home Rankings " + charts[0].key, usePagePadX: true, bleedUnderRail: true,
 			gap: rankingGap, stepPx: 340, arrowTop: 164,
 		}, colors, func() {
 			for _, r := range visible {
@@ -102,34 +126,50 @@ func (w *WelcomeWindow) renderHomeRankings(viewCtx context.Context, items []plug
 
 func (w *WelcomeWindow) rankingCard(r *homeRanking, count int, colors func() studio.Colors) {
 	ui.Column().Label("Home Ranking "+r.key).Style(
-		s.NoShrink(true), s.Radius(18), s.Padding(8), s.MinHeight(16+48+rankingItemHeight*rankingPreview),
+		s.NoShrink(true), s.Radius(18), s.Padding(8),
 		s.Dynamic(func() s.Attr {
 			c := colors()
-			width := rankingWidth(viewportWidth()-currentRailWidth()-currentPagePadX()*2, count)
-			return s.Of(s.Width(width), ui.GradientFill(ui.LinearGradient{Angle: 165, Stops: []ui.GradientStop{
+			tk := w.layoutTokens()
+			width := rankingWidth(safeViewportWidth()-currentRailWidth()-currentPagePadX()*2, count)
+			minH := float32(16 + 48 + rankingItemHeight*rankingPreview)
+			if tk.BigScreen {
+				minH = 24 + 62 + 86*rankingPreview
+			}
+			return s.Of(s.Width(width), s.MinHeight(minH), ui.GradientFill(ui.LinearGradient{Angle: 165, Stops: []ui.GradientStop{
 				{Color: c.CardBg.Mix(r.accent, 0.16), At: 0},
 				{Color: c.CardBg, At: 0.47},
 			}}))
 		}),
 	).Children(func() {
-		ui.ButtonBase().Label(i18n.T("welcome.action.viewAll")+" "+r.row.title).
+		ui.ButtonBase().FocusRing(false).Label(i18n.T("welcome.action.viewAll")+" "+r.row.title).
 			OnClick(func() {
 				r.open.Set(true)
-				if len(r.wall.items) <= rankingPreview && r.page.err == nil && !r.page.done {
-					r.wall.loadPage(w, r.page, false)
-				}
-			}).Style(s.Width(s.Fill), s.Height(48), s.Padding(0, 12), s.Radius(10), s.Align(s.Center), s.Gap(10),
+			}).Style(s.Width(s.Fill), s.Padding(0, 14), s.Radius(12), s.Align(s.Center), s.Gap(12),
 			s.Cursor(s.CursorPointer), ui.Animate(studio.RowTransition),
-			s.Dynamic(func() s.Attr { return s.Hover(s.Background(colors().HoverBg)) }),
+			s.Dynamic(func() s.Attr {
+				sc := colors()
+				tk := w.layoutTokens()
+				h := float32(48)
+				if tk.BigScreen {
+					h = tk.Chrome.RowMinHeight
+				}
+				return s.Of(s.Height(h), s.Hover(s.Background(sc.HoverBg)), bigScreenFocusPillAttr(sc, tk))
+			}),
 		).Children(func() {
 			ui.Row().Style(s.Gap(3), s.Align(s.End), s.NoShrink(true)).Children(func() {
 				for _, h := range []float32{9, 15, 20} {
 					ui.Box().Style(s.Width(4), s.Height(h), s.Radius(2), s.Dynamic(func() s.Attr { return s.Background(r.ink(colors())) }))
 				}
 			})
-			ui.Text(r.row.title).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"), s.FontSize(18), s.FontWeight(s.Bold),
-				s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }))
-			welcomeLineIcon("chevron-right", 16, 2, studio.SubtleIconColor)
+			ui.Text(r.row.title).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"), s.FontWeight(s.Bold),
+				s.Dynamic(func() s.Attr {
+					fs := float32(18)
+					if tk := w.layoutTokens(); tk.BigScreen {
+						fs = tk.Type.SectionTitle
+					}
+					return s.Of(s.FontSize(fs), s.TextColor(colors().TextPrimary))
+				}))
+			welcomeLineIcon("chevron-right", 18, 2, studio.SubtleIconColor)
 		})
 		// The preview stays mounted when the full chart fetches more pages.
 		ready := ui.NewMemo(func() int {
@@ -146,8 +186,14 @@ func (w *WelcomeWindow) rankingCard(r *homeRanking, count int, colors func() stu
 			n := ready.Get()
 			if n < 0 {
 				ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Gap(14), s.Justify(s.Center), s.Align(s.Center)).Children(func() {
-					ui.Text(welcomeText("Could not load this chart", "榜单加载失败")).Style(s.FontSize(13), s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }))
-					w.rankingMore(r, colors)
+					ui.Text(welcomeText("Could not load this chart", "榜单加载失败")).Style(s.Dynamic(func() s.Attr {
+						fs := float32(13)
+						if tk := w.layoutTokens(); tk.BigScreen {
+							fs = tk.Type.Body
+						}
+						return s.Of(s.FontSize(fs), s.TextColor(colors().TextSecondary))
+					}))
+					w.rankingRetry(r, colors)
 				})
 				return
 			}
@@ -184,85 +230,210 @@ func rankingSubtitle(card MediaCard) string {
 }
 
 func (w *WelcomeWindow) rankingItem(r *homeRanking, card MediaCard, rank int, colors func() studio.Colors) {
-	bmp, _ := w.loadCardArtwork(r.wall.ctx, card.PosterKey)
-	ui.ButtonBase().Label(card.Title).Tooltip(card.Title).OnClick(func() {
+	bmp := w.loadCardArtwork(r.wall.ctx, card.PosterKey)
+	ui.ButtonBase().FocusRing(false).Label(card.Title).Tooltip(card.Title).OnClick(func() {
 		r.open.Set(false)
 		w.openHomeCard(card, "")
-	}).Style(s.Width(s.Fill), s.Height(rankingItemHeight), s.NoShrink(true), s.Align(s.Center), s.Radius(10), s.Padding(0, 12, 0, 6), s.Gap(10),
+	}).Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Radius(12), s.Padding(0, 14, 0, 8), s.Gap(12),
 		s.Cursor(s.CursorPointer), ui.Animate(studio.RowTransition),
-		s.Dynamic(func() s.Attr { return s.Hover(s.Background(colors().HoverBg)) }),
+		s.Dynamic(func() s.Attr {
+			sc := colors()
+			tk := w.layoutTokens()
+			h := float32(rankingItemHeight)
+			if tk.BigScreen {
+				h = rankingItemBigHeight
+			}
+			return s.Of(s.Height(h), s.Hover(s.Background(sc.HoverBg)), studio.BigScreenFocusCardAttr(sc, tk))
+		}),
 	).Children(func() {
-		ui.Text(strconv.Itoa(rank)).Style(s.Width(26), s.NoShrink(true), s.TextAlign(s.Center), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.SingleLine(true),
+		ui.Text(strconv.Itoa(rank)).Style(s.NoShrink(true), s.TextAlign(s.Center), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.SingleLine(true),
 			s.Dynamic(func() s.Attr {
-				if rank <= 3 {
-					return s.Of(s.TextColor(r.ink(colors())), s.FontSize(20))
+				tk := w.layoutTokens()
+				wPx := float32(26)
+				fsTop, fsRest := float32(20), float32(16)
+				if tk.BigScreen {
+					wPx, fsTop, fsRest = 36, tk.Type.SectionTitle, tk.Type.CardTitle
 				}
-				return s.Of(s.TextColor(colors().TextMuted), s.FontSize(16))
+				if rank <= 3 {
+					return s.Of(s.Width(wPx), s.TextColor(r.ink(colors())), s.FontSize(fsTop))
+				}
+				return s.Of(s.Width(wPx), s.TextColor(colors().TextMuted), s.FontSize(fsRest))
 			}))
-		ui.Box().Style(s.Width(35), s.Height(50), s.NoShrink(true), s.Radius(6), s.Overflow(s.Clip), s.Align(s.Center), s.Justify(s.Center),
-			s.Dynamic(func() s.Attr { return s.Background(colors().TileSurface) }),
+		ui.Box().Style(s.NoShrink(true), s.Radius(8), s.Overflow(s.Clip), s.Align(s.Center), s.Justify(s.Center),
+			s.Dynamic(func() s.Attr {
+				wPx, hPx := float32(35), float32(50)
+				if w.isBigScreen() {
+					wPx, hPx = 48, 68
+				}
+				return s.Of(s.Width(wPx), s.Height(hPx), s.Background(colors().TileSurface))
+			}),
 		).Children(func() {
-			ui.Show(func() bool { return bmp.Get() != nil }, func() {
-				ui.Image(func() ui.ImageSource { return bmp.Get() }).Fit(ui.Cover).Style(s.Width(s.Fill), s.Height(s.Fill))
+			ui.Show(func() bool { return bmp.Get().Ready() }, func() {
+				ui.Image(func() ui.ImageSource { return bmp.Get().bmp }).Fit(ui.Cover).Style(s.Width(s.Fill), s.Height(s.Fill))
 			}, func() {
-				welcomeLineIcon("film", 16, 1.6, studio.SubtleIconColor)
+				ui.Show(func() bool { return bmp.Get().Loading() }, func() {
+					artworkSpinner(16)
+				}, func() {
+					welcomeLineIcon("film", 18, 1.6, studio.SubtleIconColor)
+				})
 			})
 		})
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
-			ui.Text(card.Title).Role(ui.RoleNone).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.SingleLine(true), s.Ellipsis("…"),
-				s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }))
+			ui.Text(card.Title).Role(ui.RoleNone).Style(s.FontWeight(s.Semibold), s.SingleLine(true), s.Ellipsis("…"),
+				s.Dynamic(func() s.Attr {
+					fs := float32(14)
+					if tk := w.layoutTokens(); tk.BigScreen {
+						fs = tk.Type.CardTitle
+					}
+					return s.Of(s.FontSize(fs), s.TextColor(colors().TextPrimary))
+				}))
 			if subtitle := rankingSubtitle(card); subtitle != "" {
-				ui.Text(subtitle).Style(s.SingleLine(true), s.Ellipsis("…"), s.FontSize(12),
-					s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }))
+				ui.Text(subtitle).Style(s.SingleLine(true), s.Ellipsis("…"),
+					s.Dynamic(func() s.Attr {
+						fs := float32(12)
+						if tk := w.layoutTokens(); tk.BigScreen {
+							fs = tk.Type.Meta
+						}
+						return s.Of(s.FontSize(fs), s.TextColor(colors().TextSecondary))
+					}))
 			}
 		})
 		if card.Rating > 0 {
-			ui.Text(fmt.Sprintf("★ %.1f", card.Rating)).Style(s.NoShrink(true), s.FontFeatures("tnum"), s.SingleLine(true), s.FontSize(12), s.FontWeight(s.Semibold),
-				s.Dynamic(func() s.Attr { return s.TextColor(colors().Warning) }))
+			ui.Text(fmt.Sprintf("★ %.1f", card.Rating)).Style(s.NoShrink(true), s.FontFeatures("tnum"), s.SingleLine(true), s.FontWeight(s.Semibold),
+				s.Dynamic(func() s.Attr {
+					fs := float32(12)
+					if tk := w.layoutTokens(); tk.BigScreen {
+						fs = tk.Type.Meta
+					}
+					return s.Of(s.FontSize(fs), s.TextColor(colors().Warning))
+				}))
 		}
 	})
 }
 
-func (w *WelcomeWindow) rankingMore(r *homeRanking, colors func() studio.Colors) {
-	text := welcomeText("Load more", "加载更多")
-	if r.page.err != nil {
-		text = welcomeText("Retry", "重试")
+func (r *homeRanking) loadMore(w *WelcomeWindow) {
+	if r.page.err != nil || r.page.busy || r.page.done || r.page.empty >= 2 {
+		return
 	}
-	ui.ButtonBase().Label(text + " " + r.row.title).OnClick(func() {
-		r.wall.loadPage(w, r.page, r.page.err != nil)
+	if r.page.target.Request.Limit < rankingPageSize {
+		r.page.target.Request.Limit = rankingPageSize
+	}
+	r.wall.loadPage(w, r.page, false)
+	r.wall.rev.Set(r.wall.rev.Peek() + 1)
+}
+
+func (w *WelcomeWindow) rankingRowHeight() float32 {
+	if w.isBigScreen() {
+		return rankingItemBigHeight + rankingListRowGap
+	}
+	return rankingItemHeight + rankingListRowGap
+}
+
+func (w *WelcomeWindow) rankingRowHeightPeek() float32 {
+	if w.isBigScreenPeek() {
+		return rankingItemBigHeight + rankingListRowGap
+	}
+	return rankingItemHeight + rankingListRowGap
+}
+
+func (w *WelcomeWindow) rankingMinFillCount() int {
+	rowH := w.rankingRowHeightPeek()
+	maxBodyH := studio.ClampedDialogMaxHeight(rankingDialogMaxHeight) - 88
+	if maxBodyH < rowH*2 {
+		maxBodyH = rowH * 2
+	}
+	return int(maxBodyH/rowH) + 2
+}
+
+func (w *WelcomeWindow) rankingRetry(r *homeRanking, colors func() studio.Colors) {
+	text := welcomeText("Retry", "重试")
+	ui.ButtonBase().FocusRing(false).Label(text + " " + r.row.title).OnClick(func() {
+		r.wall.loadPage(w, r.page, true)
 		r.wall.rev.Set(r.wall.rev.Peek() + 1)
 	}).Style(studio.SecondaryBtnStyle(colors)).Children(func() { ui.Text(text) })
+}
+
+type rankingListEntry struct {
+	card MediaCard
+	rank int
 }
 
 func (w *WelcomeWindow) rankingDialog(r *homeRanking, colors func() studio.Colors) {
 	studio.ModalDialog(r.open, colors, studio.DialogOptions{
 		Label: "Home Chart " + r.key, Title: r.row.title, ShowClose: true, CloseLabel: welcomeText("Close", "关闭"),
-		Width: 480, MaxHeight: 710, ScrollBody: true, BodyGap: 2, BodyLabel: "Chart Entries " + r.key,
+		Width: 480, MaxHeight: rankingDialogMaxHeight, FlexBody: true, BodyGap: 6, BodyLabel: "Chart Entries " + r.key,
 		Body: func() {
-			// Pages are append-only. Keep previously mounted thumbnails and focus.
-			ui.For(func() []int {
-				r.wall.rev.Get()
-				indices := make([]int, len(r.wall.items))
-				for i := range indices {
-					indices[i] = i
+			// Automatically fill the initial viewport so virtual scrolling can always
+			// scroll and trigger EndReached on subsequent pages.
+			ui.Watch(func() uint64 {
+				if !r.open.Get() {
+					return 0
 				}
-				return indices
-			}, func(i int) int { return i }, func(i int) {
-				w.rankingItem(r, r.wall.items[i], i+1, colors)
+				return r.wall.rev.Get() + 1
+			}, func(next, _ uint64) {
+				if next == 0 {
+					return
+				}
+				if len(r.wall.items) < w.rankingMinFillCount() {
+					r.loadMore(w)
+				}
 			})
+
+			hasEntries := ui.NewMemo(func() bool {
+				r.wall.rev.Get()
+				return len(r.wall.items) > 0
+			})
+
+			ui.Show(hasEntries.Get, func() {
+				list := ui.List(func() []rankingListEntry {
+					r.wall.rev.Get()
+					out := make([]rankingListEntry, len(r.wall.items))
+					for i, card := range r.wall.items {
+						out[i] = rankingListEntry{card: card, rank: i + 1}
+					}
+					return out
+				}, func(e rankingListEntry) string {
+					return e.card.ID
+				}, func(e rankingListEntry, _ ui.ListRow) {
+					w.rankingItem(r, e.card, e.rank, colors)
+				}).
+					RowHeight(w.rankingRowHeightPeek()).
+					RowStyle(s.Padding(0, 0, rankingListRowGap, 0)).
+					Overscan(4).
+					NearEnd(4).
+					EndReached(func(int) {
+						r.loadMore(w)
+					}).
+					RowLabel(func(e rankingListEntry) string { return e.card.Title }).
+					Label("Chart Virtual List " + r.key)
+				list.Style(s.Width(s.Fill), s.Grow(1), s.Shrink(1), s.MinHeight(0))
+				ui.Watch(w.rankingRowHeight, func(h, _ float32) {
+					list.RowHeight(h)
+				})
+			})
+
 			ui.Dynamic(func() {
 				r.wall.rev.Get()
 				if r.page.done && len(r.wall.items) == 0 {
-					ui.Text(welcomeText("No entries yet", "暂无上榜作品"))
+					ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Justify(s.Center), s.Padding(16)).Children(func() {
+						ui.Text(welcomeText("No entries yet", "暂无上榜作品")).Style(
+							s.FontSize(13),
+							s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+						)
+					})
 					return
 				}
-				if r.page.busy || !r.page.done {
-					ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center), s.Padding(8)).Children(func() {
+				if r.page.busy || r.page.err != nil {
+					ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Justify(s.Center), s.Align(s.Center), s.Gap(10), s.Padding(8)).Children(func() {
 						if r.page.busy {
 							ui.Spinner().Label(i18n.T("player.loading")).Style(s.Width(20), s.Height(20))
 							return
 						}
-						w.rankingMore(r, colors)
+						ui.Text(welcomeText("Could not load more", "加载失败")).Style(
+							s.FontSize(13),
+							s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+						)
+						w.rankingRetry(r, colors)
 					})
 				}
 			})

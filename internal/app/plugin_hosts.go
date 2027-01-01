@@ -82,7 +82,7 @@ var (
 )
 
 // Keep inline-script plugin pages on a separate origin from CSP-locked v2 assets.
-const pluginWebScheme = "beeplayer-iina"
+const pluginWebScheme = "beeplayer-plugin"
 
 type pluginPageMessage struct {
 	Name string          `json:"name"`
@@ -727,23 +727,26 @@ func (a *Application) renderPluginOverlays(core *player.Core, _ *mygoui.Context)
 		visible := h.visible
 		opacity := h.opacity
 		clickable := h.clickable
-		if h.surface != nil {
-			state := h.surface.State()
-			clickable = state.Clickable
-			if len(state.HitRegions) > 0 && mygo.App.IsReady() {
-				if sess := a.sessionByLabel(label); sess != nil && sess.Main.Window() != nil {
-					point := mygo.Screen.CursorScreenPoint()
-					x, y := sess.Main.Window().Position()
-					clickable = h.surface.ContainsInteractivePoint(float32(point.X-x), float32(point.Y-y))
-				}
-			}
-		}
+		surface := h.surface
 		wv := h.wv
 		simple := h.simple
 		content := h.contentHTML
 		h.mu.Unlock()
 		if !visible {
 			continue
+		}
+		if surface != nil {
+			state := surface.State()
+			clickable = state.Clickable
+			if len(state.HitRegions) > 0 && mygo.App.IsReady() {
+				if sess := a.sessionByLabel(label); sess != nil {
+					if win := sess.Main.Window(); win != nil && !win.IsDestroyed() {
+						point := mygo.Screen.CursorScreenPoint()
+						x, y := win.Position()
+						clickable = surface.ContainsInteractivePoint(float32(point.X-x), float32(point.Y-y))
+					}
+				}
+			}
 		}
 		if wv != nil && !wv.IsDestroyed() {
 			mygoui.WebView(wv).PassThrough(!clickable).IgnoreInput(!clickable).Style(

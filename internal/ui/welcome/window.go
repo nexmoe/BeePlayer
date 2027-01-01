@@ -77,31 +77,46 @@ var (
 		Pose:         true,
 	}
 
-	// Choreographed Detail Stage entrance when arriving from a card cover expansion:
-	// glides in on Apple's fluid non-linear curve (0.32, 0.72, 0, 1) once the
-	// expanding cover has opened past ~45%, so typography feels carried by the cover.
-	detailStageAfterMorphTransition = &ui.Transition{
+	// Native-feeling iOS horizontal slide-in/out spring for mobile Media Detail push/pop
+	// and swipe-back cancel rebound (desktop keeps detailStageTransition untouched).
+	mobileDetailStageTransition = &ui.Transition{
 		Animation: ui.Animation{
-			Duration: 360 * time.Millisecond,
-			Delay:    110 * time.Millisecond,
-			Ease:     ui.CubicBezier(0.32, 0.72, 0, 1),
-			Oklab:    true,
+			Spring: ui.SpringOptions{
+				Duration: 340 * time.Millisecond,
+				Bounce:   0,
+			},
+			Oklab: true,
 		},
-		ExitDuration: 180 * time.Millisecond,
+		ExitDuration: 260 * time.Millisecond,
 		ExitEase:     ui.CubicBezier(0.32, 0.72, 0, 1),
-		ExitDelay:    -1,
 		Opacity:      true,
 		Pose:         true,
 	}
 
-	// Non-linear depth recede/return for the underlying Home/Library browse plane.
-	browseStageTransition = &ui.Transition{
+	// Subtle Apple spatial depth dim scrim behind the expanding Detail card.
+	detailDimScrimTransition = &ui.Transition{
 		Animation: ui.Animation{
-			Duration: 360 * time.Millisecond,
+			Duration: 260 * time.Millisecond,
 			Ease:     ui.CubicBezier(0.32, 0.72, 0, 1),
 			Oklab:    true,
 		},
-		ExitDuration: 180 * time.Millisecond,
+		ExitDuration: 200 * time.Millisecond,
+		ExitEase:     ui.CubicBezier(0.32, 0.72, 0, 1),
+		Opacity:      true,
+	}
+
+	// Apple spatial depth recede/return for the underlying Home/Library browse plane:
+	// stays clearly visible behind the expanding opaque card while receding slightly.
+	browseStageTransition = &ui.Transition{
+		Animation: ui.Animation{
+			Spring: ui.SpringOptions{
+				Duration:  360 * time.Millisecond,
+				Bounce:    0,
+				Precision: 0.004,
+			},
+			Oklab: true,
+		},
+		ExitDuration: 340 * time.Millisecond,
 		ExitEase:     ui.CubicBezier(0.32, 0.72, 0, 1),
 		ExitDelay:    -1,
 		Opacity:      true,
@@ -111,27 +126,27 @@ var (
 	// Staggered non-linear glide for the floating Detail Back header bar.
 	detailHeaderTransition = &ui.Transition{
 		Animation: ui.Animation{
-			Duration: 320 * time.Millisecond,
+			Duration: 300 * time.Millisecond,
 			Delay:    55 * time.Millisecond,
 			Ease:     ui.CubicBezier(0.32, 0.72, 0, 1),
 			Oklab:    true,
 		},
-		ExitDuration: 160 * time.Millisecond,
+		ExitDuration: 150 * time.Millisecond,
 		ExitEase:     ui.CubicBezier(0.32, 0.72, 0, 1),
 		ExitDelay:    -1,
 		Opacity:      true,
 		Pose:         true,
 	}
 
-	// Floating Back header reveal flowing on the same fluid non-linear curve as the cover.
+	// Floating Back header reveal timed cleanly with the expanding card surface.
 	detailHeaderAfterMorphTransition = &ui.Transition{
 		Animation: ui.Animation{
-			Duration: 320 * time.Millisecond,
-			Delay:    100 * time.Millisecond,
+			Duration: 260 * time.Millisecond,
+			Delay:    75 * time.Millisecond,
 			Ease:     ui.CubicBezier(0.32, 0.72, 0, 1),
 			Oklab:    true,
 		},
-		ExitDuration: 160 * time.Millisecond,
+		ExitDuration: 140 * time.Millisecond,
 		ExitEase:     ui.CubicBezier(0.32, 0.72, 0, 1),
 		ExitDelay:    -1,
 		Opacity:      true,
@@ -152,34 +167,91 @@ var (
 	}
 )
 
-type heroCoverMatch struct{ tag string }
+const (
+	welcomeBackdropStageHeight float32 = 680
+	detailAmbientPosterBlur    float64 = 36
+	detailAmbientBlurBleed     float32 = 72
+	detailAmbientPosterScale   float32 = 1.12
+)
+
+type heroCardMatch struct {
+	tag string
+	seq uint64
+}
 type heroTitleMatch struct{ mediaID string }
 
-type backdropArtTarget struct {
-	artKey   string
-	histURL  string
-	histName string
-	histNet  bool
-}
-
-// heroCoverMatchTransition drives an in-layer shared-element cover expansion on
-// Apple's signature fluid non-linear curve CubicBezier(0.32, 0.72, 0, 1) — smooth
-// acceleration out of the card slot without a harsh first-frame jump, followed by
-// a long silky deceleration into the full-width 620 DIP cover stage.
-func heroCoverMatchTransition(tag string) *ui.Transition {
+func cardZoomSourceTransition(tag string, seq uint64) *ui.Transition {
 	return &ui.Transition{
 		Animation: ui.Animation{
-			Duration: 420 * time.Millisecond,
-			Ease:     ui.CubicBezier(0.32, 0.72, 0, 1),
+			Duration: 190 * time.Millisecond,
+			Ease:     ui.CubicBezier(0.22, 1, 0.36, 1),
 			Oklab:    true,
 		},
-		ExitDuration: 200 * time.Millisecond,
-		ExitEase:     ui.CubicBezier(0.32, 0.72, 0, 1),
-		Match:        heroCoverMatch{tag: tag},
+		Match:   heroCardMatch{tag: tag, seq: seq},
+		Colors:  true,
+		Opacity: true,
+		Pose:    true,
+	}
+}
+
+func detailCardExpandTransition(tag string, seq uint64, hasOrigin bool) *ui.Transition {
+	exitDur := 180 * time.Millisecond
+	if hasOrigin {
+		// Instant handoff on exit: renderDetailReturnCardLayer takes over at
+		// frame 0 and flies the card straight back to its exact origin rect.
+		exitDur = -1
+	}
+	return &ui.Transition{
+		Animation: ui.Animation{
+			Spring: ui.SpringOptions{
+				Duration:  400 * time.Millisecond,
+				Bounce:    0.03,
+				Precision: 0.004,
+			},
+			Oklab: true,
+		},
+		ExitDuration: exitDur,
+		Match:        heroCardMatch{tag: tag, seq: seq},
 		Opacity:      true,
 		Size:         true,
 		Position:     true,
+		Pose:         true,
 	}
+}
+
+type detailReturnSnapshot struct {
+	seq             uint64
+	tag             string
+	origin          playerLaunchOrigin
+	thumbH          float32
+	startX          float32
+	startArtH       float32
+	cardArtBmp      *ui.Bitmap
+	backdropBmp     *ui.Bitmap
+	ambientFallback bool
+	title           string
+	sub             string
+}
+
+type backdropArtTarget struct {
+	artKey          string
+	histURL         string
+	histName        string
+	histNet         bool
+	ambientFallback bool
+}
+
+type detailMorphBackdropTarget struct {
+	artKey          string
+	ambientFallback bool
+}
+
+// detailUsesPosterBackdropFallback reports whether a Detail item has no true
+// widescreen backdrop and must fall back to a vertical poster (paired with the
+// crisp framed 2:3 Detail Hero Poster and a soft ambient blurred background).
+// MediaVideo already carries 16:9 thumbnails so it always stays crisp.
+func detailUsesPosterBackdropFallback(det *MediaDetail) bool {
+	return det != nil && det.BackdropKey == "" && det.PosterKey != "" && det.Kind != MediaVideo
 }
 
 // heroTitleMatchTransition glides the Home Hero title seamlessly into the Detail Hero title.
@@ -202,19 +274,26 @@ func heroTitleMatchTransition(mediaID string) *ui.Transition {
 }
 
 type posterCacheEntry struct {
-	bmp    *ui.Bitmap
-	failed bool
-	lruEl  *list.Element
+	bmp     *ui.Bitmap
+	retryAt time.Time
+	lruEl   *list.Element
 }
 
 type inFlightBitmapWaiter struct {
-	ctx  context.Context
-	done func(*ui.Bitmap)
+	ctx     context.Context
+	done    func(*ui.Bitmap)
+	preview func(*ui.Bitmap)
 }
 
 type bitmapJob struct {
 	key    string
+	cached func(context.Context) (*ui.Bitmap, bool)
 	loader func(context.Context) (*ui.Bitmap, bool)
+}
+
+type bitmapQueue struct {
+	jobs    []bitmapJob
+	workers int
 }
 
 type welcomeCardSlotCache struct {
@@ -236,11 +315,12 @@ type scanDoneNotice struct {
 	seq       uint64
 }
 
-// uiPoster safely dispatches callbacks onto the mounted MyGo view's UI thread,
+// uiPoster safely dispatches callbacks onto any mounted MyGo view's UI thread
+// (supporting multi-window hosts like iOS native UITabBarController tabs),
 // or runs them inline when running outside a mounted view (e.g. headless unit tests).
 type uiPoster struct {
-	mu sync.RWMutex
-	fn func(func())
+	mu   sync.RWMutex
+	ctxs map[*ui.Context]func(func())
 }
 
 func (p *uiPoster) bind() {
@@ -249,20 +329,31 @@ func (p *uiPoster) bind() {
 		return
 	}
 	p.mu.Lock()
-	p.fn = ctx.Post
+	if p.ctxs == nil {
+		p.ctxs = make(map[*ui.Context]func(func()), 4)
+	}
+	p.ctxs[ctx] = ctx.Post
 	p.mu.Unlock()
 	ui.OnCleanup(func() {
 		p.mu.Lock()
-		p.fn = nil
+		delete(p.ctxs, ctx)
 		p.mu.Unlock()
 	})
 }
 
-func (p *uiPoster) post(fn func()) {
+func (p *uiPoster) anyPostFn() func(func()) {
 	p.mu.RLock()
-	post := p.fn
-	p.mu.RUnlock()
-	if post != nil {
+	defer p.mu.RUnlock()
+	for _, fn := range p.ctxs {
+		if fn != nil {
+			return fn
+		}
+	}
+	return nil
+}
+
+func (p *uiPoster) post(fn func()) {
+	if post := p.anyPostFn(); post != nil {
 		post(fn)
 		return
 	}
@@ -270,10 +361,7 @@ func (p *uiPoster) post(fn func()) {
 }
 
 func (p *uiPoster) postIfBound(fn func()) bool {
-	p.mu.RLock()
-	post := p.fn
-	p.mu.RUnlock()
-	if post != nil {
+	if post := p.anyPostFn(); post != nil {
 		post(fn)
 		return true
 	}
@@ -282,7 +370,8 @@ func (p *uiPoster) postIfBound(fn func()) bool {
 
 // WelcomeWindow implements BeePlayer's Kubai Studio Welcome & Media Library window.
 type WelcomeWindow struct {
-	deps WelcomeDeps
+	pendingDownloads map[detailDownload]bool
+	deps             WelcomeDeps
 
 	mu   sync.Mutex
 	win  *mygo.Window
@@ -292,19 +381,18 @@ type WelcomeWindow struct {
 	pluginViewActive bool
 	pluginSubUnsubs  []func()
 
-	thumbMu    sync.Mutex
-	ff         *ffmpeg.Controller
-	thumbCache *ffmpeg.ThumbnailCache
-	posters    map[string]posterCacheEntry
-	posterLRU  *list.List
-	posterCap  int
-	inFlight   map[string][]inFlightBitmapWaiter
-	posterSem  chan struct{}
-	posterJobs []bitmapJob
+	thumbMu     sync.Mutex
+	ff          *ffmpeg.Controller
+	thumbCache  *ffmpeg.ThumbnailCache
+	posters     map[string]posterCacheEntry
+	posterLRU   *list.List
+	posterCap   int
+	inFlight    map[string][]inFlightBitmapWaiter
+	posterReads bitmapQueue
+	posterLoads bitmapQueue
 
 	catalogCtx      context.Context
 	catalogCancel   context.CancelFunc
-	catalogOrigins  []MediaCard
 	episodeRoute    *ui.Signal[string]
 	catalogWall     catalogWall
 	catalogScope    *ui.Signal[string]
@@ -325,17 +413,26 @@ type WelcomeWindow struct {
 	sourceItems    []SourceItem
 	cardSlots      welcomeCardSlotCache
 
-	poster         uiPoster
-	pageScrolls    map[string]*ui.ScrollState
-	playbackLaunch *ui.Signal[*playbackLaunch]
+	poster      uiPoster
+	pageScrolls map[string]*ui.ScrollState
 
 	selectedNav            *ui.Signal[string]
+	homeSearchDraft        *ui.Signal[string]
 	searchQuery            *ui.Signal[string]
 	searchSort             *ui.Signal[LibrarySort]
 	searchInput            *ui.TextInputElement
 	pendingSearchFocus     atomic.Bool
 	detailID               *ui.Signal[string]
 	detailCoverTag         *ui.Signal[string]
+	detailReturningTag     *ui.Signal[string]
+	detailReturnFlight     *ui.Signal[*detailReturnSnapshot]
+	detailMatchSeq         uint64
+	detailActiveMatchSeq   uint64
+	detailCardOrigin       playerLaunchOrigin
+	detailCardThumbH       float32
+	detailCardTitle        string
+	detailCardSub          string
+	coverMorphSel          *ui.Selector[string]
 	detailSeason           *ui.Signal[int]
 	detailEpisodeView      *ui.Signal[string]
 	detailEpisodeDesc      *ui.Signal[bool]
@@ -344,17 +441,23 @@ type WelcomeWindow struct {
 	detailVersion          *ui.Signal[string]
 	detailOverviewExpanded *ui.Signal[bool]
 	spotlightIdx           *ui.Signal[int]
+	spotlightCatalogMu     sync.Mutex
+	spotlightCatalogMap    map[string]spotlightCatalogBucket
+	spotlightCatalogRev    *ui.Signal[uint64]
 	recentsFilter          *ui.Signal[RecentsFilter]
 	libraryCategory        *ui.Signal[LibraryCategory]
 	libraryGridLimit       *ui.Signal[int]
 	libraryFacets          *ui.Signal[map[string]string]
 	libraryGenre           *ui.Signal[string]
 	libraryRegion          *ui.Signal[string]
+	libraryDecade          *ui.Signal[int]
 	libraryYear            *ui.Signal[int]
+	libraryRating          *ui.Signal[libraryRatingFilter]
 	librarySort            *ui.Signal[LibrarySort]
 	libraryFilter          *ui.Signal[LibraryFilter]
 	libraryFacetExpanded   *ui.Signal[map[string]bool]
-	downloadsFilter        *ui.Signal[DownloadsFilter]
+	meTab                  *ui.Signal[MeTab]
+	meFavoritesSort        *ui.Signal[LibrarySort]
 	browserSourceID        *ui.Signal[string]
 	browserPath            *ui.Signal[string]
 	browserEntries         *ui.Signal[[]BrowserEntry]
@@ -363,7 +466,8 @@ type WelcomeWindow struct {
 	quickOpenDismissed     *ui.Signal[bool]
 	tmdbHintDismissed      *ui.Signal[bool]
 	defaultPlayerChecked   *ui.Signal[bool]
-	defaultPlayerIsDefault *ui.Signal[bool]
+	defaultPlayerFormats   *ui.Signal[[]string]
+	defaultPlayerPending   *ui.Signal[bool]
 	defaultPlayerDismissed *ui.Signal[bool]
 	defaultPlayerBusy      *ui.Signal[bool]
 	defaultPlayerFeedback  *ui.Signal[string]
@@ -380,15 +484,18 @@ type WelcomeWindow struct {
 	pluginRouteStack       *ui.Signal[[]string]
 	statusBanner           *ui.Signal[string]
 
-	sourceModalOpen    *ui.Signal[bool]
-	sourceForm         *sourceFormState
-	sourceSetup        *sourceSetupState
-	sourcesSearchQuery *ui.Signal[string]
-	sourcesFilter      *ui.Signal[SourcesFilter]
-	deleteSourceOpen   *ui.Signal[bool]
-	deleteSourceTarget *ui.Signal[SourceItem]
-	deleteSourceErr    *ui.Signal[string]
-	aboutState         *welcomeAboutState
+	sourceModalOpen     *ui.Signal[bool]
+	sourceChoicesTarget ui.Element
+	sourceForm          *sourceFormState
+	sourceSetup         *sourceSetupState
+	sourcesSearchQuery  *ui.Signal[string]
+	sourcesFilter       *ui.Signal[SourcesFilter]
+	deleteSourceOpen    *ui.Signal[bool]
+	deleteSourceTarget  *ui.Signal[SourceItem]
+	deleteSourceErr     *ui.Signal[string]
+	deleteSourceBusy    *ui.Signal[bool]
+	deleteSourceSeq     atomic.Uint64
+	aboutState          *welcomeAboutState
 
 	rematchOpen       *ui.Signal[bool]
 	rematchMediaID    *ui.Signal[string]
@@ -411,10 +518,9 @@ type WelcomeWindow struct {
 	scanDoneDuration time.Duration
 
 	// Optional test/integration hooks.
-	OnOpenFiles        func(paths []string)
-	OnOpenURL          func(rawURL string)
-	OnToggleBigScreen  func()
-	OnLANPairCallbacks func() tvcontrol.LANPairCallbacks
+	OnOpenFiles       func(paths []string)
+	OnOpenURL         func(rawURL string)
+	OnToggleBigScreen func()
 
 	// Dual-mode Cinema Library | Studio Culling Workbench state.
 	studio studioModeState
@@ -425,14 +531,16 @@ type WelcomeWindow struct {
 	settingsRev *ui.Signal[uint64]
 
 	// Single-window embedded Player Route + MiniPlayer Bar + Inline Open URL modal.
-	playerMu         sync.RWMutex
-	playerHost       PlayerRouteHost
-	playerRev        *ui.Signal[uint64]
-	playerOpen       *ui.Signal[bool]
-	playerMinimized  *ui.Signal[bool]
-	openURLModalOpen *ui.Signal[bool]
-	openURLInput     *ui.Signal[string]
-	openURLCallback  func(rawURL string, enqueue bool)
+	playerMu            sync.RWMutex
+	playerHost          PlayerRouteHost
+	pendingPlayerOrigin playerLaunchOrigin
+	activePlayerOrigin  playerLaunchOrigin
+	playerRev           *ui.Signal[uint64]
+	playerOpen          *ui.Signal[bool]
+	playerMinimized     *ui.Signal[bool]
+	openURLModalOpen    *ui.Signal[bool]
+	openURLInput        *ui.Signal[string]
+	openURLCallback     func(rawURL string, enqueue bool)
 
 	// Single-window Auxiliary Sheet Host (Layer 4 modal/bottom-sheet for desktop aux windows).
 	auxSheetMu    sync.RWMutex
@@ -440,17 +548,6 @@ type WelcomeWindow struct {
 	auxSheetOpen  *ui.Signal[bool]
 	auxSheetTitle *ui.Signal[string]
 	auxSheetRev   *ui.Signal[uint64]
-
-	// LAN Phone QR Pairing Modal state.
-	lanPairMu            sync.Mutex
-	lanPairCallbacks     tvcontrol.LANPairCallbacks
-	lanPairServer        *tvcontrol.LANPairServer
-	lanPairServerFactory func(tvcontrol.LANPairCallbacks) *tvcontrol.LANPairServer
-	lanPairOpen          *ui.Signal[bool]
-	lanPairInfo          *ui.Signal[tvcontrol.PairingInfo]
-	lanPairErr           *ui.Signal[string]
-	lanPairStatus        *ui.Signal[string]
-	lanPairEvents        *ui.Signal[[]string]
 
 	// 10-foot TV / Big Screen state, spatial focus memory, long-press context menu, and input glyphs.
 	bigScreen      *ui.Signal[bool]
@@ -463,6 +560,16 @@ type WelcomeWindow struct {
 	hasFocusedCard bool
 	cardMenuOpen   *ui.Signal[bool]
 	cardMenuTarget *ui.Signal[CardContextTarget]
+
+	// Mobile interactive edge-swipe-back & reactive native chrome state.
+	detailSwipeDragX    *ui.Signal[float32]
+	detailSwipeDragging *ui.Signal[bool]
+	lastSystemBarStyle  mygo.BarStyle
+	lastWindowBgHex     string
+
+	// iOS native UITabBarController (mygo.NewTabs) host state.
+	nativeTabs      nativeTabsState
+	nativeActiveTab *ui.Signal[int]
 }
 
 // New constructs a redesigned Kubai Studio WelcomeWindow with optional library,
@@ -501,17 +608,18 @@ func New(deps WelcomeDeps) *WelcomeWindow {
 		posterLRU:              list.New(),
 		posterCap:              recentPosterMaxMemory,
 		inFlight:               make(map[string][]inFlightBitmapWaiter),
-		posterSem:              make(chan struct{}, recentPosterConcurrent),
 		libCache:               newLibraryQueryCache(),
 		pluginSearchRev:        ui.NewSignal(uint64(0)),
 		pluginSearchDebounce:   200 * time.Millisecond,
 		pageScrolls:            make(map[string]*ui.ScrollState),
-		playbackLaunch:         ui.NewSignal((*playbackLaunch)(nil)),
 		selectedNav:            ui.NewSignal(NavHome),
+		homeSearchDraft:        ui.NewSignal(""),
 		searchQuery:            ui.NewSignal(""),
 		searchSort:             ui.NewSignal(SortRelevance),
 		detailID:               ui.NewSignal(""),
 		detailCoverTag:         ui.NewSignal(""),
+		detailReturningTag:     ui.NewSignal(""),
+		detailReturnFlight:     ui.NewSignal[*detailReturnSnapshot](nil),
 		detailSeason:           ui.NewSignal(1),
 		detailEpisodeView:      ui.NewSignal(episodeViewAuto),
 		detailEpisodeDesc:      ui.NewSignal(false),
@@ -520,6 +628,7 @@ func New(deps WelcomeDeps) *WelcomeWindow {
 		detailVersion:          ui.NewSignal(""),
 		detailOverviewExpanded: ui.NewSignal(false),
 		spotlightIdx:           ui.NewSignal(0),
+		spotlightCatalogRev:    ui.NewSignal(uint64(0)),
 		recentsFilter:          ui.NewSignal(RecentsAll),
 		libraryCategory:        ui.NewSignal(CategoryAll),
 		episodeRoute:           ui.NewSignal(""),
@@ -528,11 +637,14 @@ func New(deps WelcomeDeps) *WelcomeWindow {
 		libraryFacets:          ui.NewSignalFunc(map[string]string(nil), maps.Equal[map[string]string, map[string]string]),
 		libraryGenre:           ui.NewSignal(""),
 		libraryRegion:          ui.NewSignal(""),
+		libraryDecade:          ui.NewSignal(0),
 		libraryYear:            ui.NewSignal(0),
+		libraryRating:          ui.NewSignal(libraryRatingFilter("")),
 		librarySort:            ui.NewSignal(SortRecentlyAdded),
 		libraryFilter:          ui.NewSignal(FilterAll),
 		libraryFacetExpanded:   ui.NewSignalFunc(map[string]bool(nil), maps.Equal[map[string]bool, map[string]bool]),
-		downloadsFilter:        ui.NewSignal(DownloadsFilterAll),
+		meTab:                  ui.NewSignal(MeTabRecents),
+		meFavoritesSort:        ui.NewSignal(SortRecentlyAdded),
 		browserSourceID:        ui.NewSignal(""),
 		browserPath:            ui.NewSignal(""),
 		browserEntries:         ui.NewSignalFunc([]BrowserEntry(nil), nil),
@@ -541,7 +653,8 @@ func New(deps WelcomeDeps) *WelcomeWindow {
 		quickOpenDismissed:     ui.NewSignal(false),
 		tmdbHintDismissed:      ui.NewSignal(false),
 		defaultPlayerChecked:   ui.NewSignal(false),
-		defaultPlayerIsDefault: ui.NewSignal(false),
+		defaultPlayerFormats:   ui.NewSignalFunc([]string{}, slices.Equal[[]string]),
+		defaultPlayerPending:   ui.NewSignal(false),
 		defaultPlayerDismissed: ui.NewSignal(defaultPlayerDismissed),
 		defaultPlayerBusy:      ui.NewSignal(false),
 		defaultPlayerFeedback:  ui.NewSignal(""),
@@ -560,6 +673,7 @@ func New(deps WelcomeDeps) *WelcomeWindow {
 		deleteSourceOpen:       ui.NewSignal(false),
 		deleteSourceTarget:     ui.NewSignalFunc(SourceItem{}, nil),
 		deleteSourceErr:        ui.NewSignal(""),
+		deleteSourceBusy:       ui.NewSignal(false),
 		aboutState:             newWelcomeAboutState(),
 		rematchOpen:            ui.NewSignal(false),
 		rematchMediaID:         ui.NewSignal(""),
@@ -586,11 +700,6 @@ func New(deps WelcomeDeps) *WelcomeWindow {
 		auxSheetOpen:           ui.NewSignal(false),
 		auxSheetTitle:          ui.NewSignal(""),
 		auxSheetRev:            ui.NewSignal(uint64(0)),
-		lanPairOpen:            ui.NewSignal(false),
-		lanPairInfo:            ui.NewSignalFunc(tvcontrol.PairingInfo{}, nil),
-		lanPairErr:             ui.NewSignal(""),
-		lanPairStatus:          ui.NewSignal(""),
-		lanPairEvents:          ui.NewSignalFunc([]string(nil), slices.Equal),
 		bigScreen:              ui.NewSignal(platform.IsTVOrBigScreen()),
 		reducedGlass:           ui.NewSignal(false),
 		inputDevice:            ui.NewSignal(gamepad.DeviceKeyboard),
@@ -598,9 +707,12 @@ func New(deps WelcomeDeps) *WelcomeWindow {
 		focusEls:               make(map[string]gamepadTarget),
 		cardMenuOpen:           ui.NewSignal(false),
 		cardMenuTarget:         ui.NewSignalFunc(CardContextTarget{}, nil),
+		detailSwipeDragX:       ui.NewSignal(float32(0)),
+		detailSwipeDragging:    ui.NewSignal(false),
+		nativeActiveTab:        ui.NewSignal(nativeTabHome),
 	}
 	for _, id := range []string{
-		NavHome, NavRecents, NavAllMedia, NavMovies, NavSeries, NavVideos, NavFavorites, NavSources, NavDownloads, NavAbout,
+		NavHome, NavRecents, NavAllMedia, NavMovies, NavSeries, NavVideos, NavFavorites, NavSources, NavMe, NavDownloads, NavAbout,
 	} {
 		w.pageScrolls[id] = ui.NewScrollState()
 	}
@@ -674,6 +786,12 @@ func (w *WelcomeWindow) SetSettingsHost(host SettingsHost) {
 	}
 }
 
+type sourcePluginDialogHost interface {
+	OpenPluginDialogWithCompletion(string, func())
+	ClosePluginDialog() bool
+	RenderPluginDialogs(func() studio.Colors)
+}
+
 func (w *WelcomeWindow) settingsHost() SettingsHost {
 	w.settingsMu.RLock()
 	defer w.settingsMu.RUnlock()
@@ -710,6 +828,11 @@ func (w *WelcomeWindow) OpenSettings(pageID string) {
 func (w *WelcomeWindow) Show() *mygo.Window {
 	w.Refresh()
 	w.refreshDefaultPlayerStatus()
+	if w.useNativeIOSTabs() {
+		if win := w.showNativeIOSTabs(); win != nil {
+			return win
+		}
+	}
 	w.mu.Lock()
 	if w.win != nil && !w.win.IsDestroyed() {
 		win := w.win
@@ -745,7 +868,6 @@ func (w *WelcomeWindow) Show() *mygo.Window {
 		w.handleDroppedPaths(e.Paths)
 	})
 	win.OnClosed(func() {
-		w.stopLANPairServer()
 		w.cancelCatalogQueries()
 		w.cancelPluginSearch()
 		w.clearScanDoneTimers()
@@ -766,7 +888,6 @@ func (w *WelcomeWindow) Show() *mygo.Window {
 
 // Close closes the WelcomeWindow if open.
 func (w *WelcomeWindow) Close() {
-	w.stopLANPairServer()
 	w.closeSourceSetup()
 	w.cancelCatalogQueries()
 	w.cancelPluginSearch()
@@ -775,6 +896,13 @@ func (w *WelcomeWindow) Close() {
 	w.sourceForm.cancelMediaAuth()
 	if host := w.settingsHost(); host != nil {
 		host.Close()
+	}
+	if w.hasNativeTabs() {
+		w.closeNativeIOSTabs()
+		w.mu.Lock()
+		w.win = nil
+		w.mu.Unlock()
+		return
 	}
 	w.mu.Lock()
 	win := w.win
@@ -787,6 +915,9 @@ func (w *WelcomeWindow) Close() {
 
 // IsOpen reports whether the WelcomeWindow is currently open.
 func (w *WelcomeWindow) IsOpen() bool {
+	if w.hasNativeTabs() {
+		return w.activeNativeTabWindow() != nil
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.win != nil && !w.win.IsDestroyed()
@@ -794,6 +925,11 @@ func (w *WelcomeWindow) IsOpen() bool {
 
 // Window returns the underlying *mygo.Window, or nil when closed.
 func (w *WelcomeWindow) Window() *mygo.Window {
+	if w.hasNativeTabs() {
+		if win := w.nativeWindowForHost(); win != nil {
+			return win
+		}
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.win
@@ -801,6 +937,10 @@ func (w *WelcomeWindow) Window() *mygo.Window {
 
 // UpdateTitle refreshes the native window title to match the active locale.
 func (w *WelcomeWindow) UpdateTitle() {
+	if w.hasNativeTabs() {
+		w.syncNativeTabTitles()
+		return
+	}
 	w.mu.Lock()
 	win := w.win
 	w.mu.Unlock()
@@ -810,8 +950,8 @@ func (w *WelcomeWindow) UpdateTitle() {
 }
 
 // SelectNav switches the active sidebar destination and closes any pushed detail view.
-// Legacy category nav IDs (NavRecents, NavMovies, NavSeries, NavVideos, NavFavorites)
-// route to the unified Media Library view with the corresponding in-page category selected.
+// Legacy category nav IDs (NavMovies, NavSeries, NavVideos) route into Media Library,
+// while NavRecents, NavFavorites, and NavDownloads route into the unified Me page.
 func (w *WelcomeWindow) SelectNav(navID string) {
 	if id, ok := ParseSourceNavID(navID); ok {
 		if src, ok := w.findSource(id); ok && w.prepareSavedSource(src, func() { w.selectNavInternal(navID, false) }) {
@@ -825,6 +965,10 @@ func (w *WelcomeWindow) selectNavInternal(navID string, settingsPrepared bool) {
 	if navID == "" {
 		navID = NavHome
 	}
+	if navID == NavAbout && w.settingsHost() != nil {
+		w.OpenSettings(NavAbout)
+		return
+	}
 	if route, ok := ParsePluginNavID(navID); ok {
 		w.NavigatePluginRoute(route)
 		return
@@ -834,13 +978,6 @@ func (w *WelcomeWindow) selectNavInternal(navID string, settingsPrepared bool) {
 		// A provider can finish restoring before the window subscribes to
 		// source changes. Revalidate once on entry, not for every card.
 		w.sourceProvider = nil
-	case NavAllMedia:
-		if w.libraryCategory.Peek() == CategoryRecents {
-			w.libraryCategory.Set(CategoryAll)
-		}
-	case NavRecents:
-		w.libraryCategory.Set(CategoryRecents)
-		navID = NavAllMedia
 	case NavMovies:
 		w.libraryCategory.Set(CategoryMovies)
 		navID = NavAllMedia
@@ -850,11 +987,23 @@ func (w *WelcomeWindow) selectNavInternal(navID string, settingsPrepared bool) {
 	case NavVideos:
 		w.libraryCategory.Set(CategoryVideos)
 		navID = NavAllMedia
+	case NavRecents:
+		w.meTab.Set(MeTabRecents)
+		navID = NavMe
 	case NavFavorites:
-		w.libraryCategory.Set(CategoryFavorites)
-		navID = NavAllMedia
+		w.meTab.Set(MeTabFavorites)
+		navID = NavMe
+	case NavDownloads:
+		w.meTab.Set(MeTabDownloads)
+		navID = NavMe
 	}
 	prev := w.selectedNav.Peek()
+	if prev == NavSettings && navID == NavHome {
+		w.refreshDefaultPlayerStatus()
+	}
+	if prev == NavHome && navID != NavHome && w.windowOS() == "darwin" && len(w.defaultPlayerFormats.Peek()) != 0 {
+		w.defaultPlayerDismissed.Set(true)
+	}
 	if navID == NavSettings && !settingsPrepared && prev != NavSettings {
 		if host := w.settingsHost(); host != nil {
 			host.OnEnterSettings()
@@ -862,10 +1011,18 @@ func (w *WelcomeWindow) selectNavInternal(navID string, settingsPrepared bool) {
 	}
 	w.pluginRouteStack.Set(nil)
 	w.detailID.Set("")
+	w.detailCoverTag.Set("")
+	w.detailReturningTag.Set("")
+	w.detailReturnFlight.Set(nil)
+	w.detailCardOrigin = playerLaunchOrigin{}
+	w.detailCardThumbH = 0
+	w.detailCardTitle = ""
+	w.detailCardSub = ""
 	w.closeRematchDialog()
 	w.searchQuery.Set("")
 	w.searchSort.Set(SortRelevance)
 	w.selectedNav.Set(navID)
+	w.syncNativeTabSelection(navID)
 	if srcID, ok := ParseSourceNavID(navID); ok {
 		w.openSourceDir(srcID, "")
 	}
@@ -873,7 +1030,16 @@ func (w *WelcomeWindow) selectNavInternal(navID string, settingsPrepared bool) {
 
 func isLibraryNav(nav string) bool {
 	switch nav {
-	case NavAllMedia, NavRecents, NavMovies, NavSeries, NavVideos, NavFavorites:
+	case NavAllMedia, NavMovies, NavSeries, NavVideos:
+		return true
+	default:
+		return false
+	}
+}
+
+func isMeNav(nav string) bool {
+	switch nav {
+	case NavMe, NavRecents, NavFavorites, NavDownloads:
 		return true
 	default:
 		return false
@@ -912,6 +1078,7 @@ func (w *WelcomeWindow) OpenLibrarySearch() {
 		w.pluginRouteStack.Set(nil)
 		w.selectedNav.Set(NavAllMedia)
 	}
+	w.syncNativeTabSelection(NavAllMedia)
 	w.requestLibrarySearchFocus()
 }
 
@@ -940,35 +1107,85 @@ func (w *WelcomeWindow) OpenSource(sourceID string) {
 // OpenDetail pushes a media item detail view on top of the current navigation page,
 // preserving the sidebar selection and underlying page ScrollState.
 func (w *WelcomeWindow) OpenDetail(mediaID string) {
+	w.detailCardOrigin = playerLaunchOrigin{}
 	w.openDetailFrom(mediaID, "")
 }
 
+// captureDetailCardOrigin records the exact window-space bounds and artwork
+// height of a clicked media card so the 100% opaque Detail Stage expands directly
+// from that exact card with 1:1 artwork framing (zero 3x crop jump, zero ghosting).
+func (w *WelcomeWindow) captureDetailCardOrigin(el ui.Element, thumbH float32, title, sub string, radius float32) {
+	if w == nil || !el.Valid() {
+		return
+	}
+	rect := el.Bounds()
+	winSize := viewportSizePeek()
+	if rect.W <= 4 || rect.H <= 4 || winSize.Width <= 0 || winSize.Height <= 0 {
+		w.detailCardOrigin = playerLaunchOrigin{}
+		w.detailCardThumbH = 0
+		w.detailCardTitle = ""
+		w.detailCardSub = ""
+		return
+	}
+	if radius <= 0 {
+		radius = 14
+	}
+	w.detailCardOrigin = playerLaunchOrigin{
+		rect:     rect,
+		winSize:  winSize,
+		radius:   radius,
+		captured: time.Now(),
+	}
+	w.detailCardThumbH = thumbH
+	w.detailCardTitle = title
+	w.detailCardSub = sub
+}
+
 // openDetailFrom opens Detail View with an optional stable shared-element cover tag
-// identifying the clicked card so its cover smoothly expands into the Detail backdrop
-// and folds back into that exact card on Back/Esc.
+// identifying the clicked card so the unified Detail Stage expands smoothly out of
+// that card and collapses back into it on Back/Esc.
 func (w *WelcomeWindow) openDetailFrom(mediaID, coverTag string) {
 	if mediaID == "" {
 		return
 	}
-	if w.detailID.Peek() == "" || !slices.ContainsFunc(w.catalogOrigins, func(c MediaCard) bool { return c.ID == mediaID }) {
-		w.catalogOrigins = w.catalogWall.origins[mediaID]
+	if coverTag == "" {
+		w.detailCardOrigin = playerLaunchOrigin{}
+	}
+	// A grouped poster can outlive the bounded catalog cache. Restore its
+	// headers so automatic discovery can also reach browse-only providers.
+	if lib, ok := w.deps.Library.(interface{ RestoreCatalogHeader(MediaCard) }); ok {
+		for _, card := range w.catalogWall.origins[mediaID] {
+			if catalogMediaID(card.ID) {
+				lib.RestoreCatalogHeader(card)
+			}
+		}
 	}
 	w.episodeRoute.Set("")
+	w.detailReturnFlight.Set(nil)
+	w.detailReturningTag.Set("")
+	w.detailActiveMatchSeq = w.detailMatchSeq
+	if coverTag != "" {
+		w.detailMatchSeq++
+	}
 	w.detailCoverTag.Set(coverTag)
+	w.detailSwipeDragX.Set(0)
+	w.detailSwipeDragging.Set(false)
 	w.detailOverviewExpanded.Set(false)
 	w.detailEpisodeView.Set(episodeViewAuto)
 	w.detailEpisodeDesc.Set(false)
 	w.detailEpisodeQuery.Set("")
 	w.detailEpisodePage.Set(0)
 	w.closeRematchDialog()
+	w.invalidateDetailCache(mediaID)
 	if w.deps.Library != nil {
-		if det, ok := w.deps.Library.GetDetail(mediaID); ok && det != nil {
-			if enricher, ok := w.deps.Library.(interface{ EnrichOnOpen(*MediaDetail) }); ok && !catalogMediaID(mediaID) {
-				enricher.EnrichOnOpen(det)
-			}
+		if det, ok := w.cachedDetail(w.dataRev.Peek(), mediaID); ok && det != nil {
 			if len(det.Seasons) > 0 {
 				selectedSeason := det.Seasons[0].Number
-				if ep, ok := detailSmartTargetEpisode(det); ok {
+				if det.CatalogCached {
+					if s, _ := catalogTargetSeason(det, det.RemotePath, det.CatalogDefaultSeason); s != nil {
+						selectedSeason = s.Number
+					}
+				} else if ep, ok := detailSmartTargetEpisode(det); ok {
 					selectedSeason = ep.SeasonNum
 				}
 				w.detailSeason.Set(selectedSeason)
@@ -978,19 +1195,93 @@ func (w *WelcomeWindow) openDetailFrom(mediaID, coverTag string) {
 			} else {
 				w.detailSeason.Set(1)
 			}
-			if len(det.Versions) > 0 && !catalogMediaID(mediaID) {
-				w.detailVersion.Set(det.Versions[0].ID)
-			} else {
-				w.detailVersion.Set("")
+			w.detailVersion.Set("")
+			if !catalogMediaID(mediaID) || det.CatalogCached && !det.CatalogStale {
+				w.enrichDetailSeason(det, w.detailSeason.Peek(), true)
 			}
 		}
 	}
 	// Publish navigation once the first frame can show the active scrape.
 	w.detailID.Set(mediaID)
+	if catalogMediaID(mediaID) {
+		if lib, ok := w.deps.Library.(interface {
+			ResolveArchivedCatalogDetail(context.Context, string) string
+		}); ok {
+			ctx, cancel := w.catalogQueryContext()
+			go func() {
+				defer cancel()
+				if target := lib.ResolveArchivedCatalogDetail(ctx, mediaID); target != "" && target != mediaID && ctx.Err() == nil {
+					w.poster.postIfBound(func() {
+						if w.detailID.Peek() == mediaID {
+							w.openDetailFrom(target, coverTag)
+						}
+					})
+				}
+			}()
+		}
+	}
 }
 
-// PopDetail returns from the detail view to the underlying navigation page, restoring scroll position.
+// PopDetail returns from the detail view to the underlying navigation page,
+// flying the card surface smoothly back into the exact source card rect when opened
+// from a card and restoring scroll position.
 func (w *WelcomeWindow) PopDetail() {
+	did := w.detailID.Peek()
+	tag := w.detailCoverTag.Peek()
+	if did != "" && tag != "" && !w.detailCardOrigin.captured.IsZero() {
+		var (
+			cardArtBmp      *ui.Bitmap
+			backdropBmp     *ui.Bitmap
+			ambientFallback bool
+			title           = w.detailCardTitle
+			sub             = w.detailCardSub
+		)
+		if w.deps.Library != nil {
+			if det, ok := w.cachedDetail(w.dataRev.Peek(), did); ok && det != nil {
+				view, _ := effectiveDetailForSeason(det, w.detailSeason.Peek())
+				ambientFallback = detailUsesPosterBackdropFallback(view)
+				if title == "" {
+					title = view.Title
+				}
+				if strings.HasPrefix(tag, "video:") && view.BackdropKey != "" {
+					cardArtBmp, _ = w.peekPoster("art:" + view.BackdropKey)
+				}
+				if cardArtBmp == nil && view.PosterKey != "" {
+					cardArtBmp, _ = w.peekPoster("art:" + view.PosterKey)
+				}
+				if cardArtBmp == nil && view.BackdropKey != "" {
+					cardArtBmp, _ = w.peekPoster("art:" + view.BackdropKey)
+				}
+				artKey := view.BackdropKey
+				if artKey == "" {
+					artKey = view.PosterKey
+				}
+				if artKey != "" {
+					backdropBmp, _ = w.peekHeroPoster(artKey)
+				}
+			}
+		}
+		scrollY := w.scrollFor("detail").Y()
+		startArtH := welcomeBackdropStageHeight - max(float32(0), scrollY*0.55)
+		if startArtH < w.detailCardThumbH {
+			startArtH = w.detailCardThumbH
+		}
+		w.detailMatchSeq++
+		w.detailReturningTag.Set(tag)
+		w.detailReturnFlight.Set(&detailReturnSnapshot{
+			seq:             w.detailMatchSeq,
+			tag:             tag,
+			origin:          w.detailCardOrigin,
+			thumbH:          w.detailCardThumbH,
+			startX:          w.detailSwipeDragX.Peek(),
+			startArtH:       startArtH,
+			cardArtBmp:      cardArtBmp,
+			backdropBmp:     backdropBmp,
+			ambientFallback: ambientFallback,
+			title:           title,
+			sub:             sub,
+		})
+	}
 	w.detailID.Set("")
 	w.detailOverviewExpanded.Set(false)
 	w.closeRematchDialog()
@@ -1003,12 +1294,11 @@ func (w *WelcomeWindow) NavigateBack() bool {
 		w.CloseCardContextMenu()
 		return true
 	}
-	if w.IsLANPairModalOpen() {
-		w.CloseLANPairModal()
-		return true
-	}
 	if w.HasAuxSheet() {
 		w.CloseAuxSheet()
+		return true
+	}
+	if host, ok := w.settingsHost().(sourcePluginDialogHost); ok && host.ClosePluginDialog() {
 		return true
 	}
 	if w.openURLModalOpen != nil && w.openURLModalOpen.Peek() {
@@ -1079,19 +1369,14 @@ func (w *WelcomeWindow) Search(query string) SearchResults {
 }
 
 func (w *WelcomeWindow) searchMediaAndRecents(q string) SearchResults {
-	ql := strings.ToLower(q)
 	var out SearchResults
 
 	if w.deps.Library != nil {
 		out.Media = w.deps.Library.Search(q)
 	}
 
-	for _, e := range w.recentEntries() {
-		if strings.Contains(strings.ToLower(e.Name), ql) ||
-			strings.Contains(strings.ToLower(e.URL), ql) {
-			out.Recents = append(out.Recents, e)
-		}
-	}
+	entries := w.recentEntries()
+	out.Recents = searchRecentEntries(entries, w.recentMetadata(entries), q)
 
 	return out
 }
@@ -1234,19 +1519,54 @@ func welcomeWindowBgHex(pref config.Theme) string {
 	}
 }
 
-func (w *WelcomeWindow) applyWindowTheme(pref config.Theme, forceDark bool) {
+func colorToHex(c s.Color) string {
+	return fmt.Sprintf("#%02X%02X%02X", c.R, c.G, c.B)
+}
+
+func (w *WelcomeWindow) applyWindowTheme(pref config.Theme, forceDark bool, canvasHex string, barStyle mygo.BarStyle) {
+	if canvasHex == "" {
+		if forceDark {
+			canvasHex = "#0B0C10"
+		} else {
+			canvasHex = welcomeWindowBgHex(pref)
+		}
+	}
 	w.mu.Lock()
 	win := w.win
+	prevStyle := w.lastSystemBarStyle
+	w.lastWindowBgHex = canvasHex
+	w.lastSystemBarStyle = barStyle
 	w.mu.Unlock()
+	if barStyle != "" && barStyle != prevStyle {
+		mygo.SystemBars.SetStyle(barStyle)
+	}
+	if w.hasNativeTabs() {
+		w.applyNativeTabsTheme(canvasHex)
+		return
+	}
 	if win != nil && !win.IsDestroyed() {
 		if forceDark {
 			win.SetWindowButtonsTheme(mygo.ThemeDark)
-			_ = win.SetBackgroundColor("#0B0C10")
+			_ = win.SetBackgroundColor(canvasHex)
 			return
 		}
 		win.SetWindowButtonsTheme(studio.WindowButtonsTheme(pref))
-		_ = win.SetBackgroundColor(welcomeWindowBgHex(pref))
+		_ = win.SetBackgroundColor(canvasHex)
 	}
+}
+
+// LastSystemBarStyle returns the most recently synchronized mobile SystemBars style.
+func (w *WelcomeWindow) LastSystemBarStyle() mygo.BarStyle {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.lastSystemBarStyle
+}
+
+// LastWindowBgHex returns the most recently synchronized native window backing hex color.
+func (w *WelcomeWindow) LastWindowBgHex() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.lastWindowBgHex
 }
 
 func (w *WelcomeWindow) recentEntries() []model.HistoryEntry {
@@ -1407,10 +1727,6 @@ func (w *WelcomeWindow) playURL(raw string) {
 		w.OnOpenURL(raw)
 		return
 	}
-	if w.deps.Actions.LaunchPlayback != nil {
-		w.launchPlayback(raw)
-		return
-	}
 	if w.deps.Actions.PlayURL != nil {
 		w.deps.Actions.PlayURL(raw)
 		return
@@ -1453,6 +1769,12 @@ func (w *WelcomeWindow) View() func() {
 	return func() {
 		w.poster.bind()
 		w.refreshDefaultPlayerStatus()
+		active := ui.Current().WindowActive()
+		ui.Effect(func() {
+			if active.Get() && w.defaultPlayerPending.Peek() {
+				w.refreshDefaultPlayerStatus()
+			}
+		})
 		w.bindPluginSubscriptions()
 		w.watchLibraryGridLimit()
 		viewCtx, viewCancel := context.WithCancel(context.Background())
@@ -1461,6 +1783,7 @@ func (w *WelcomeWindow) View() func() {
 				w.bigScreen.Set(curBig)
 			})
 		}
+		unregBigCtx := registerBigScreenContext(ui.Current(), w.bigScreen)
 		unsubBigScreen := platform.WatchTVOrBigScreen(func() {
 			on := platform.IsTVOrBigScreen()
 			w.poster.post(func() {
@@ -1468,8 +1791,8 @@ func (w *WelcomeWindow) View() func() {
 			})
 		})
 		ui.OnCleanup(func() {
+			unregBigCtx()
 			unsubBigScreen()
-			w.stopLANPairServer()
 			viewCancel()
 			w.cancelPluginSearch()
 			// A post queued on the old view may never run after teardown.
@@ -1479,6 +1802,7 @@ func (w *WelcomeWindow) View() func() {
 			w.clearDragOver()
 			w.clearScanDoneTimers()
 			w.clearDefaultPlayerTimer()
+			w.defaultPlayerBusy.Set(false)
 			w.sourceForm.cancelMediaAuth()
 			w.unbindPluginSubscriptions()
 		})
@@ -1550,10 +1874,13 @@ func (w *WelcomeWindow) View() func() {
 			if sysDark != nil {
 				osDark = sysDark.Get()
 			}
+			var base *ui.Theme
 			if tm := w.pluginThemes(); tm != nil {
-				return studioColorsToUITheme(tm.ResolveStudioColors(themePref.Get(), osDark))
+				base = studioColorsToUITheme(tm.ResolveStudioColors(themePref.Get(), osDark))
+			} else {
+				base = studio.ResolveTheme(themePref.Get(), osDark)
 			}
-			return studio.ResolveTheme(themePref.Get(), osDark)
+			return studio.SuppressFocusRingTheme(base, w.isBigScreen())
 		})
 		colors := func() studio.Colors {
 			_ = w.pluginRev.Get()
@@ -1567,10 +1894,36 @@ func (w *WelcomeWindow) View() func() {
 			return studio.ResolveColors(themePref.Get(), osDark)
 		}
 
+		isImmersiveDetail := func() bool {
+			return w.detailID.Get() != ""
+		}
+		isImmersiveHome := func() bool {
+			if w.detailID.Get() != "" {
+				return false
+			}
+			nav := w.effectiveBrowseNav()
+			if nav != "" && nav != NavHome {
+				return false
+			}
+			return w.hasHomeSpotlight()
+		}
+		isImmersiveAny := func() bool {
+			return isImmersiveDetail() || isImmersiveHome()
+		}
+
 		ui.Effect(func() {
 			_ = w.pluginRev.Get()
 			pref := themePref.Get()
-			w.applyWindowTheme(pref, w.isStudioModeTracked())
+			sc := colors()
+			studioActive := w.isStudioModeTracked()
+			fullscreenPlayer := w.playerOpen.Get() && !w.playerMinimized.Get()
+			immersiveHero := !studioActive && isImmersiveAny()
+			canvasHex := colorToHex(sc.Canvas)
+			if studioActive {
+				canvasHex = "#0B0C10"
+			}
+			barStyle := ResolveSystemBarStyle(sc.Dark || studioActive, immersiveHero, fullscreenPlayer)
+			w.applyWindowTheme(pref, studioActive, canvasHex, barStyle)
 			if pool := w.pluginSurfaces(); pool != nil {
 				osDark := true
 				if sysDark != nil {
@@ -1603,6 +1956,7 @@ func (w *WelcomeWindow) View() func() {
 				w.closeRematchDialog()
 				w.selectedNav.Set(NavAllMedia)
 			}
+			w.syncNativeTabSelection(NavAllMedia)
 		})
 
 		// Global Welcome keyboard shortcuts.
@@ -1620,6 +1974,21 @@ func (w *WelcomeWindow) View() func() {
 		ui.Shortcut(ui.Cmd, ui.KeyComma, w.triggerSettings)
 		ui.Shortcut(ui.Cmd, ui.KeyBracketLeft, func() { _ = w.NavigateBack() })
 		ui.Shortcut(0, ui.KeyEscape, func() { _ = w.NavigateBack() })
+
+		// Install the unified Kubai Studio toast overlay for Welcome and embedded Settings views.
+		studio.ToastViewport(colors, studio.ToastViewportOptions{
+			Placement:    studio.ToastTopCenter,
+			DismissLabel: func() string { return i18n.T("common.dismiss") },
+		})
+
+		activeCoverTag := ui.NewMemo(func() string {
+			if w.detailID.Get() != "" {
+				return w.detailCoverTag.Get()
+			}
+			return w.detailReturningTag.Get()
+		})
+		w.coverMorphSel = ui.NewSelector(activeCoverTag)
+		ui.OnCleanup(func() { w.coverMorphSel = nil })
 
 		dropOpts := transfer.DropOptions{Formats: []transfer.Format{transfer.URIList, transfer.FileList}}
 		ui.Themed(uiTheme).
@@ -1667,24 +2036,26 @@ func (w *WelcomeWindow) View() func() {
 				}
 			}).
 			Children(func() {
+				// Full-bleed edge-to-edge root canvas layer: paints active Light/Dark canvas
+				// across 100% of the physical screen behind status bar, Dynamic Island,
+				// landscape notch, and Home Indicator so mobile viewports never show black bars.
+				ui.Box().
+					Role(ui.RoleNone).
+					Label("Welcome Root Canvas Bleed").
+					PassThrough(true).
+					Style(
+						s.Position(s.Absolute),
+						s.ZIndex(0),
+						s.Dynamic(func() s.Attr {
+							return s.Of(
+								fullBleedSafeAreaAttr(viewportSafeArea()),
+								s.Background(colors().Canvas),
+							)
+						}),
+					)
+
 				// Cinema Mode: VidBee desktop 80 DIP icon-rail sidebar + Media Library views.
 				ui.Show(func() bool { return !w.isStudioModeTracked() }, func() {
-					isImmersiveDetail := func() bool {
-						return w.detailID.Get() != ""
-					}
-					isImmersiveHome := func() bool {
-						if w.detailID.Get() != "" {
-							return false
-						}
-						nav := w.effectiveBrowseNav()
-						if nav != "" && nav != NavHome {
-							return false
-						}
-						return w.hasHomeSpotlight()
-					}
-					isImmersiveAny := func() bool {
-						return isImmersiveDetail() || isImmersiveHome()
-					}
 
 					// Full-Window Cinema Cover Backdrop spanning X=0..W with crisp original cover art
 					// fading smoothly into the active Light/Dark theme canvas (zero blur).
@@ -1692,12 +2063,12 @@ func (w *WelcomeWindow) View() func() {
 						w.renderFullWindowBackdrop(viewCtx, isImmersiveHome, isImmersiveDetail, colors)
 					})
 
-					// Persistent 80 DIP icon-rail sidebar on desktop (>= 680 DIP) or iPhone Duo vertical bar (left side).
-					ui.Show(func() bool { return !isCompactLayout() && !isRightAlignedRail() }, func() {
+					// Floating translucent 80 DIP icon-rail sidebar on desktop (>= 680 DIP) or iPhone Duo vertical bar.
+					ui.Show(func() bool { return !isCompactLayout() }, func() {
 						w.renderWelcomeSidebarRail(titleBar, colors, isImmersiveAny)
 					})
 
-					// Content Canvas (ZIndex 2): Primary Browse Plane (Home / Library / Sources / Downloads / Search).
+					// Content Canvas (ZIndex 2): Primary Browse Plane (Home / Library / Sources / Me / Search).
 					// Placed below the ZIndex 3 Detail Cover Morph Layer so clicked poster cards expand cleanly
 					// above the receding browse grid without ever occluding Detail typography (ZIndex 4) or Sidebar/BottomNav (ZIndex 5).
 					ui.Box().Style(
@@ -1719,17 +2090,35 @@ func (w *WelcomeWindow) View() func() {
 						}),
 					).Children(func() {
 						// Layer 1: Primary Browse Plane
+						// On Home, the browse stage spans full width (0..W) so horizontal shelves glide
+						// underneath the floating sidebar; on other routes it reserves the rail width.
 						ui.Show(func() bool { return !isImmersiveDetail() }, func() {
+							browseEnter := s.Enter(s.Opacity(0), s.Y(-10))
+							if w.detailCoverTag.Peek() != "" {
+								browseEnter = s.Enter(s.Opacity(0.75), s.Scale(0.975))
+							}
 							ui.Column().
 								Role(ui.RoleNone).
 								Label("Welcome Browse Stage").
 								Style(
 									s.Position(s.Absolute),
-									s.Insets(0),
+									s.Top(0),
+									s.Bottom(0),
 									s.ZIndex(1),
 									ui.Animate(browseStageTransition),
-									s.Enter(s.Opacity(0), s.Y(-14)),
-									s.Exit(s.Opacity(0), s.Y(-14)),
+									browseEnter,
+									s.Exit(s.Opacity(0.75), s.Scale(0.975)),
+									s.Dynamic(func() s.Attr {
+										if !isCompactLayout() {
+											if nav := w.effectiveBrowseNav(); nav != "" && nav != NavHome {
+												return s.Of(
+													s.Left(currentRailLeftOffset()),
+													s.Right(currentRailRightOffset()),
+												)
+											}
+										}
+										return s.Of(s.Left(0), s.Right(0))
+									}),
 								).Children(func() {
 								// Persistent single-row minimalist header bar (hidden on NavSettings, which
 								// renders its own two-layer sidebar header + page title bar).
@@ -1748,12 +2137,12 @@ func (w *WelcomeWindow) View() func() {
 										return
 									}
 									switch nav {
-									case NavAllMedia, NavRecents, NavMovies, NavSeries, NavVideos, NavFavorites:
+									case NavAllMedia, NavMovies, NavSeries, NavVideos:
 										w.renderLibraryGridView(viewCtx, colors)
 									case NavSources:
 										w.renderSourcesView(viewCtx, colors)
-									case NavDownloads:
-										w.renderDownloadsView(viewCtx, colors)
+									case NavMe, NavRecents, NavFavorites, NavDownloads:
+										w.renderMeView(viewCtx, colors)
 									case NavSettings:
 										w.renderSettingsView(colors)
 									case NavAbout:
@@ -1766,47 +2155,78 @@ func (w *WelcomeWindow) View() func() {
 						})
 					})
 
-					// Right-aligned 80 DIP Cinema icon rail when iPhone Duo reports VerticalBar == SideRight.
-					ui.Show(isRightAlignedRail, func() {
-						w.renderWelcomeSidebarRail(titleBar, colors, isImmersiveAny)
-					})
-
 					// Compact/phone Cupertino + Kubai bottom 5-item navigation bar (< 680 DIP).
 					ui.Show(isCompactLayout, func() {
 						w.renderWelcomeBottomNavBar(colors, isImmersiveAny)
 					})
 
-					// ZIndex 3: Shared-Element Detail Cover Expansion Layer (above receding Browse Plane ZIndex 2,
-					// below Detail Typography ZIndex 4 and persistent Sidebar Rail / Bottom Nav ZIndex 5).
-					w.renderDetailCoverMorphLayer(viewCtx, isImmersiveDetail, colors)
+					// ZIndex 3: Subtle spatial depth dimming scrim + 100% opaque expanding whole-card surface
+					// + symmetric return-to-card flight layer on Back/Esc.
+					w.renderDetailDimScrim(isImmersiveDetail, colors)
+					w.renderDetailCardBackdropLayer(viewCtx, isImmersiveDetail, colors)
+					w.renderDetailReturnCardLayer(colors)
 
-					// ZIndex 4: Video Detail Stage (direct child of ui.Show so Enter/Exit animations always fire).
-					// Positioned above the ZIndex 3 Detail Cover Expansion Layer and below the ZIndex 5 Sidebar Rail.
+					// ZIndex 4: Video Detail Stage (transparent over the opaque ZIndex 3 card surface;
+					// unfolds smoothly inside the expanding card once it opens past ~85ms while spanning
+					// full width [0..W] so horizontal shelves glide underneath the floating sidebar rail).
 					ui.Show(isImmersiveDetail, func() {
-						stageTr := detailStageTransition
-						enterY := float32(36)
-						if w.detailCoverTag.Peek() != "" {
-							stageTr = detailStageAfterMorphTransition
-							enterY = 26
+						mobileSlide := w.isMobileDetailPresentationPeek()
+						fromCard := w.detailCoverTag.Peek() != ""
+						stageTr, enterAttr, exitAttr := w.detailStageMotion(mobileSlide)
+						var contentOpacity *ui.Animated
+						if fromCard {
+							contentOpacity = ui.NewAnimated(float32(0.01), ui.Animation{
+								Duration: 220 * time.Millisecond,
+								Delay:    85 * time.Millisecond,
+								Ease:     ui.CubicBezier(0.22, 1, 0.36, 1),
+							})
+							contentOpacity.Set(1)
 						}
 						ui.Column().
 							Role(ui.RoleNone).
 							Label("Welcome Detail Stage").
 							Style(
 								s.Position(s.Absolute),
-								s.Top(0),
-								s.Right(0),
 								s.ZIndex(4),
 								s.Overflow(s.Clip),
 								ui.Animate(stageTr),
-								s.Enter(s.Opacity(0), s.Y(enterY)),
-								s.Exit(s.Opacity(0), s.Y(16)),
+								enterAttr,
+								exitAttr,
 								s.Dynamic(func() s.Attr {
-									return s.Of(
-										s.Left(currentRailLeftOffset()),
-										s.Right(currentRailRightOffset()),
-										s.Bottom(bottomNavTotalHeight()),
-									)
+									safe := viewportSafeArea()
+									bottomNavH := bottomNavTotalHeight()
+
+									top := -safe.Top
+									padTop := safe.Top
+									left := -safe.Left
+									padLeft := safe.Left
+									right := -safe.Right
+									padRight := safe.Right
+									bottom := bottomNavH
+									padBottom := float32(0)
+									if bottomNavH == 0 {
+										bottom = -safe.Bottom
+										padBottom = safe.Bottom
+									}
+									dragX := w.detailSwipeDragX.Get()
+									attrs := []s.Attr{
+										s.Top(top),
+										s.Left(left),
+										s.Right(right),
+										s.Bottom(bottom),
+										s.Padding(padTop, padRight, padBottom, padLeft),
+										s.X(dragX),
+									}
+									if contentOpacity != nil {
+										attrs = append(attrs, s.Opacity(contentOpacity.Get()))
+									}
+									if mobileSlide && dragX > 0 {
+										attrs = append(attrs, s.Shadow(s.BoxShadow{X: -8, Blur: 24, Color: s.RGBA(0, 0, 0, 0.28)}))
+									}
+									if w.detailSwipeDragging.Get() {
+										attrs = append(attrs, ui.Animate(nil))
+									}
+									return s.Of(attrs...)
 								}),
 							).Children(func() {
 							ui.Dynamic(func() {
@@ -1814,6 +2234,34 @@ func (w *WelcomeWindow) View() func() {
 									w.renderDetailView(viewCtx, did, colors)
 								}
 							})
+						})
+					})
+
+					// ZIndex 11: Stationary left-edge swipe-back strip for Detail View on mobile / compact
+					// viewports (anchored at the leading edge below the floating Back button).
+					ui.Show(func() bool { return isImmersiveDetail() && (platform.IsMobile() || isCompactLayout()) }, func() {
+						ui.Box().
+							Role(ui.RoleNone).
+							PassThrough(false).
+							Style(
+								s.Position(s.Absolute),
+								s.ZIndex(11),
+								s.Width(EdgeSwipeZoneWidth),
+								s.Dynamic(func() s.Attr {
+									return s.Of(
+										s.Left(currentRailLeftOffset()),
+										s.Top(68),
+										s.Bottom(bottomNavTotalHeight()),
+									)
+								}),
+							).Children(func() {
+							renderEdgeSwipeBackZone(
+								"Detail Edge Swipe Back",
+								nil,
+								w.detailSwipeDragX,
+								w.detailSwipeDragging,
+								func() { w.PopDetail() },
+							)
 						})
 					})
 
@@ -1830,6 +2278,14 @@ func (w *WelcomeWindow) View() func() {
 
 				// Add/Edit Source modal sheet
 				w.renderSourceModal(colors)
+				ui.Dynamic(func() {
+					_ = w.settingsRev.Get()
+					if w.selectedNav.Get() != NavSettings {
+						if host, ok := w.settingsHost().(sourcePluginDialogHost); ok {
+							host.RenderPluginDialogs(colors)
+						}
+					}
+				})
 
 				// Safe Delete Source confirmation dialog
 				w.renderDeleteSourceDialog(colors)
@@ -1844,8 +2300,6 @@ func (w *WelcomeWindow) View() func() {
 				// Persistent Cupertino MiniPlayer bar when playback is minimized in single-window mode
 				w.renderMiniPlayerBar(colors)
 
-				w.renderPlaybackLaunchStatus(colors)
-
 				// Full-screen embedded Player Route (single-window mobile/TV)
 				w.renderPlayerRouteOverlay()
 
@@ -1857,9 +2311,6 @@ func (w *WelcomeWindow) View() func() {
 
 				// Single-window auxiliary tool sheet overlay (ZIndex 26, above PlayerRoute)
 				w.renderAuxSheetOverlay(colors)
-
-				// LAN Phone QR pairing modal (ZIndex 27)
-				w.renderLANPairModal(colors)
 
 				// Inline TV long-press card context menu (ZIndex 28)
 				w.renderCardContextMenuOverlay(colors)
@@ -1911,10 +2362,11 @@ func renderTVSlidingTabBar(
 	onSelect func(id string),
 	colors func() studio.Colors,
 ) {
-	renderPlatter := func(compact bool) {
+	renderPlatter := func(compact bool, scroll *ui.ScrollState) {
 		pillX := ui.NewAnimated(float32(0), tvTabPillSpring)
 		pillW := ui.NewAnimated(float32(0), tvTabPillSpring)
 		placed := ui.NewSignal(false)
+		focusedID := ui.NewSignal("")
 		tabEls := make(map[string]ui.Element, len(options))
 
 		findIdx := func(id string) int {
@@ -1934,6 +2386,7 @@ func renderTVSlidingTabBar(
 		ui.Watch(idxSig.Get, func(cur, prev int) {
 			if cur != prev && cur >= 0 && cur < len(options) && onSelect != nil {
 				if ui.Untrack(activeID) != options[cur].id {
+					mobileHapticSelection()
 					onSelect(options[cur].id)
 				}
 			}
@@ -1942,11 +2395,19 @@ func renderTVSlidingTabBar(
 
 		platterStyle := tvTabBarPlatterStyle(colors)
 		borderOffset := float32(1)
-		pillTop := float32(3)
-		pillH := float32(30)
-		pillR := float32(15)
-		padH := float32(14)
-		fontSize := float32(13)
+		pillDims := func() (platterH, h, r, padH, fs, top float32) {
+			if compact {
+				return 36, 32, 16, 11, 12.5, 2
+			}
+			tk := currentLayoutTokens()
+			if tk.BigScreen {
+				pH := tk.Chrome.TabPlatterHeight
+				tH := tk.Chrome.TabPillHeight
+				tTop := (pH - tH - 2*borderOffset) / 2
+				return pH, tH, tH / 2, tk.Chrome.TabPillPadX, tk.Type.Control, tTop
+			}
+			return 38, 30, 15, 14, 13, 3
+		}
 		if compact {
 			// Compact mode: borderless iOS-style category pills that bleed smoothly to the
 			// screen edge inside the horizontal scroll strip without a hard outer box slicing text.
@@ -1958,16 +2419,10 @@ func renderTVSlidingTabBar(
 				s.Align(s.Center),
 				s.NoShrink(true),
 				s.Dynamic(func() s.Attr {
-					px := currentPagePadX()
-					return s.Padding(2, px, 2, px)
+					return s.Padding(2, effectivePagePadRight(), 2, effectivePagePadLeft())
 				}),
 			)
 			borderOffset = 0
-			pillTop = 2
-			pillH = 32
-			pillR = 16
-			padH = 11
-			fontSize = 12.5
 		}
 		platter := tabs.List.
 			Label(label).
@@ -2007,16 +2462,49 @@ func renderTVSlidingTabBar(
 			return true
 		}
 
+		revealActive := func(id string) {
+			if el, ok := tabEls[id]; ok && el.Valid() && scroll != nil && scroll.MaxX() > 1 {
+				el.ScrollIntoView(ui.ScrollIntoViewOptions{NearestContainer: true})
+			}
+		}
 		platterSize := platter.Size()
 		ui.Watch(platterSize.Get, func(_, _ ui.Size) {
-			syncPill(ui.Untrack(activeID), false)
+			id := ui.Untrack(activeID)
+			animate := placed.Peek() && ui.Untrack(func() bool { return !pillX.Settled() || !pillW.Settled() })
+			syncPill(id, animate)
+			revealActive(id)
 		})
 		ui.Watch(activeID, func(cur, prev string) {
 			if cur == prev {
 				return
 			}
 			syncPill(cur, true)
+			revealActive(cur)
 		})
+
+		studio.AttachTabBarScrub(
+			platter,
+			func() int { return len(options) },
+			func(idx int) (ui.Rect, bool) {
+				if idx < 0 || idx >= len(options) {
+					return ui.Rect{}, false
+				}
+				el, ok := tabEls[options[idx].id]
+				if !ok || !el.Valid() {
+					return ui.Rect{}, false
+				}
+				return el.Bounds(), true
+			},
+			func() int { return findIdx(ui.Untrack(activeID)) },
+			func(idx int) {
+				if idx >= 0 && idx < len(options) && idxSig.Peek() != idx {
+					idxSig.Set(idx)
+				}
+			},
+			func() bool {
+				return scroll == nil || scroll.MaxX() <= 1
+			},
+		)
 
 		platter.Children(func() {
 			// Layer 0: Spring-animated sliding active pill behind the tab labels.
@@ -2027,18 +2515,49 @@ func renderTVSlidingTabBar(
 					PassThrough(true).
 					Style(
 						s.Position(s.Absolute),
-						s.Top(pillTop),
 						s.Left(0),
-						s.Height(pillH),
-						s.Radius(pillR),
 						s.ZIndex(0),
 						s.Dynamic(func() s.Attr {
 							sc := colors()
+							tk := currentLayoutTokens()
+							_, h, r, _, _, top := pillDims()
+							if tk.BigScreen {
+								// Blend Layer 0 out when the active tab itself holds Big Screen focus
+								// so the luminous frosted focus pill never double-stacks.
+								if focusedID.Get() == activeID() {
+									return s.Of(
+										s.Top(top),
+										s.Height(h),
+										s.Radius(r),
+										s.X(pillX.Get()),
+										s.Width(pillW.Get()),
+										s.Background(s.Transparent),
+										s.Opacity(0),
+									)
+								}
+								activeBg := s.RGBA(255, 255, 255, 0.14)
+								if !sc.Dark {
+									activeBg = s.RGBA(15, 23, 42, 0.08)
+								}
+								return s.Of(
+									s.Top(top),
+									s.Height(h),
+									s.Radius(r),
+									s.X(pillX.Get()),
+									s.Width(pillW.Get()),
+									s.Background(activeBg),
+									s.Opacity(1),
+								)
+							}
 							return s.Of(
+								s.Top(top),
+								s.Height(h),
+								s.Radius(r),
 								s.X(pillX.Get()),
 								s.Width(pillW.Get()),
 								s.Background(sc.PrimaryBg),
 								s.Shadow(s.BoxShadow{Y: 2, Blur: 8, Color: sc.Shadow}),
+								s.Opacity(1),
 							)
 						}),
 					)
@@ -2049,14 +2568,18 @@ func renderTVSlidingTabBar(
 				o := opt
 				isActive := func() bool { return activeID() == o.id }
 				btn := tabs.Tab().
+					FocusRing(false).
 					Label(o.label).
+					OnFocus(func(in bool) {
+						if in {
+							focusedID.Set(o.id)
+						} else if focusedID.Peek() == o.id {
+							focusedID.Set("")
+						}
+					}).
 					Style(
 						s.Position(s.Relative),
 						s.ZIndex(1),
-						s.Height(pillH),
-						s.MinHeight(pillH),
-						s.Padding(0, padH),
-						s.Radius(pillR),
 						s.Align(s.Center),
 						s.Justify(s.Center),
 						s.NoShrink(true),
@@ -2064,25 +2587,48 @@ func renderTVSlidingTabBar(
 						ui.Animate(studio.NavTransition),
 						s.Dynamic(func() s.Attr {
 							sc := colors()
+							tk := currentLayoutTokens()
+							_, h, r, pH, _, _ := pillDims()
+							dim := s.Of(s.Height(h), s.MinHeight(h), s.Padding(0, pH), s.Radius(r))
 							if isActive() {
+								if tk.BigScreen {
+									bg := s.Transparent
+									if !placed.Get() {
+										if sc.Dark {
+											bg = s.RGBA(255, 255, 255, 0.14)
+										} else {
+											bg = s.RGBA(15, 23, 42, 0.08)
+										}
+									}
+									return s.Of(
+										dim,
+										s.Background(bg),
+										s.TextColor(sc.TextPrimary),
+										bigScreenFocusPillAttr(sc, tk),
+									)
+								}
 								// Fallback solid background only on frame 0 before pill bounds are measured.
 								if !placed.Get() {
 									return s.Of(
+										dim,
 										s.Background(sc.PrimaryBg),
 										s.TextColor(sc.PrimaryText),
 										s.Shadow(s.BoxShadow{Y: 2, Blur: 8, Color: sc.Shadow}),
 									)
 								}
 								return s.Of(
+									dim,
 									s.Background(s.Transparent),
 									s.TextColor(sc.PrimaryText),
 								)
 							}
 							return s.Of(
+								dim,
 								s.Background(s.Transparent),
 								s.TextColor(sc.TextSecondary),
 								s.Hover(s.Background(sc.HoverBg), s.TextColor(sc.TextPrimary)),
 								s.Focused(s.TextColor(sc.TextPrimary)),
+								bigScreenFocusPillAttr(sc, tk),
 							)
 						}),
 					)
@@ -2090,31 +2636,52 @@ func renderTVSlidingTabBar(
 					ui.Text(o.label).
 						Role(ui.RoleNone).
 						Style(
-							s.FontSize(fontSize),
 							s.SingleLine(true),
 							s.Dynamic(func() s.Attr {
+								_, _, _, _, fs, _ := pillDims()
 								if isActive() {
-									return s.FontWeight(s.Semibold)
+									return s.Of(s.FontSize(fs), s.FontWeight(s.Semibold))
 								}
-								return s.FontWeight(s.Medium)
+								return s.Of(s.FontSize(fs), s.FontWeight(s.Medium))
 							}),
 						)
 				})
 				tabEls[o.id] = btn
 			}
 		})
+
+		tabSizes := make([]ui.Reader[ui.Size], 0, len(options))
+		for _, opt := range options {
+			if el, ok := tabEls[opt.id]; ok && el.Valid() {
+				tabSizes = append(tabSizes, el.Size())
+			}
+		}
+		if len(tabSizes) > 0 {
+			ui.Watch(func() float32 {
+				var sum float32
+				for _, sz := range tabSizes {
+					s := sz.Get()
+					sum += s.Width*1000 + s.Height
+				}
+				return sum
+			}, func(_, _ float32) {
+				syncPill(ui.Untrack(activeID), placed.Peek())
+			})
+		}
 	}
 
 	renderStrip := func(compact bool) {
+		scroll := ui.NewScrollState()
 		ui.Box().
 			Role(ui.RoleNone).
 			Scrollbars(false).
+			TrackScroll(scroll).
 			Style(
 				s.Width(s.Fill),
 				s.MinWidth(0),
 				s.Overflow(s.ScrollX),
 			).Children(func() {
-			renderPlatter(compact)
+			renderPlatter(compact, scroll)
 		})
 	}
 	ui.Show(isCompactLayout, func() { renderStrip(true) }, func() {
@@ -2122,8 +2689,16 @@ func renderTVSlidingTabBar(
 			renderStrip(false)
 			return
 		}
-		renderPlatter(false)
+		renderPlatter(false, nil)
 	})
+}
+
+type detailSeasonTabIndicatorMatch struct {
+	mediaID string
+}
+
+type underlineTabIndicatorMatch struct {
+	label string
 }
 
 // renderUnderlineSlidingTabBar renders a clean, borderless editorial tab bar
@@ -2138,10 +2713,11 @@ func renderUnderlineSlidingTabBar(
 	colors func() studio.Colors,
 	surfaces ...tabSurface,
 ) {
-	renderRow := func(compact bool) {
-		barX := ui.NewAnimated(float32(0), tvTabPillSpring)
-		barW := ui.NewAnimated(float32(0), tvTabPillSpring)
-		placed := ui.NewSignal(false)
+	barTransition := &ui.Transition{
+		Animation: tvTabPillSpring,
+		Match:     underlineTabIndicatorMatch{label: label},
+	}
+	renderRow := func(compact bool, scroll *ui.ScrollState) {
 		tabEls := make(map[string]ui.Element, len(options))
 
 		findIdx := func(id string) int {
@@ -2161,19 +2737,23 @@ func renderUnderlineSlidingTabBar(
 		ui.Watch(idxSig.Get, func(cur, prev int) {
 			if cur != prev && cur >= 0 && cur < len(options) && onSelect != nil {
 				if ui.Untrack(activeID) != options[cur].id {
+					mobileHapticSelection()
 					onSelect(options[cur].id)
 				}
 			}
 		})
 		tabs := ui.TabsBase(idxSig)
 
-		rowH := float32(40)
+		rowHeight := func() float32 {
+			if compact {
+				return 38
+			}
+			return currentLayoutTokens().Chrome.UnderlineTabHeight
+		}
 		rowPad := s.Padding(0)
 		if compact {
-			rowH = 38
 			rowPad = s.Dynamic(func() s.Attr {
-				px := currentPagePadX()
-				return s.Padding(0, px, 0, px)
+				return s.Padding(0, effectivePagePadRight(), 0, effectivePagePadLeft())
 			})
 		}
 
@@ -2182,106 +2762,81 @@ func renderUnderlineSlidingTabBar(
 			Style(
 				s.Position(s.Relative),
 				s.Direction(s.Horizontal),
-				s.Height(rowH),
 				s.Align(s.Center),
 				s.Justify(s.Start),
 				s.NoShrink(true),
 				rowPad,
 				s.Dynamic(func() s.Attr {
+					h := rowHeight()
 					if compact {
-						return s.Gap(20)
+						return s.Of(s.Height(h), s.Gap(20))
+					}
+					tk := currentLayoutTokens()
+					if tk.BigScreen {
+						return s.Of(s.Height(h), s.Gap(tk.Chrome.UnderlineTabGap))
 					}
 					if vw := viewportWidth(); vw > 0 && vw < 1200 {
-						return s.Gap(15)
+						return s.Of(s.Height(h), s.Gap(15))
 					}
-					return s.Gap(24)
+					return s.Of(s.Height(h), s.Gap(tk.Chrome.UnderlineTabGap))
 				}),
 			)
 
-		syncBar := func(id string, animate bool) bool {
-			if !strip.Valid() {
-				return false
-			}
-			el, ok := tabEls[id]
-			if !ok || !el.Valid() {
-				return false
-			}
-			sr, er := strip.Bounds(), el.Bounds()
-			if sr.W <= 0 || er.W <= 0 {
-				return false
-			}
-			relX := er.X - sr.X
-			if relX < 0 {
-				relX = 0
-			}
-			if animate && placed.Peek() {
-				barX.Set(relX)
-				barW.Set(er.W)
-			} else {
-				barX.Jump(relX)
-				barW.Jump(er.W)
-			}
-			if !placed.Peek() {
-				placed.Set(true)
-			}
-			return true
-		}
-
 		revealActive := func(id string) {
-			if el, ok := tabEls[id]; ok && (compact || len(options) > 7) {
+			if el, ok := tabEls[id]; ok && el.Valid() && scroll != nil && scroll.MaxX() > 1 {
 				el.ScrollIntoView(ui.ScrollIntoViewOptions{NearestContainer: true})
 			}
 		}
 		stripSize := strip.Size()
 		ui.Watch(stripSize.Get, func(_, _ ui.Size) {
-			id := ui.Untrack(activeID)
-			syncBar(id, false)
-			revealActive(id)
+			revealActive(ui.Untrack(activeID))
 		})
 		ui.Watch(activeID, func(cur, prev string) {
 			if cur == prev {
 				return
 			}
-			syncBar(cur, true)
 			revealActive(cur)
 		})
 
-		strip.Children(func() {
-			// Spring-animated bottom horizontal bar tracking the active tab.
-			ui.Show(placed.Get, func() {
-				ui.Box().
-					Role(ui.RoleNone).
-					Label(label+" Active Bar").
-					PassThrough(true).
-					Style(
-						s.Position(s.Absolute),
-						s.Bottom(1),
-						s.Left(0),
-						s.Height(3),
-						s.Radius(1.5),
-						s.ZIndex(2),
-						s.Dynamic(func() s.Attr {
-							sc := colors()
-							return s.Of(
-								s.X(barX.Get()),
-								s.Width(barW.Get()),
-								s.Background(sc.TextPrimary),
-							)
-						}),
-					)
-			})
+		studio.AttachTabBarScrub(
+			strip,
+			func() int { return len(options) },
+			func(idx int) (ui.Rect, bool) {
+				if idx < 0 || idx >= len(options) {
+					return ui.Rect{}, false
+				}
+				el, ok := tabEls[options[idx].id]
+				if !ok || !el.Valid() {
+					return ui.Rect{}, false
+				}
+				return el.Bounds(), true
+			},
+			func() int { return findIdx(ui.Untrack(activeID)) },
+			func(idx int) {
+				if idx >= 0 && idx < len(options) && idxSig.Peek() != idx {
+					idxSig.Set(idx)
+				}
+			},
+			func() bool {
+				return scroll == nil || scroll.MaxX() <= 1
+			},
+		)
 
+		strip.Children(func() {
 			for _, opt := range options {
 				o := opt
 				isActive := func() bool { return activeID() == o.id }
+				padBottom := float32(4)
+				if compact {
+					padBottom = 3
+				}
 				btn := tabs.Tab().
+					FocusRing(false).
 					Label(o.label).
 					Style(
 						s.Position(s.Relative),
 						s.ZIndex(1),
-						s.Height(rowH),
-						s.MinHeight(rowH),
-						s.Padding(0, 0, 2, 0),
+						s.Padding(0, 0, padBottom, 0),
 						s.Align(s.Center),
 						s.Justify(s.Center),
 						s.NoShrink(true),
@@ -2290,13 +2845,21 @@ func renderUnderlineSlidingTabBar(
 						ui.Animate(studio.NavTransition),
 						s.Dynamic(func() s.Attr {
 							sc := colors()
+							tk := currentLayoutTokens()
+							h := rowHeight()
+							dim := s.Of(s.Height(h), s.MinHeight(h))
+							if tk.BigScreen {
+								dim = s.Of(dim, s.Radius(12), s.Padding(0, 12, padBottom, 12))
+							}
 							if isActive() {
-								return s.TextColor(sc.TextPrimary)
+								return s.Of(dim, s.TextColor(sc.TextPrimary), bigScreenFocusPillAttr(sc, tk))
 							}
 							return s.Of(
+								dim,
 								s.TextColor(sc.TextSecondary),
 								s.Hover(s.TextColor(sc.TextPrimary)),
 								s.Focused(s.TextColor(sc.TextPrimary)),
+								bigScreenFocusPillAttr(sc, tk),
 							)
 						}),
 					)
@@ -2310,6 +2873,8 @@ func renderUnderlineSlidingTabBar(
 									fs := float32(15.5)
 									if compact {
 										fs = 14.5
+									} else if tk := currentLayoutTokens(); tk.BigScreen {
+										fs = tk.Type.Control
 									} else if vw := viewportWidth(); vw > 0 && vw < 1200 {
 										fs = 14
 									}
@@ -2325,18 +2890,25 @@ func renderUnderlineSlidingTabBar(
 					} else {
 						native()
 					}
-					// Frame-0 fallback underline before strip bounds are measured.
-					ui.Show(func() bool { return !placed.Get() && isActive() }, func() {
+					// Spring-animated shared-element bottom bar tracking the active tab.
+					barBottom := float32(2)
+					if compact {
+						barBottom = 1.5
+					}
+					ui.Show(isActive, func() {
 						ui.Box().
 							Role(ui.RoleNone).
+							Label(label+" Active Bar").
 							PassThrough(true).
 							Style(
 								s.Position(s.Absolute),
 								s.Left(0),
 								s.Right(0),
-								s.Bottom(1),
+								s.Bottom(barBottom),
 								s.Height(3),
 								s.Radius(1.5),
+								s.ZIndex(2),
+								ui.Animate(barTransition),
 								s.Dynamic(func() s.Attr { return s.Background(colors().TextPrimary) }),
 							)
 					})
@@ -2353,15 +2925,16 @@ func renderUnderlineSlidingTabBar(
 				Scrollbars(false).
 				TrackScroll(scroll).
 				Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Overflow(s.ScrollX)).
-				Children(func() { renderRow(compact) })
+				Children(func() { renderRow(compact, scroll) })
 
 			// A mouse without a horizontal wheel must still reach every tab.
 			ui.Show(func() bool { return scroll.MaxX() > 1 }, func() {
 				btnStyle := minimalHeaderIconBtnStyle(colors, nil)
 				if compact {
-					btnStyle = s.Of(btnStyle, s.Dynamic(func() s.Attr { return s.Margin(0, currentPagePadX(), 0, 0) }))
+					btnStyle = s.Of(btnStyle, s.Dynamic(func() s.Attr { return s.Margin(0, effectivePagePadRight(), 0, 0) }))
 				}
 				button := ui.ButtonBase().
+					FocusRing(false).
 					Label(label + " More").
 					Tooltip(welcomeText("All categories", "全部分类")).
 					Style(btnStyle).
@@ -2376,11 +2949,7 @@ func renderUnderlineSlidingTabBar(
 		})
 	}
 	ui.Show(isCompactLayout, func() { renderScroll(true) }, func() {
-		if len(options) > 7 {
-			renderScroll(false)
-			return
-		}
-		renderRow(false)
+		renderScroll(false)
 	})
 }
 
@@ -2390,23 +2959,31 @@ func renderUnderlineSlidingTabBar(
 // so the bright active pill inside aligns dead-flush with the 28 DIP content rail.
 func tvTabBarPlatterStyle(colors func() studio.Colors) s.Attr {
 	return s.Of(
-		s.Height(38),
 		s.Padding(3),
 		s.Margin(0, 0, 0, -4),
 		s.Gap(2),
-		s.Radius(19),
 		s.BorderWidth(1),
 		s.Align(s.Center),
 		s.NoShrink(true),
 		s.Dynamic(func() s.Attr {
 			sc := colors()
+			tk := currentLayoutTokens()
+			h := tk.Chrome.TabPlatterHeight
+			r := h / 2
+			pad := float32(3)
+			if tk.BigScreen {
+				pad = 4
+			}
+			dim := s.Of(s.Height(h), s.Radius(r), s.Padding(pad))
 			if sc.Dark {
 				return s.Of(
+					dim,
 					s.Background(s.RGBA(255, 255, 255, 0.065)),
 					s.BorderColor(s.RGBA(255, 255, 255, 0.09)),
 				)
 			}
 			return s.Of(
+				dim,
 				s.Background(s.RGBA(15, 23, 42, 0.055)),
 				s.BorderColor(s.RGBA(15, 23, 42, 0.075)),
 			)
@@ -2417,10 +2994,6 @@ func tvTabBarPlatterStyle(colors func() studio.Colors) s.Attr {
 // tvTabBarItemStyle styles an individual primary tab inside the tvOS capsule platter.
 func tvTabBarItemStyle(colors func() studio.Colors, active func() bool) s.Attr {
 	return s.Of(
-		s.Height(30),
-		s.MinHeight(30),
-		s.Padding(0, 14),
-		s.Radius(15),
 		s.Align(s.Center),
 		s.Justify(s.Center),
 		s.Gap(5),
@@ -2429,18 +3002,40 @@ func tvTabBarItemStyle(colors func() studio.Colors, active func() bool) s.Attr {
 		ui.Animate(studio.NavTransition),
 		s.Dynamic(func() s.Attr {
 			sc := colors()
+			tk := currentLayoutTokens()
+			h := tk.Chrome.TabPillHeight
+			padX := tk.Chrome.TabPillPadX
+			dim := s.Of(s.Height(h), s.MinHeight(h), s.Padding(0, padX), s.Radius(h/2))
+			if tk.BigScreen {
+				dim = s.Of(dim, s.FontSize(tk.Type.Control), s.FontWeight(s.Semibold))
+			}
 			if active != nil && active() {
+				if tk.BigScreen {
+					bg := s.RGBA(255, 255, 255, 0.14)
+					if !sc.Dark {
+						bg = s.RGBA(15, 23, 42, 0.08)
+					}
+					return s.Of(
+						dim,
+						s.Background(bg),
+						s.TextColor(sc.TextPrimary),
+						bigScreenFocusPillAttr(sc, tk),
+					)
+				}
 				return s.Of(
+					dim,
 					s.Background(sc.PrimaryBg),
 					s.TextColor(sc.PrimaryText),
 					s.Shadow(s.BoxShadow{Y: 2, Blur: 8, Color: sc.Shadow}),
 				)
 			}
 			return s.Of(
+				dim,
 				s.Background(s.Transparent),
 				s.TextColor(sc.TextSecondary),
 				s.Hover(s.Background(sc.HoverBg), s.TextColor(sc.TextPrimary)),
 				s.Focused(s.TextColor(sc.TextPrimary)),
+				bigScreenFocusPillAttr(sc, tk),
 			)
 		}),
 	)
@@ -2450,10 +3045,6 @@ func tvTabBarItemStyle(colors func() studio.Colors, active func() bool) s.Attr {
 // so they never visually compete with the bold Tier-1 tvOS capsule tab bar.
 func tvSecondaryChipStyle(colors func() studio.Colors, active func() bool) s.Attr {
 	return s.Of(
-		s.Height(28),
-		s.MinHeight(28),
-		s.Padding(0, 11),
-		s.Radius(14),
 		s.Align(s.Center),
 		s.Justify(s.Center),
 		s.NoShrink(true),
@@ -2461,36 +3052,52 @@ func tvSecondaryChipStyle(colors func() studio.Colors, active func() bool) s.Att
 		ui.Animate(studio.NavTransition),
 		s.Dynamic(func() s.Attr {
 			sc := colors()
+			tk := currentLayoutTokens()
+			h := float32(28)
+			padX := float32(11)
+			if tk.BigScreen {
+				h = 42
+				padX = 18
+			}
+			dim := s.Of(s.Height(h), s.MinHeight(h), s.Padding(0, padX), s.Radius(h/2))
 			if active != nil && active() {
 				return s.Of(
+					dim,
 					s.Background(sc.MutedBg),
 					s.TextColor(sc.TextPrimary),
+					bigScreenFocusPillAttr(sc, tk),
 				)
 			}
 			return s.Of(
+				dim,
 				s.Background(s.Transparent),
 				s.TextColor(sc.TextSecondary),
 				s.Hover(s.Background(sc.HoverBg), s.TextColor(sc.TextPrimary)),
+				bigScreenFocusPillAttr(sc, tk),
 			)
 		}),
 	)
 }
 
 // tvFilterSelectStyle styles a borderless, tvOS-grade frosted pill Select control
-// matching the unified 36px toolbar pill surface and focus-scale feedback.
+// matching the unified toolbar pill surface and focus feedback.
 func tvFilterSelectStyle(colors func() studio.Colors, active func() bool) s.Attr {
 	return s.Of(
-		s.Height(36),
-		s.MinHeight(36),
-		s.Padding(0, 14, 0, 36),
-		s.Radius(18),
 		s.BorderWidth(0),
-		s.FontSize(13),
 		s.FontWeight(s.Medium),
 		s.Cursor(s.CursorPointer),
 		ui.Animate(studio.RowTransition),
 		s.Dynamic(func() s.Attr {
 			sc := colors()
+			tk := currentLayoutTokens()
+			h := tk.Chrome.CircleBtnSize
+			fs := float32(13)
+			pad := s.Padding(0, 14, 0, 36)
+			if tk.BigScreen {
+				fs = tk.Type.Control
+				pad = s.Padding(0, 18, 0, 44)
+			}
+			dim := s.Of(s.Height(h), s.MinHeight(h), pad, s.Radius(h/2), s.FontSize(fs))
 			if active != nil && active() {
 				bgAlpha := float32(0.16)
 				hoverAlpha := float32(0.22)
@@ -2499,18 +3106,22 @@ func tvFilterSelectStyle(colors func() studio.Colors, active func() bool) s.Attr
 					hoverAlpha = 0.18
 				}
 				return s.Of(
+					dim,
 					s.Background(sc.Brand.Alpha(bgAlpha)),
 					s.TextColor(sc.Brand),
 					s.Hover(s.Background(sc.Brand.Alpha(hoverAlpha))),
 					s.Focused(s.Background(sc.Brand.Alpha(hoverAlpha)), s.Scale(1.03)),
+					bigScreenFocusPillAttr(sc, tk),
 				)
 			}
 			bg, hover, activeBg := studio.PillSurfaceColors(sc)
 			return s.Of(
+				dim,
 				s.Background(bg),
 				s.TextColor(sc.TextPrimary),
 				s.Hover(s.Background(hover)),
 				s.Focused(s.Background(activeBg), s.Scale(1.03)),
+				bigScreenFocusPillAttr(sc, tk),
 			)
 		}),
 	)
@@ -2570,32 +3181,36 @@ func renderTVSelectPopover(
 			}
 		}).
 		Style(
-			s.Height(36),
-			s.MinHeight(36),
-			s.Radius(18),
 			s.Dynamic(func() s.Attr {
+				tk := currentLayoutTokens()
 				vw := viewportWidth()
+				h := headerControlHeight(tk)
 				mw := minWidth
 				pad := s.Padding(0, 14)
-				if !isCompactLayout() && vw > 0 && vw < 1200 {
+				extraAttr := s.Of(s.Height(h), s.MinHeight(h), s.Radius(h/2))
+				if tk.BigScreen {
+					pad = s.Padding(0, 18)
+					extraAttr = s.Of(extraAttr, s.FontSize(tk.Type.Control), bigScreenFocusPillAttr(colors(), tk))
+				} else if h >= 44 {
+					pad = s.Padding(0, 16)
+					extraAttr = s.Of(extraAttr, s.FontSize(14))
+				}
+				if !isCompactLayout() && !tk.BigScreen && vw > 0 && vw < 1200 {
 					mw = 0
 					pad = s.Padding(0, 12)
 				}
 				if isCompactLayout() {
-					return s.Of(s.Grow(1), s.MinWidth(0), pad)
+					return s.Of(extraAttr, s.NoShrink(true), s.Padding(0, 12))
 				}
-				return s.Of(s.NoShrink(true), s.MinWidth(mw), pad)
+				return s.Of(extraAttr, s.NoShrink(true), s.MinWidth(mw), pad)
 			}),
 		)
 }
 
-// tvTactileIconBtnStyle styles a borderless 36x36 circular toolbar button
+// tvTactileIconBtnStyle styles a borderless circular toolbar button
 // matching the unified capsule surface of adjacent search and select controls.
 func tvTactileIconBtnStyle(colors func() studio.Colors) s.Attr {
 	return s.Of(
-		s.Width(36),
-		s.Height(36),
-		s.Radius(18),
 		s.BorderWidth(0),
 		s.Align(s.Center),
 		s.Justify(s.Center),
@@ -2604,12 +3219,17 @@ func tvTactileIconBtnStyle(colors func() studio.Colors) s.Attr {
 		ui.Animate(studio.RowTransition),
 		s.Dynamic(func() s.Attr {
 			sc := colors()
+			tk := currentLayoutTokens()
+			sz := headerControlHeight(tk)
+			dim := s.Of(s.Width(sz), s.Height(sz), s.Radius(sz/2))
 			bg, hover, activeBg := studio.PillSurfaceColors(sc)
 			return s.Of(
+				dim,
 				s.Background(bg),
 				s.TextColor(sc.TextPrimary),
 				s.Hover(s.Background(hover)),
 				s.Focused(s.Background(activeBg), s.Scale(1.05)),
+				bigScreenFocusPillAttr(sc, tk),
 			)
 		}),
 	)
@@ -2621,9 +3241,6 @@ func minimalHeaderPillStyle(colors func() studio.Colors, active func() bool) s.A
 
 func minimalHeaderIconBtnStyle(colors func() studio.Colors, immersive func() bool) s.Attr {
 	return s.Of(
-		s.Width(36),
-		s.Height(36),
-		s.Radius(18),
 		s.Align(s.Center),
 		s.Justify(s.Center),
 		s.NoShrink(true),
@@ -2631,29 +3248,38 @@ func minimalHeaderIconBtnStyle(colors func() studio.Colors, immersive func() boo
 		ui.Animate(studio.RowTransition),
 		s.Dynamic(func() s.Attr {
 			sc := colors()
+			tk := currentLayoutTokens()
+			sz := headerControlHeight(tk)
+			dim := s.Of(s.Width(sz), s.Height(sz), s.Radius(sz/2))
 			if immersive != nil && immersive() {
 				if sc.Dark {
 					return s.Of(
+						dim,
 						s.Background(s.RGBA(255, 255, 255, 0.12)),
 						s.TextColor(s.RGBA(255, 255, 255, 0.90)),
 						s.Hover(s.Background(s.RGBA(255, 255, 255, 0.22))),
 						s.Focused(s.Background(s.RGBA(255, 255, 255, 0.26)), s.Scale(1.05)),
+						bigScreenFocusPillAttr(sc, tk),
 					)
 				}
 				return s.Of(
+					dim,
 					s.Background(s.RGBA(255, 255, 255, 0.84)),
 					s.TextColor(s.Hex("#111827")),
 					s.Shadow(s.BoxShadow{Y: 1, Blur: 6, Color: s.RGBA(15, 23, 42, 0.08)}),
 					s.Hover(s.Background(s.Hex("#FFFFFF"))),
 					s.Focused(s.Background(s.Hex("#FFFFFF")), s.Scale(1.05)),
+					bigScreenFocusPillAttr(sc, tk),
 				)
 			}
 			bg, hover, activeBg := studio.PillSurfaceColors(sc)
 			return s.Of(
+				dim,
 				s.Background(bg),
 				s.TextColor(sc.TextPrimary),
 				s.Hover(s.Background(hover)),
 				s.Focused(s.Background(activeBg), s.Scale(1.05)),
+				bigScreenFocusPillAttr(sc, tk),
 			)
 		}),
 	)
@@ -2690,104 +3316,86 @@ func minimalPopoverItemStyle(colors func() studio.Colors, danger bool) s.Attr {
 	return studio.PopoverItemStyle(colors, danger)
 }
 
-func (w *WelcomeWindow) renderHomeSearchTrigger(colors func() studio.Colors, isImmersive func() bool) {
-	searchShortcut := studio.FormatShortcut(true, false, "K")
-	ui.ButtonBase().
-		Label(i18n.T("welcome.searchLabel")).
-		Tooltip(i18n.T("welcome.searchPlaceholder")+" ("+searchShortcut+")").
-		OnClick(w.OpenLibrarySearch).
-		Style(
-			s.Height(36),
-			s.MinHeight(36),
-			s.Padding(0, 12, 0, 11),
-			s.Radius(18),
-			s.BorderWidth(0),
-			s.Align(s.Center),
-			s.Justify(s.Start),
-			s.Gap(7),
-			s.Cursor(s.CursorPointer),
-			ui.Animate(studio.RowTransition),
-			s.Dynamic(func() s.Attr {
-				sizeAttr := s.Of(s.Width(256), s.NoShrink(true))
-				if isCompactLayout() {
-					sizeAttr = s.Of(s.Grow(1), s.MinWidth(0))
-				}
+func (w *WelcomeWindow) renderHomeSearchField(colors func() studio.Colors, isImmersive func() bool) {
+	studio.PillSearchField(w.homeSearchDraft, colors, studio.PillSearchFieldOptions{
+		Label:       i18n.T("welcome.searchLabel"),
+		Placeholder: i18n.T("welcome.searchPlaceholder"),
+		IconLabel:   "Welcome Search Icon",
+		ClearLabel:  i18n.T("welcome.clearSearch"),
+		SubmitLabel: i18n.T("welcome.nav.search"),
+		OnSubmit: func() {
+			query := strings.TrimSpace(w.homeSearchDraft.Peek())
+			if query == "" {
+				return
+			}
+			w.OpenLibrarySearch()
+			w.searchQuery.Set(query)
+			w.homeSearchDraft.Set("")
+		},
+		ExtraStyle: s.Dynamic(func() s.Attr {
+			tk := w.layoutTokens()
+			mobilePill := mobileHeaderSearchPillStyle(tk)
+			size := s.Of(s.Width(tk.Chrome.SearchWidth), s.NoShrink(true), mobilePill)
+			if isCompactLayout() {
+				size = s.Of(s.Grow(1), s.MinWidth(0), mobilePill)
+			} else if tk.BigScreen {
 				sc := colors()
-				if isImmersive != nil && isImmersive() {
-					if sc.Dark {
-						return s.Of(
-							sizeAttr,
-							s.Background(s.RGBA(255, 255, 255, 0.12)),
-							s.Hover(s.Background(s.RGBA(255, 255, 255, 0.19))),
-						)
-					}
+				rim := s.RGBA(255, 255, 255, 0.72)
+				focusBg := s.RGBA(255, 255, 255, 0.22)
+				shadow := s.BoxShadow{Y: 8, Blur: 22, Color: s.RGBA(0, 0, 0, 0.42)}
+				if !sc.Dark {
+					rim = sc.Brand
+					focusBg = sc.Brand.Alpha(0.14)
+					shadow = s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(15, 23, 42, 0.14)}
+				}
+				size = s.Of(
+					s.Width(tk.Chrome.SearchWidth),
+					s.Height(tk.Chrome.SearchHeight),
+					s.MinHeight(tk.Chrome.SearchHeight),
+					s.Radius(tk.Chrome.SearchHeight/2),
+					s.FontSize(tk.Type.Body),
+					s.Padding(4, 38, 4, 44),
+					s.NoShrink(true),
+					s.Focused(
+						s.Background(focusBg),
+						s.BorderWidth(1.5),
+						s.BorderColor(rim),
+						s.Shadow(shadow),
+					),
+				)
+			}
+			if !isImmersive() {
+				return size
+			}
+			if colors().Dark {
+				if tk.BigScreen {
 					return s.Of(
-						sizeAttr,
-						s.Background(s.RGBA(255, 255, 255, 0.84)),
-						s.Shadow(s.BoxShadow{Y: 1, Blur: 6, Color: s.RGBA(15, 23, 42, 0.08)}),
-						s.Hover(s.Background(s.RGBA(255, 255, 255, 0.95))),
+						s.Background(s.RGBA(255, 255, 255, 0.12)),
+						s.Hover(s.Background(s.RGBA(255, 255, 255, 0.19))),
+						size,
 					)
 				}
-				bg, hover, _ := studio.PillSurfaceColors(sc)
+				return s.Of(size,
+					s.Background(s.RGBA(255, 255, 255, 0.12)),
+					s.Hover(s.Background(s.RGBA(255, 255, 255, 0.19))),
+					s.Focused(s.Background(s.RGBA(255, 255, 255, 0.19))),
+				)
+			}
+			if tk.BigScreen {
 				return s.Of(
-					sizeAttr,
-					s.Background(bg),
-					s.Hover(s.Background(hover)),
+					s.Background(s.RGBA(255, 255, 255, 0.84)),
+					s.Shadow(s.BoxShadow{Y: 1, Blur: 6, Color: s.RGBA(15, 23, 42, 0.08)}),
+					s.Hover(s.Background(s.RGBA(255, 255, 255, 0.95))),
+					size,
 				)
-			}),
-		).Children(func() {
-		ui.Box().
-			Role(ui.RoleNone).
-			Label("Welcome Search Icon").
-			Style(
-				s.Width(16),
-				s.Height(16),
-				s.Align(s.Center),
-				s.Justify(s.Center),
-				s.NoShrink(true),
-			).Children(func() {
-			welcomeLineIcon("search", 13.5, 1.8, func(dark bool) s.Color {
-				if isImmersive != nil && isImmersive() && dark {
-					return s.RGBA(255, 255, 255, 0.66)
-				}
-				return studio.SubtleIconColor(dark)
-			})
-		})
-
-		ui.Text(i18n.T("welcome.searchPlaceholder")).
-			Role(ui.RoleNone).
-			Style(
-				s.Grow(1),
-				s.MinWidth(0),
-				s.FontSize(12.5),
-				s.SingleLine(true),
-				s.Ellipsis("…"),
-				s.TextAlign(s.Start),
-				s.Dynamic(func() s.Attr {
-					sc := colors()
-					if isImmersive != nil && isImmersive() && sc.Dark {
-						return s.TextColor(s.RGBA(255, 255, 255, 0.62))
-					}
-					return s.TextColor(sc.TextMuted)
-				}),
+			}
+			return s.Of(size,
+				s.Background(s.RGBA(255, 255, 255, 0.84)),
+				s.Shadow(s.BoxShadow{Y: 1, Blur: 6, Color: s.RGBA(15, 23, 42, 0.08)}),
+				s.Hover(s.Background(s.RGBA(255, 255, 255, 0.95))),
+				s.Focused(s.Background(s.RGBA(255, 255, 255, 0.95))),
 			)
-
-		ui.Show(func() bool { return !isCompactLayout() }, func() {
-			ui.Text(searchShortcut).
-				Role(ui.RoleNone).
-				Style(
-					s.FontSize(10.5),
-					s.FontWeight(s.Medium),
-					s.NoShrink(true),
-					s.Dynamic(func() s.Attr {
-						sc := colors()
-						if isImmersive != nil && isImmersive() && sc.Dark {
-							return s.TextColor(s.RGBA(255, 255, 255, 0.48))
-						}
-						return s.TextColor(sc.TextMuted)
-					}),
-				)
-		})
+		}),
 	})
 }
 
@@ -2799,17 +3407,45 @@ func (w *WelcomeWindow) renderLibrarySearchField(colors func() studio.Colors) *u
 		ClearLabel:  i18n.T("welcome.clearSearch"),
 		ExtraStyle: s.Dynamic(func() s.Attr {
 			vw := viewportWidth()
+			tk := w.layoutTokens()
+			if tk.BigScreen {
+				sc := colors()
+				rim := s.RGBA(255, 255, 255, 0.72)
+				focusBg := s.RGBA(255, 255, 255, 0.22)
+				shadow := s.BoxShadow{Y: 8, Blur: 22, Color: s.RGBA(0, 0, 0, 0.42)}
+				if !sc.Dark {
+					rim = sc.Brand
+					focusBg = sc.Brand.Alpha(0.14)
+					shadow = s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(15, 23, 42, 0.14)}
+				}
+				return s.Of(
+					s.Width(tk.Chrome.SearchWidth),
+					s.Height(tk.Chrome.SearchHeight),
+					s.MinHeight(tk.Chrome.SearchHeight),
+					s.Radius(tk.Chrome.SearchHeight/2),
+					s.FontSize(tk.Type.Body),
+					s.Padding(4, 38, 4, 44),
+					s.NoShrink(true),
+					s.Focused(
+						s.Background(focusBg),
+						s.BorderWidth(1.5),
+						s.BorderColor(rim),
+						s.Shadow(shadow),
+					),
+				)
+			}
+			mobilePill := mobileHeaderSearchPillStyle(tk)
 			switch layoutModeForWidth(vw) {
 			case layoutCompact:
-				return s.Of(s.Width(s.Fill), s.MinWidth(0))
+				return s.Of(s.Width(s.Fill), s.MinWidth(0), mobilePill)
 			case layoutMedium:
-				return s.Of(s.Width(148), s.NoShrink(true))
+				return s.Of(s.Width(148), s.NoShrink(true), mobilePill)
 			default:
 				wPx := float32(256)
 				if vw > 0 && vw < 1200 {
 					wPx = 200
 				}
-				return s.Of(s.Width(wPx), s.NoShrink(true))
+				return s.Of(s.Width(wPx), s.NoShrink(true), mobilePill)
 			}
 		}),
 	})
@@ -2839,15 +3475,23 @@ func (w *WelcomeWindow) renderHomeQuickOpenButton(colors func() studio.Colors, i
 	open := ui.NewSignal(false)
 	tip := welcomeText("Open or Add…", "打开或添加…")
 	btn := ui.ButtonBase().
+		FocusRing(false).
 		Label("Quick Open").
 		Tooltip(tip).
 		Style(minimalHeaderIconBtnStyle(colors, isImmersive)).
 		Children(func() {
-			welcomeLineIcon("plus", 15, 1.9, func(dark bool) s.Color {
-				if isImmersive != nil && isImmersive() && dark {
-					return s.RGBA(255, 255, 255, 0.88)
+			ui.Dynamic(func() {
+				tk := w.layoutTokens()
+				sz := float32(15)
+				if tk.BigScreen {
+					sz = tk.Chrome.CircleBtnIcon
 				}
-				return studio.PrimaryIconColor(dark)
+				welcomeLineIcon("plus", sz, 1.9, func(dark bool) s.Color {
+					if isImmersive != nil && isImmersive() && dark {
+						return s.RGBA(255, 255, 255, 0.88)
+					}
+					return studio.PrimaryIconColor(dark)
+				})
 			})
 		})
 
@@ -2876,23 +3520,19 @@ func (w *WelcomeWindow) renderHomeQuickOpenButton(colors func() studio.Colors, i
 		menuBtn(i18n.T("welcome.action.openFile"), "folder-open", studio.FormatShortcut(true, false, "O"), w.triggerOpenFile)
 		menuBtn(i18n.T("welcome.action.openURL"), "link", studio.FormatShortcut(true, true, "O"), w.triggerOpenURL)
 		m.Separator()
-		menuBtn(i18n.T("welcome.action.addSource"), "plus", "", func() { w.openAddSourceModal() })
-		if isCompactLayout() {
-			aboutLabel := i18n.T("settings.about.title")
-			if aboutLabel == "" || aboutLabel == "settings.about.title" {
-				aboutLabel = welcomeText("About", "关于")
-			}
-			menuBtn(aboutLabel, "info", "", func() { w.SelectNav(NavAbout) })
-		}
+		menuBtn(i18n.T("welcome.action.addSource"), "plus", "", w.showSourceChoices)
 	})
 }
 
-func (w *WelcomeWindow) useCustomWindowControls() bool {
-	goos := w.goos
-	if goos == "" {
-		goos = runtime.GOOS
+func (w *WelcomeWindow) windowOS() string {
+	if w.goos != "" {
+		return w.goos
 	}
-	return studio.UseCustomWindowControlsForOS(goos)
+	return runtime.GOOS
+}
+
+func (w *WelcomeWindow) useCustomWindowControls() bool {
+	return studio.UseCustomWindowControlsForOS(w.windowOS())
 }
 
 func (w *WelcomeWindow) renderWindowControls(colors func() studio.Colors, immersive func() bool, showDivider bool) {
@@ -2908,11 +3548,37 @@ func (w *WelcomeWindow) renderWindowControls(colors func() studio.Colors, immers
 	})
 }
 
+func (w *WelcomeWindow) homeBrandLetteringHeight() float32 {
+	tk := w.layoutTokens()
+	if tk.BigScreen {
+		return 32
+	}
+	if isCompactLayout() {
+		return 20
+	}
+	if isMobileShortLandscape() {
+		return 22
+	}
+	return 24
+}
+
 func (w *WelcomeWindow) renderHeaderBar(
 	titleBar ui.Reader[ui.TitleBar],
 	colors func() studio.Colors,
 	isImmersiveHome func() bool,
 ) {
+	w.renderHeaderBarForNav(titleBar, colors, isImmersiveHome, w.effectiveBrowseNav)
+}
+
+func (w *WelcomeWindow) renderHeaderBarForNav(
+	titleBar ui.Reader[ui.TitleBar],
+	colors func() studio.Colors,
+	isImmersiveHome func() bool,
+	headerNav func() string,
+) {
+	if headerNav == nil {
+		headerNav = w.effectiveBrowseNav
+	}
 	readTB := func() ui.TitleBar {
 		if titleBar == nil {
 			return ui.TitleBar{}
@@ -2924,13 +3590,8 @@ func (w *WelcomeWindow) renderHeaderBar(
 		if w.detailID.Get() != "" {
 			return false
 		}
-		nav := w.effectiveBrowseNav()
+		nav := headerNav()
 		return nav == "" || nav == NavHome
-	}
-
-	hasDownloads := func() bool {
-		_ = w.dataRev.Get()
-		return w.deps.Downloads != nil && len(w.deps.Downloads.ListTasks()) > 0
 	}
 
 	isCompactStackedHeader := func() bool {
@@ -2940,15 +3601,15 @@ func (w *WelcomeWindow) renderHeaderBar(
 		if w.detailID.Get() != "" {
 			return false
 		}
-		nav := w.effectiveBrowseNav()
+		nav := headerNav()
 		switch nav {
-		case NavAllMedia, NavRecents, NavMovies, NavSeries, NavVideos, NavFavorites:
+		case NavAllMedia, NavMovies, NavSeries, NavVideos:
 			return true
-		case NavDownloads:
-			return hasDownloads()
 		case NavSources:
 			_ = w.dataRev.Get()
 			return len(w.sources()) > 0
+		case NavMe, NavRecents, NavFavorites, NavDownloads:
+			return w.meTabHasHeaderActions()
 		default:
 			return false
 		}
@@ -2964,42 +3625,25 @@ func (w *WelcomeWindow) renderHeaderBar(
 				b := readTB()
 				compact := isCompactLayout()
 				padX := currentPagePadX()
+				dockL, dockR := nativeDockEdgeInsets()
 				customCtrl := w.useCustomWindowControls()
-				if !customCtrl && w.detailID.Get() == "" {
-					nav := w.effectiveBrowseNav()
-					collapseEmptyDownloads := nav == NavDownloads && !compact && !hasDownloads() && func() bool {
-						_ = w.progressRev.Get()
-						_, _, scanning := w.activeScanProgress()
-						return !scanning
-					}()
-					if nav == NavAbout || (nav == NavSources && !compact && func() bool { _ = w.dataRev.Get(); return len(w.sources()) == 0 }()) || collapseEmptyDownloads {
-						h := max(padX, b.Bottom)
-						if compact {
-							h = max(compactHeaderTopPad(b), padX)
-						}
-						return s.Of(
-							s.Direction(s.Horizontal),
-							s.Align(s.Center),
-							s.Height(h),
-							s.Padding(0, padX, 0, padX),
-							s.Position(s.Relative),
-							s.ZIndex(2),
-						)
-					}
-				}
 				if compact {
 					topPad := compactHeaderTopPad(b)
-					rightPad := compactHeaderRightPad(b, topPad, padX)
 					if customCtrl {
 						topPad = 10
-						rightPad = 12
+					}
+					occL, occR := reservedTopOcclusionInsets(viewportWidth(), viewportSafeArea().Top+topPad)
+					leftPad := max(padX, occL) + dockL
+					rightPad := max(compactHeaderRightPad(b, topPad, padX), occR) + dockR
+					if customCtrl {
+						rightPad = max(float32(12), occR) + dockR
 					}
 					stacked := isCompactStackedHeader()
 					dir := s.Horizontal
 					align := s.Center
-					gap := float32(8)
+					gap := float32(12)
 					bottomPad := float32(14)
-					padAttr := s.Padding(topPad, rightPad, bottomPad, padX)
+					padAttr := s.Padding(topPad, rightPad, bottomPad, leftPad)
 					if stacked {
 						dir = s.Vertical
 						align = s.Stretch
@@ -3008,9 +3652,9 @@ func (w *WelcomeWindow) renderHeaderBar(
 						if customCtrl {
 							gap = 8
 						}
-						// Stacked compact headers (Library / Downloads) bleed the top category
-						// tab strip edge-to-edge while the bottom control row applies padX.
-						padAttr = s.Padding(topPad, 0, bottomPad, 0)
+						// Stacked compact headers (Library / Sources) bleed the top category
+						// tab strip edge-to-edge while respecting top camera occlusions if any.
+						padAttr = s.Padding(topPad, occR, bottomPad, occL)
 					}
 					base := s.Of(
 						s.Direction(dir),
@@ -3019,7 +3663,7 @@ func (w *WelcomeWindow) renderHeaderBar(
 						padAttr,
 					)
 					if !stacked {
-						base = s.Of(base, s.MinHeight(topPad+HeaderRowH+bottomPad))
+						base = s.Of(base, s.MinHeight(topPad+max(HeaderRowH, headerControlHeight(w.layoutTokens()))+bottomPad))
 					}
 					if isImmersiveHome != nil && isImmersiveHome() {
 						return s.Of(
@@ -3038,14 +3682,40 @@ func (w *WelcomeWindow) renderHeaderBar(
 					)
 				}
 
-				topPad, rightPad := studio.HeaderChromeInsets(b, customCtrl, PagePadX, PagePadX)
-				headerH := topPad + HeaderRowH + HeaderBarGap
+				tk := w.layoutTokens()
+				headerRowH := max(tk.Chrome.HeaderHeight, headerControlHeight(tk))
+				baseTop := PagePadX
+				if !tk.BigScreen && (platform.IsMobile() || isMobileShortLandscape() || isNativeTabUIContext()) {
+					baseTop = 20
+				}
+				topPad, rightPad := studio.HeaderChromeInsets(b, customCtrl, baseTop, padX)
+				bottomPad := HeaderBarGap
+				if tk.BigScreen {
+					topPad = max(topPad, tk.Space.OverscanPadY)
+					bottomPad = topPad
+				} else if !platform.IsMobile() && !isMobileShortLandscape() && !isNativeTabUIContext() {
+					var railRowH float32
+					topPad, railRowH = studio.EmbeddedRailHeaderMetrics(b, customCtrl)
+					if isRightAlignedRail() && b.Right > 0 && !customCtrl {
+						topPad = sidebarRailTopSpacerFor(b, true, false)
+					}
+					headerRowH = max(headerRowH, railRowH)
+					bottomPad = topPad
+				}
+				occL, occR := reservedTopOcclusionInsets(viewportWidth(), viewportSafeArea().Top+topPad)
+				leftPad := max(padX, occL) + dockL
+				rightPad = max(rightPad, occR) + dockR
+				if curNav := headerNav(); curNav == "" || curNav == NavHome {
+					leftPad += currentRailLeftOffset()
+					rightPad += currentRailRightOffset()
+				}
+				headerH := topPad + headerRowH + bottomPad
 				base := s.Of(
 					s.Direction(s.Horizontal),
 					s.Align(s.Center),
-					s.Gap(10),
+					s.Gap(12),
 					s.Height(headerH),
-					s.Padding(topPad, rightPad, HeaderBarGap, PagePadX),
+					s.Padding(topPad, rightPad, bottomPad, leftPad),
 				)
 				if isImmersiveHome != nil && isImmersiveHome() {
 					return s.Of(
@@ -3064,48 +3734,53 @@ func (w *WelcomeWindow) renderHeaderBar(
 				)
 			}),
 		).Children(func() {
-		// Compact stacked headers on Windows place a slim draggable window-controls row
-		// above the full-bleed tab strip so Minimize / Maximize / Close stay reachable.
-		ui.Show(func() bool { return w.useCustomWindowControls() && isCompactStackedHeader() }, func() {
+		// Compact stacked headers place a top brand lettering row (sharing the row with
+		// Windows caption buttons when present) above the full-bleed tab strip.
+		ui.Show(isCompactStackedHeader, func() {
 			ui.Row().
 				DragWindow().
 				Style(
 					s.Width(s.Fill),
 					s.NoShrink(true),
 					s.Align(s.Center),
-					s.Justify(s.End),
-					s.Padding(0, 12, 0, 12),
+					s.Dynamic(func() s.Attr {
+						rightPad := effectivePagePadRight()
+						if w.useCustomWindowControls() {
+							rightPad = 12
+						}
+						return s.Padding(0, rightPad, 0, effectivePagePadLeft())
+					}),
 				).Children(func() {
-				w.renderWindowControls(colors, nil, false)
+				ui.Box().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Start), s.Justify(s.Center)).Children(func() {
+					ui.Dynamic(func() {
+						studio.BrandLettering(colors, w.homeBrandLetteringHeight())
+					})
+				})
+				ui.Show(w.useCustomWindowControls, func() {
+					w.renderWindowControls(colors, nil, false)
+				})
 			})
 		})
 
-		// Left slot: page-specific minimal controls (NO redundant page name labels like Home/Library/Recents/Sources/Downloads/About).
+		// Left slot: BeePlayer text logo on the left across all pages (placed above tabs
+		// in compact stacked headers), followed by page-specific tabs/breadcrumbs/title.
 		showLeftSlot := func() bool {
 			if !isCompactLayout() {
 				return true
 			}
-			if w.detailID.Get() != "" {
-				return false
-			}
-			nav := w.effectiveBrowseNav()
-			if nav == "" || nav == NavHome {
-				return false
-			}
-			if nav == NavAbout {
-				return w.useCustomWindowControls()
-			}
-			return true
+			return w.detailID.Get() == ""
 		}
 		ui.Show(showLeftSlot, func() {
 			ui.Row().Style(
 				s.MinWidth(0),
 				s.Align(s.Center),
 				s.Justify(s.Start),
-				s.Gap(6),
 				s.Dynamic(func() s.Attr {
 					if isCompactStackedHeader() {
 						return s.Width(s.Fill)
+					}
+					if isCompactLayout() && showHomeSearch() {
+						return s.NoShrink(true)
 					}
 					return s.Grow(1)
 				}),
@@ -3114,38 +3789,90 @@ func (w *WelcomeWindow) renderHeaderBar(
 					if w.detailID.Get() != "" {
 						return
 					}
-					nav := w.effectiveBrowseNav()
+					nav := headerNav()
+					renderBrandWithControls := func(controls func()) {
+						if !isCompactStackedHeader() {
+							studio.BrandLetteringWithShadow(colors, w.homeBrandLetteringHeight(), func() bool {
+								return isImmersiveHome != nil && isImmersiveHome() && (nav == "" || nav == NavHome)
+							})
+						}
+						if controls == nil {
+							return
+						}
+						if !isCompactStackedHeader() {
+							gap := float32(28)
+							if w.isBigScreen() {
+								gap = 36
+							} else if isCompactLayout() {
+								gap = 14
+							}
+							ui.Box().Role(ui.RoleNone).Style(s.Width(gap), s.NoShrink(true))
+						}
+						ui.Row().Style(
+							s.Grow(1),
+							s.MinWidth(0),
+							s.Align(s.Center),
+							s.Justify(s.Start),
+							s.Gap(6),
+						).Children(controls)
+					}
 					if route, ok := ParsePluginNavID(nav); ok {
 						_ = w.pluginRev.Get()
-						if len(w.pluginRouteStack.Get()) > 1 {
-							w.renderMinimalBackButton(colors)
-						}
-						ui.Text(w.resolvePluginRouteTitle(route)).
-							Label("Welcome Page Title").
-							Style(
-								s.MinWidth(0),
-								s.FontSize(15),
-								s.FontWeight(s.Semibold),
-								s.LetterSpacing(-0.2),
-								s.SingleLine(true),
-								s.Ellipsis("…"),
-								s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
-							)
+						renderBrandWithControls(func() {
+							if len(w.pluginRouteStack.Get()) > 1 {
+								w.renderMinimalBackButton(colors)
+							}
+							ui.Text(w.resolvePluginRouteTitle(route)).
+								Label("Welcome Page Title").
+								Style(
+									s.MinWidth(0),
+									s.FontWeight(s.Semibold),
+									s.LetterSpacing(-0.2),
+									s.SingleLine(true),
+									s.Ellipsis("…"),
+									s.Dynamic(func() s.Attr {
+										tk := w.layoutTokens()
+										fs := float32(15)
+										weight := s.Semibold
+										if tk.BigScreen {
+											fs = tk.Type.PageTitle
+											weight = s.Bold
+										}
+										return s.Of(s.FontSize(fs), s.FontWeight(weight), s.TextColor(colors().TextPrimary))
+									}),
+								)
+						})
 						return
 					}
 					if srcID, ok := ParseSourceNavID(nav); ok {
-						w.renderBrowserHeaderLeft(srcID, colors)
+						renderBrandWithControls(func() {
+							w.renderBrowserHeaderLeft(srcID, colors)
+						})
 						return
 					}
 					switch nav {
-					case NavAllMedia, NavRecents, NavMovies, NavSeries, NavVideos, NavFavorites:
-						w.renderLibraryHeaderLeft(colors)
-					case NavDownloads:
-						w.renderDownloadsHeaderLeft(colors)
+					case NavAllMedia, NavMovies, NavSeries, NavVideos:
+						renderBrandWithControls(func() {
+							w.renderLibraryHeaderLeft(colors)
+						})
 					case NavSources:
-						w.renderSourcesHeaderLeft(colors)
+						renderBrandWithControls(func() {
+							ui.DynamicOn(func() bool {
+								_ = w.progressRev.Get()
+								return w.sourcesHeaderFilterKey(w.sources()) != ""
+							}, func(hasTabs bool) {
+								if !hasTabs {
+									return
+								}
+								w.renderSourcesHeaderLeft(colors)
+							})
+						})
+					case NavMe, NavRecents, NavFavorites, NavDownloads:
+						renderBrandWithControls(func() {
+							w.renderMeHeaderLeft(colors)
+						})
 					default:
-						// Home, About: pure empty draggable space on the left.
+						renderBrandWithControls(nil)
 					}
 				})
 			})
@@ -3158,11 +3885,10 @@ func (w *WelcomeWindow) renderHeaderBar(
 			s.Dynamic(func() s.Attr {
 				if isCompactLayout() {
 					if isCompactStackedHeader() {
-						padX := currentPagePadX()
 						return s.Of(
 							s.Width(s.Fill),
 							s.MinWidth(0),
-							s.Padding(0, padX, 0, padX),
+							s.Padding(0, effectivePagePadRight(), 0, effectivePagePadLeft()),
 						)
 					}
 					if showHomeSearch() {
@@ -3175,7 +3901,7 @@ func (w *WelcomeWindow) renderHeaderBar(
 			w.renderHeaderScanProgressPill(colors, isImmersiveHome)
 
 			ui.Show(showHomeSearch, func() {
-				w.renderHomeSearchTrigger(colors, isImmersiveHome)
+				w.renderHomeSearchField(colors, isImmersiveHome)
 			})
 
 			w.renderWorkspaceModeSwitcher(colors)
@@ -3185,7 +3911,7 @@ func (w *WelcomeWindow) renderHeaderBar(
 				if w.detailID.Get() != "" {
 					return
 				}
-				nav := w.effectiveBrowseNav()
+				nav := headerNav()
 				if nav == NavAbout {
 					return
 				}
@@ -3199,28 +3925,24 @@ func (w *WelcomeWindow) renderHeaderBar(
 					return
 				}
 				switch nav {
-				case NavAllMedia, NavRecents, NavMovies, NavSeries, NavVideos, NavFavorites:
+				case NavAllMedia, NavMovies, NavSeries, NavVideos:
 					w.renderLibraryHeaderRight(colors)
 				case NavSources:
 					w.renderSourcesHeaderRight(colors)
-				case NavDownloads:
-					w.renderDownloadsHeaderRight(colors)
+				case NavMe, NavRecents, NavFavorites, NavDownloads:
+					w.renderMeHeaderRight(colors)
 				default:
-					// Home: single quiet circular + popover (Open File / Open URL / Add Source).
+					// Home: quiet circular + popover (Open File / Open URL / Add Source).
 					w.renderHomeQuickOpenButton(colors, isImmersiveHome)
-					ui.Show(isCompactLayout, func() {
-						w.renderCompactAboutHeaderBtn(colors, isImmersiveHome)
-					})
 				}
 			})
 
 			ui.Show(func() bool { return w.useCustomWindowControls() && !isCompactStackedHeader() }, func() {
 				ui.Dynamic(func() {
 					_ = w.dataRev.Get()
-					nav := w.effectiveBrowseNav()
+					nav := headerNav()
 					showDivider := nav != NavAbout &&
-						!(nav == NavSources && len(w.sources()) == 0) &&
-						!(nav == NavDownloads && !hasDownloads())
+						!(nav == NavSources && len(w.sources()) == 0)
 					w.renderWindowControls(colors, isImmersiveHome, showDivider)
 				})
 			})
@@ -3230,13 +3952,11 @@ func (w *WelcomeWindow) renderHeaderBar(
 
 func (w *WelcomeWindow) renderMinimalBackButton(colors func() studio.Colors) {
 	ui.ButtonBase().
+		FocusRing(false).
 		Label(i18n.T("welcome.action.back")).
 		Tooltip(i18n.T("welcome.action.back")).
 		OnClick(func() { _ = w.NavigateBack() }).
 		Style(
-			s.Width(28),
-			s.Height(28),
-			s.Radius(14),
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.NoShrink(true),
@@ -3244,7 +3964,14 @@ func (w *WelcomeWindow) renderMinimalBackButton(colors func() studio.Colors) {
 			ui.Animate(studio.RowTransition),
 			s.Dynamic(func() s.Attr {
 				sc := colors()
+				sz := float32(28)
+				if isCompactLayout() || platform.IsMobile() || isNativeTabUIContext() {
+					sz = 44
+				}
 				return s.Of(
+					s.Width(sz),
+					s.Height(sz),
+					s.Radius(sz/2),
 					s.Background(s.Transparent),
 					s.TextColor(sc.TextPrimary),
 					s.Hover(s.Background(sc.HoverBg)),
@@ -3258,12 +3985,19 @@ func (w *WelcomeWindow) renderMinimalBackButton(colors func() studio.Colors) {
 func (w *WelcomeWindow) renderMinimalAddSourceIconBtn(colors func() studio.Colors) {
 	label := i18n.T("welcome.action.addSource")
 	ui.ButtonBase().
+		FocusRing(false).
 		Label(label).
 		Tooltip(label).
-		OnClick(func() { w.openAddSourceModal() }).
+		OnClick(w.showSourceChoices).
 		Style(tvTactileIconBtnStyle(colors)).
 		Children(func() {
-			welcomeLineIcon("plus", 15, 1.9, studio.PrimaryIconColor)
+			ui.Dynamic(func() {
+				sz := float32(15)
+				if tk := w.layoutTokens(); tk.BigScreen {
+					sz = tk.Chrome.CircleBtnIcon
+				}
+				welcomeLineIcon("plus", sz, 1.9, studio.PrimaryIconColor)
+			})
 		})
 }
 
@@ -3286,8 +4020,10 @@ func (w *WelcomeWindow) hasHomeSpotlight() bool {
 			}
 		case "builtin:welcome.home.spotlight":
 			if !hasContinue {
-				return w.deps.Library != nil && len(w.cachedCategoryMedia(rev, CategoryAll)) > 0
+				return len(w.effectiveSpotlightItems(rev)) > 0
 			}
+		case "builtin:welcome.home.recents", pluginui.AnchorWelcomeHomeRecentlyPlayed:
+			continue
 		default:
 			return false
 		}
@@ -3295,14 +4031,40 @@ func (w *WelcomeWindow) hasHomeSpotlight() bool {
 	return false
 }
 
-// renderBackdropScrims renders the 3-layer Oklab gradient scrims that dissolve
-// the top 620 DIP cover artwork seamlessly into the active Light/Dark canvas.
-func (w *WelcomeWindow) renderBackdropScrims(colors func() studio.Colors) {
+// renderBackdropScrims renders the Oklab gradient scrims that dissolve
+// the top cover artwork seamlessly into the active Light/Dark canvas.
+// When ambientFallback is active (poster-only Detail without a widescreen backdrop),
+// it adds a soft atmospheric canvas veil and slightly richer directional fades so
+// typography and the crisp framed 2:3 poster read cleanly in both Light and Dark Mode.
+func (w *WelcomeWindow) renderBackdropScrims(colors func() studio.Colors, ambientFallback func() bool) {
+	isAmbient := func() bool {
+		return ambientFallback != nil && ambientFallback()
+	}
+
 	ui.Box().
 		Role(ui.RoleNone).
 		PassThrough(true).
 		Style(s.Position(s.Absolute), s.Insets(0)).
 		Children(func() {
+			// 0. Soft atmospheric canvas veil for poster-only ambient fallback mode.
+			ui.Box().
+				Role(ui.RoleNone).
+				PassThrough(true).
+				Style(
+					s.Position(s.Absolute),
+					s.Insets(0),
+					s.Dynamic(func() s.Attr {
+						if !isAmbient() {
+							return s.Background(s.Transparent)
+						}
+						sc := colors()
+						if sc.Dark {
+							return s.Background(sc.Canvas.Alpha(0.24))
+						}
+						return s.Background(sc.Canvas.Alpha(0.34))
+					}),
+				)
+
 			// 1. Top soft gradient into sc.Canvas for floating header clarity.
 			ui.Box().
 				Role(ui.RoleNone).
@@ -3315,9 +4077,16 @@ func (w *WelcomeWindow) renderBackdropScrims(colors func() studio.Colors) {
 					s.Height(104),
 					s.Dynamic(func() s.Attr {
 						sc := colors()
+						ambient := isAmbient()
 						topAlpha := float32(0.46)
+						if ambient {
+							topAlpha = 0.54
+						}
 						if !sc.Dark {
 							topAlpha = 0.56
+							if ambient {
+								topAlpha = 0.62
+							}
 						}
 						return ui.GradientFill(ui.LinearGradient{
 							Angle: 180,
@@ -3340,16 +4109,46 @@ func (w *WelcomeWindow) renderBackdropScrims(colors func() studio.Colors) {
 					s.Dynamic(func() s.Attr {
 						sc := colors()
 						c := sc.Canvas
+						ambient := isAmbient()
 						if sc.Dark {
+							if ambient {
+								return ui.GradientFill(ui.LinearGradient{
+									Angle: 90,
+									Oklab: true,
+									Stops: []ui.GradientStop{
+										{Color: c.Alpha(0.48), At: 0.0},
+										{Color: c.Alpha(0.84), At: 0.14},
+										{Color: c.Alpha(0.88), At: 0.25},
+										{Color: c.Alpha(0.56), At: 0.50},
+										{Color: c.Alpha(0.18), At: 0.74},
+										{Color: c.Alpha(0.06), At: 1.0},
+									},
+								})
+							}
 							return ui.GradientFill(ui.LinearGradient{
 								Angle: 90,
 								Oklab: true,
 								Stops: []ui.GradientStop{
-									{Color: c.Alpha(0.98), At: 0.0},
-									{Color: c.Alpha(0.88), At: 0.24},
+									{Color: c.Alpha(0.42), At: 0.0},
+									{Color: c.Alpha(0.82), At: 0.14},
+									{Color: c.Alpha(0.86), At: 0.24},
 									{Color: c.Alpha(0.44), At: 0.48},
 									{Color: c.Alpha(0.08), At: 0.72},
 									{Color: c.Alpha(0.0), At: 1.0},
+								},
+							})
+						}
+						if ambient {
+							return ui.GradientFill(ui.LinearGradient{
+								Angle: 90,
+								Oklab: true,
+								Stops: []ui.GradientStop{
+									{Color: c.Alpha(0.62), At: 0.0},
+									{Color: c.Alpha(0.90), At: 0.14},
+									{Color: c.Alpha(0.94), At: 0.26},
+									{Color: c.Alpha(0.68), At: 0.50},
+									{Color: c.Alpha(0.26), At: 0.74},
+									{Color: c.Alpha(0.08), At: 1.0},
 								},
 							})
 						}
@@ -3357,8 +4156,9 @@ func (w *WelcomeWindow) renderBackdropScrims(colors func() studio.Colors) {
 							Angle: 90,
 							Oklab: true,
 							Stops: []ui.GradientStop{
-								{Color: c.Alpha(0.99), At: 0.0},
-								{Color: c.Alpha(0.93), At: 0.26},
+								{Color: c.Alpha(0.56), At: 0.0},
+								{Color: c.Alpha(0.88), At: 0.14},
+								{Color: c.Alpha(0.92), At: 0.26},
 								{Color: c.Alpha(0.58), At: 0.48},
 								{Color: c.Alpha(0.12), At: 0.70},
 								{Color: c.Alpha(0.0), At: 1.0},
@@ -3373,12 +4173,24 @@ func (w *WelcomeWindow) renderBackdropScrims(colors func() studio.Colors) {
 				PassThrough(true).
 				Style(
 					s.Position(s.Absolute),
-					s.Top(s.Percent(26)),
+					s.Top(s.Percent(32)),
 					s.Left(0),
 					s.Right(0),
 					s.Bottom(0),
 					s.Dynamic(func() s.Attr {
 						c := colors().Canvas
+						if isAmbient() {
+							return ui.GradientFill(ui.LinearGradient{
+								Angle: 180,
+								Oklab: true,
+								Stops: []ui.GradientStop{
+									{Color: c.Alpha(0.0), At: 0.0},
+									{Color: c.Alpha(0.34), At: 0.36},
+									{Color: c.Alpha(0.82), At: 0.68},
+									{Color: c, At: 1.0},
+								},
+							})
+						}
 						return ui.GradientFill(ui.LinearGradient{
 							Angle: 180,
 							Oklab: true,
@@ -3394,31 +4206,189 @@ func (w *WelcomeWindow) renderBackdropScrims(colors func() studio.Colors) {
 		})
 }
 
+func (w *WelcomeWindow) isCoverMorphHidden(matchTag string) bool {
+	if sel := w.coverMorphSel; sel != nil {
+		return sel.Is(matchTag)
+	}
+	if w.detailID.Get() != "" {
+		return w.detailCoverTag.Get() == matchTag
+	}
+	return w.detailReturningTag.Get() == matchTag
+}
+
+// ambientBlurCanvasSize computes a compact aspect-preserving canvas resolution
+// for two-pass mipmap ambient backdrop rendering.
+func ambientBlurCanvasSize(srcW, srcH, maxSide int) (int, int) {
+	if srcW <= 0 || srcH <= 0 {
+		return maxSide, maxSide
+	}
+	if srcW >= srcH {
+		h := max(1, (srcH*maxSide+srcW/2)/srcW)
+		return maxSide, h
+	}
+	w := max(1, (srcW*maxSide+srcH/2)/srcH)
+	return w, maxSide
+}
+
+// coverSrcRect computes the cropped source rectangle in pixels to draw a bitmap
+// of size (bw, bh) into destination box dst with Fit(Cover) semantics.
+func coverSrcRect(bw, bh int, dst ui.Rect) ui.Rect {
+	fw, fh := float32(bw), float32(bh)
+	if fw <= 0 || fh <= 0 || dst.W <= 0 || dst.H <= 0 {
+		return ui.Rect{}
+	}
+	srcAspect := fw / fh
+	dstAspect := dst.W / dst.H
+	if srcAspect > dstAspect {
+		cropW := fh * dstAspect
+		return ui.Rect{X: (fw - cropW) * 0.5, Y: 0, W: cropW, H: fh}
+	}
+	cropH := fw / dstAspect
+	return ui.Rect{X: 0, Y: (fh - cropH) * 0.5, W: fw, H: cropH}
+}
+
+// renderBackdropArtImage renders either a crisp full-bleed widescreen cover or,
+// when ambientFallback is true (poster-only Detail), a pre-downsampled two-pass
+// mipmap ambient canvas stretched to fill the stage. Rendering the soft blur
+// once into a tiny offscreen canvas avoids reallocating and re-blurring a
+// full-window GPU layer on every frame of the cover morph transition.
+func renderBackdropArtImage(
+	artSig *ui.Signal[artworkSlot],
+	ambientFallback bool,
+	crispEnterScale float32,
+	dynamicOpacity func() float32,
+) {
+	ui.Show(func() bool { return artSig.Get().Ready() }, func() {
+		if ambientFallback {
+			attrs := []s.Attr{
+				s.Position(s.Absolute),
+				s.Insets(-detailAmbientBlurBleed),
+				s.ZIndex(1),
+				s.Scale(detailAmbientPosterScale),
+				ui.Animate(backdropStageTransition),
+				s.Enter(s.Opacity(0), s.Scale(detailAmbientPosterScale+0.06)),
+				s.Exit(s.Opacity(0), s.Scale(detailAmbientPosterScale-0.04)),
+			}
+			if dynamicOpacity != nil {
+				attrs = append(attrs, s.Dynamic(func() s.Attr {
+					return s.Opacity(dynamicOpacity())
+				}))
+			}
+			var (
+				lastSrc *ui.Bitmap
+				cvSmall *ui.Canvas
+				cvSoft  *ui.Canvas
+			)
+			ui.Box().
+				Role(ui.RoleNone).
+				Label("Detail Ambient Poster Backdrop").
+				Style(attrs...).
+				Draw(func(p *ui.Painter, r ui.Rect) {
+					src := artSig.Get().bmp
+					if src == nil || r.W <= 0 || r.H <= 0 {
+						return
+					}
+					if src != lastSrc || cvSoft == nil {
+						lastSrc = src
+						sw, sh := src.Size()
+						w1, h1 := ambientBlurCanvasSize(sw, sh, 16)
+						w2, h2 := ambientBlurCanvasSize(sw, sh, 32)
+						cvSmall = ui.NewCanvas(w1, h1)
+						cvSmall.Draw(p, func(cp *ui.Painter) {
+							cp.ImageRegion(src, ui.Rect{}, ui.Rect{W: float32(w1), H: float32(h1)})
+						})
+						cvSoft = ui.NewCanvas(w2, h2)
+						cvSoft.Draw(p, func(cp *ui.Painter) {
+							cp.ImageRegion(cvSmall.Bitmap(), ui.Rect{}, ui.Rect{W: float32(w2), H: float32(h2)})
+						})
+					}
+					bmp := cvSoft.Bitmap()
+					bw, bh := bmp.Size()
+					p.ImageRegion(bmp, coverSrcRect(bw, bh, r), r)
+				})
+			return
+		}
+
+		img := ui.Image(func() ui.ImageSource { return artSig.Get().bmp }).
+			Fit(ui.Cover)
+
+		attrs := []s.Attr{
+			s.Position(s.Absolute),
+			s.Insets(0),
+			s.ZIndex(1),
+			ui.Animate(backdropStageTransition),
+			s.Enter(s.Opacity(0), s.Scale(crispEnterScale)),
+			s.Exit(s.Opacity(0), s.Scale(0.985)),
+		}
+		if dynamicOpacity != nil {
+			attrs = append(attrs, s.Dynamic(func() s.Attr {
+				return s.Opacity(dynamicOpacity())
+			}))
+		}
+		img.Label("Welcome Crisp Backdrop").
+			Style(attrs...)
+	})
+}
+
 // renderFullWindowBackdrop paints a crisp, unblurred full-width cover image (X=0..W)
-// across the upper cinema stage that fades smoothly into the active Light or Dark
-// theme canvas via Oklab gradients, with continuous artwork crossfade for Home and
-// non-card Detail transitions.
+// across the upper cinema stage for widescreen backdrops (or a soft ambient blurred
+// wash when Detail only has a vertical poster), fading smoothly into the active Light
+// or Dark theme canvas via Oklab gradients with continuous artwork crossfades.
 func (w *WelcomeWindow) renderFullWindowBackdrop(
 	viewCtx context.Context,
 	isImmersiveHome func() bool,
 	isImmersiveDetail func() bool,
 	colors func() studio.Colors,
 ) {
+	ambientTitleMemo := ui.NewMemo(func() string {
+		rev := w.dataRev.Get()
+		if isImmersiveDetail() {
+			if w.deps.Library != nil {
+				if did := w.detailID.Get(); did != "" {
+					if det, ok := w.cachedDetail(rev, did); ok && det != nil {
+						view, _ := effectiveDetailForSeason(det, w.detailSeason.Get())
+						return view.Title
+					}
+				}
+			}
+			return ""
+		}
+		if isImmersiveHome() {
+			if cont := w.cachedContinueItems(rev); len(cont) > 0 {
+				rawIdx := w.spotlightIdx.Get()
+				idx := ((rawIdx % len(cont)) + len(cont)) % len(cont)
+				return cont[idx].Title
+			}
+			if items := w.effectiveSpotlightItems(rev); len(items) > 0 {
+				rawIdx := w.spotlightIdx.Get()
+				idx := ((rawIdx % len(items)) + len(items)) % len(items)
+				return items[idx].Title
+			}
+		}
+		return ""
+	})
 
-	resolveBackdropTarget := func() backdropArtTarget {
+	backdropTargetMemo := ui.NewMemo(func() backdropArtTarget {
 		rev := w.dataRev.Get()
 		var (
-			backdropKey string
-			posterKey   string
-			histEntry   *model.HistoryEntry
+			backdropKey     string
+			posterKey       string
+			ambientFallback bool
+			histEntry       *model.HistoryEntry
 		)
 		if isImmersiveDetail() {
 			if w.deps.Library != nil {
 				if did := w.detailID.Get(); did != "" {
-					if det, ok := w.deps.Library.GetDetail(did); ok && det != nil {
+					if det, ok := w.cachedDetail(rev, did); ok && det != nil {
 						view, _ := effectiveDetailForSeason(det, w.detailSeason.Get())
 						backdropKey = view.BackdropKey
 						posterKey = view.PosterKey
+						ambientFallback = detailUsesPosterBackdropFallback(view)
+						if backdropKey == "" && posterKey == "" && !view.Live {
+							if he, ok := w.fallbackDetailHistoryEntry(view); ok {
+								histEntry = &he
+							}
+						}
 					}
 				}
 			}
@@ -3430,7 +4400,7 @@ func (w *WelcomeWindow) renderFullWindowBackdrop(
 				backdropKey = ci.BackdropKey
 				posterKey = ci.PosterKey
 				if (backdropKey == "" || posterKey == "") && ci.MediaID != "" && w.deps.Library != nil {
-					if d, ok := w.deps.Library.GetDetail(ci.MediaID); ok && d != nil {
+					if d, ok := w.cachedDetail(rev, ci.MediaID); ok && d != nil {
 						if backdropKey == "" {
 							backdropKey = d.BackdropKey
 						}
@@ -3453,23 +4423,25 @@ func (w *WelcomeWindow) renderFullWindowBackdrop(
 						}
 					}
 				}
-			} else if w.deps.Library != nil {
-				items := w.cachedSpotlightItems(rev)
-				if len(items) > 0 {
-					rawIdx := w.spotlightIdx.Get()
-					idx := ((rawIdx % len(items)) + len(items)) % len(items)
-					card := items[idx]
-					backdropKey = card.BackdropKey
-					posterKey = card.PosterKey
-					if backdropKey == "" {
-						if d, ok := w.deps.Library.GetDetail(card.ID); ok && d != nil {
-							if d.BackdropKey != "" {
-								backdropKey = d.BackdropKey
-							}
-							if posterKey == "" {
-								posterKey = d.PosterKey
-							}
+			} else if items := w.effectiveSpotlightItems(rev); len(items) > 0 {
+				rawIdx := w.spotlightIdx.Get()
+				idx := ((rawIdx % len(items)) + len(items)) % len(items)
+				card := items[idx]
+				backdropKey = card.BackdropKey
+				posterKey = card.PosterKey
+				if backdropKey == "" && w.deps.Library != nil {
+					if d, ok := w.cachedDetail(rev, card.ID); ok && d != nil {
+						if d.BackdropKey != "" {
+							backdropKey = d.BackdropKey
 						}
+						if posterKey == "" {
+							posterKey = d.PosterKey
+						}
+					}
+				}
+				if backdropKey == "" && posterKey == "" && !card.Live {
+					if he, ok := w.fallbackPosterHistoryEntry(rev, card); ok {
+						histEntry = &he
 					}
 				}
 			}
@@ -3479,17 +4451,20 @@ func (w *WelcomeWindow) renderFullWindowBackdrop(
 		if artKey == "" {
 			artKey = posterKey
 		}
-		target := backdropArtTarget{artKey: artKey}
+		target := backdropArtTarget{
+			artKey:          artKey,
+			ambientFallback: ambientFallback,
+		}
 		if artKey == "" && histEntry != nil {
 			target.histURL = histEntry.URL
 			target.histName = histEntry.Name
 			target.histNet = histEntry.IsNetwork
 		}
 		return target
-	}
-
-	useCardHeroMorph := func() bool {
-		return isImmersiveDetail() && w.detailCoverTag.Get() != ""
+	})
+	resolveBackdropTarget := backdropTargetMemo.Get
+	resolveDetailFallback := func() bool {
+		return backdropTargetMemo.Get().ambientFallback
 	}
 
 	ui.Box().
@@ -3498,15 +4473,19 @@ func (w *WelcomeWindow) renderFullWindowBackdrop(
 		PassThrough(true).
 		Style(
 			s.Position(s.Absolute),
-			s.Insets(0),
 			s.ZIndex(0),
 			s.Overflow(s.Clip),
 			s.Dynamic(func() s.Attr {
-				return s.Background(colors().Canvas)
+				return s.Of(
+					fullBleedSafeAreaAttr(viewportSafeArea()),
+					s.Background(colors().Canvas),
+				)
 			}),
 		).Children(func() {
-		// Plane 1: Continuous 620 DIP cover stage for Home & non-card Detail navigation.
-		ui.Show(func() bool { return !useCardHeroMorph() }, func() {
+		// Plane 1: Full-width cover stage for Home Spotlight. Detail View renders its
+		// own backdrop inside the unified Welcome Detail Stage so backdrop and content
+		// expand, clip, and swipe together seamlessly.
+		ui.Show(func() bool { return !isImmersiveDetail() }, func() {
 			ui.Box().
 				Role(ui.RoleNone).
 				PassThrough(true).
@@ -3515,104 +4494,46 @@ func (w *WelcomeWindow) renderFullWindowBackdrop(
 					s.Top(0),
 					s.Left(0),
 					s.Right(0),
-					s.Height(620),
 					s.Overflow(s.Clip),
 					ui.Animate(backdropStageTransition),
 					s.Enter(s.Opacity(0)),
 					s.Exit(s.Opacity(0)),
 					s.Dynamic(func() s.Attr {
+						safe := viewportSafeArea()
 						var scrollY float32
 						if isImmersiveDetail() {
 							scrollY = w.scrollFor("detail").Y()
 						} else if isImmersiveHome() {
 							scrollY = w.scrollFor(NavHome).Y()
 						}
-						if scrollY <= 0 {
-							return s.Y(0)
+						y := float32(0)
+						if scrollY > 0 {
+							y = -scrollY * 0.55
 						}
-						return s.Y(-scrollY * 0.55)
+						return s.Of(
+							s.Height(welcomeBackdropStageHeight+safe.Top),
+							s.Y(y),
+						)
 					}),
 				).Children(func() {
 				// Ambient radial glow fallback beneath artwork crossfades so transitions never flash flat.
-				ui.Box().
-					Role(ui.RoleNone).
-					PassThrough(true).
-					Style(
-						s.Position(s.Absolute),
-						s.Insets(0),
-						s.ZIndex(0),
-						s.Dynamic(func() s.Attr {
-							sc := colors()
-							glowA := s.Hex("#D97706").Alpha(0.18)
-							glowB := studio.AccentBlue.Alpha(0.12)
-							if !sc.Dark {
-								glowA = s.Hex("#F59E0B").Alpha(0.10)
-								glowB = studio.AccentBlue.Alpha(0.08)
-							}
-							return ui.GradientFill(ui.RadialGradient{
-								Center: ui.Point{X: 0.76, Y: 0.28},
-								Oklab:  true,
-								Stops: []ui.GradientStop{
-									{Color: glowA, At: 0.0},
-									{Color: glowB, At: 0.45},
-									{Color: sc.Canvas, At: 1.0},
-								},
-							})
-						}),
-					)
+				renderCinemaAmbientBackdrop(ambientTitleMemo.Get, colors)
 
 				// Keyed artwork crossfade layer: old cover exits smoothly while new cover enters
 				// with a subtle zoom-settle; identical artwork stays mounted seamlessly.
 				ui.DynamicOn(resolveBackdropTarget, func(target backdropArtTarget) {
-					var artBmp *ui.Bitmap
-					var artResolved bool
+					var artSig *ui.Signal[artworkSlot]
 					if target.artKey != "" {
-						artBmp, artResolved = w.peekHeroPoster(target.artKey)
+						artSig = w.loadHeroArtwork(viewCtx, target.artKey, true)
 					} else if target.histURL != "" {
-						artBmp, artResolved = w.peekPoster("hist:" + target.histURL)
+						artSig = w.loadHistoryArtwork(viewCtx, model.HistoryEntry{
+							URL: target.histURL, Name: target.histName, IsNetwork: target.histNet,
+						})
 					} else {
-						artResolved = true
+						return
 					}
-					artSig := ui.NewSignal(artBmp)
-					if !artResolved {
-						disposed := false
-						ui.OnCleanup(func() { disposed = true })
-						if target.artKey != "" {
-							w.requestHeroArtwork(viewCtx, target.artKey, func(bmp *ui.Bitmap) {
-								w.poster.post(func() {
-									if !disposed && bmp != nil {
-										artSig.Set(bmp)
-									}
-								})
-							})
-						} else if target.histURL != "" {
-							he := model.HistoryEntry{
-								URL:       target.histURL,
-								Name:      target.histName,
-								IsNetwork: target.histNet,
-							}
-							w.requestHistoryPoster(viewCtx, he, func(bmp *ui.Bitmap) {
-								w.poster.post(func() {
-									if !disposed && bmp != nil {
-										artSig.Set(bmp)
-									}
-								})
-							})
-						}
-					}
-
-					ui.Show(func() bool { return artSig.Get() != nil }, func() {
-						ui.Image(func() ui.ImageSource { return artSig.Get() }).
-							Fit(ui.Cover).
-							Style(
-								s.Position(s.Absolute),
-								s.Insets(0),
-								s.ZIndex(1),
-								ui.Animate(backdropStageTransition),
-								s.Enter(s.Opacity(0), s.Scale(1.06)),
-								s.Exit(s.Opacity(0), s.Scale(0.985)),
-							)
-					})
+					renderBackdropLoading(artSig, colors)
+					renderBackdropArtImage(artSig, target.ambientFallback, 1.06, nil)
 				})
 
 				// Pinned full-width Oklab canvas-blending scrims over the cover stage.
@@ -3624,196 +4545,677 @@ func (w *WelcomeWindow) renderFullWindowBackdrop(
 						s.Insets(0),
 						s.ZIndex(2),
 					).Children(func() {
-					w.renderBackdropScrims(colors)
+					w.renderBackdropScrims(colors, resolveDetailFallback)
 				})
 			})
 		})
 	})
 }
 
-// renderDetailCoverMorphLayer renders the ZIndex(3) shared-element cover expansion
-// layer when entering Detail from a poster card. Positioned above the receding Browse
-// Stage (ZIndex 2) and below Detail typography (ZIndex 4) & Sidebar Rail (ZIndex 5),
-// the clicked card's poster smoothly expands from its exact screen rect (r=11 -> r=0)
-// while crossfading into the widescreen backdrop and blending seamlessly with scrims
-// and rising Detail text in one continuous spring motion.
-func (w *WelcomeWindow) renderDetailCoverMorphLayer(
+// renderDetailDimScrim renders the ZIndex(3) translucent depth scrim behind the
+// expanding Detail card so the receding Browse Stage stays visible with Apple-style
+// foreground separation instead of fading to a blank void.
+func (w *WelcomeWindow) renderDetailDimScrim(
+	isImmersiveDetail func() bool,
+	colors func() studio.Colors,
+) {
+	ui.Show(func() bool { return isImmersiveDetail() && w.detailCoverTag.Get() != "" }, func() {
+		ui.Box().
+			Role(ui.RoleNone).
+			PassThrough(true).
+			Style(
+				s.Position(s.Absolute),
+				s.ZIndex(3),
+				ui.Animate(detailDimScrimTransition),
+				s.Enter(s.Opacity(0)),
+				s.Exit(s.Opacity(0)),
+				s.Dynamic(func() s.Attr {
+					sc := colors()
+					dim := s.RGBA(0, 0, 0, 0.24)
+					if !sc.Dark {
+						dim = s.RGBA(15, 23, 42, 0.09)
+					}
+					return s.Of(
+						fullBleedSafeAreaAttr(viewportSafeArea()),
+						s.Background(dim),
+					)
+				}),
+			)
+	})
+}
+
+// renderDetailReturnCardLayer animates the entire Detail card smoothly back into
+// its exact clicked source card rect on Back/Esc ("从哪来回哪去") on ZIndex(3)
+// strictly above all Browse Stage cards, then hands off seamlessly to the real card.
+func (w *WelcomeWindow) renderDetailReturnCardLayer(colors func() studio.Colors) {
+	ui.Dynamic(func() {
+		snap := w.detailReturnFlight.Get()
+		if snap == nil {
+			return
+		}
+		win := viewportSizePeek()
+		if win.Width <= 0 || win.Height <= 0 || snap.origin.rect.W <= 4 || snap.origin.rect.H <= 4 {
+			return
+		}
+		origW, origH := snap.origin.winSize.Width, snap.origin.winSize.Height
+		if origW <= 0 || origH <= 0 {
+			origW, origH = win.Width, win.Height
+		}
+		if (origW >= origH) != (win.Width >= win.Height) {
+			return
+		}
+		sx := win.Width / origW
+		sy := win.Height / origH
+		targetX := snap.origin.rect.X * sx
+		targetY := snap.origin.rect.Y * sy
+		targetW := snap.origin.rect.W * sx
+		targetH := snap.origin.rect.H * sy
+		targetThumbH := snap.thumbH * sy
+		if targetThumbH <= 0 || targetThumbH > targetH {
+			targetThumbH = targetH
+		}
+		targetR := snap.origin.radius
+		if targetR <= 0 {
+			targetR = 14
+		}
+
+		// Single Apple spring progress (0 -> 1) on mygo's animation clock drives
+		// geometry, corner radius, artwork framing, and crossfade in lockstep.
+		p := ui.NewAnimated(float32(0), ui.Animation{
+			Spring: ui.SpringOptions{
+				Duration:  360 * time.Millisecond,
+				Bounce:    0.02,
+				Precision: 0.001,
+			},
+		})
+		p.Set(1)
+
+		// Unhide the real card underneath only once the flying card is practically
+		// pixel-aligned on its slot (p >= 0.980) so there is zero double-edge ghosting.
+		ui.Watch(func() bool { return p.Get() >= 0.980 }, func(docking, _ bool) {
+			if docking && w.detailReturningTag.Peek() == snap.tag {
+				w.detailReturningTag.Set("")
+			}
+		})
+		// Release snapshot bitmap references once the spring settles.
+		ui.Watch(p.Settled, func(settled, _ bool) {
+			if !settled {
+				return
+			}
+			if w.detailReturningTag.Peek() == snap.tag {
+				w.detailReturningTag.Set("")
+			}
+			if w.detailReturnFlight.Peek() == snap {
+				w.detailReturnFlight.Set(nil)
+			}
+		})
+
+		lerp := func(a, b, t float32) float32 { return a + (b-a)*t }
+		clamp01 := func(v float32) float32 { return max(float32(0), min(float32(1), v)) }
+
+		backdropSig := ui.NewSignal(artworkSlot{bmp: snap.backdropBmp})
+
+		ui.Show(func() bool { return p.Get() < 0.996 }, func() {
+			ui.Box().
+				Role(ui.RoleNone).
+				Label("Detail Card Return Flight").
+				PassThrough(true).
+				Style(
+					s.Position(s.Absolute),
+					s.ZIndex(3),
+					s.Overflow(s.Clip),
+					s.Dynamic(func() s.Attr {
+						sc := colors()
+						safe := viewportSafeArea()
+						t := p.Get()
+						tc := clamp01(t)
+
+						startX := -safe.Left + snap.startX
+						startY := -safe.Top
+						startW := win.Width + safe.Left + safe.Right
+						startH := win.Height + safe.Top + safe.Bottom
+
+						x := lerp(startX, targetX, t)
+						y := lerp(startY, targetY, t)
+						cw := max(float32(16), lerp(startW, targetW, t))
+						ch := max(float32(16), lerp(startH, targetH, t))
+						r := lerp(0, targetR, clamp01(tc*1.35))
+
+						// Stay 100% solid throughout the flight; dissolve only over the final
+						// pixel-aligned docking tail (0.984..0.996) once the real card is unhidden.
+						op := float32(1)
+						if tc > 0.984 {
+							op = clamp01(1 - (tc-0.984)/0.012)
+						}
+
+						attrs := []s.Attr{
+							s.Left(x),
+							s.Top(y),
+							s.Width(cw),
+							s.Height(ch),
+							s.Background(sc.Canvas),
+							s.Radius(r),
+							s.Opacity(op),
+						}
+						// Airborne card border & elevation shadow peaking mid-flight, softening to 0 on landing.
+						air := float32(math.Sin(float64(tc) * math.Pi))
+						if air > 0.02 {
+							borderCol := s.RGBA(255, 255, 255, 0.14*air)
+							shadowCol := s.RGBA(0, 0, 0, 0.34*air)
+							if !sc.Dark {
+								borderCol = s.RGBA(15, 23, 42, 0.08*air)
+								shadowCol = s.RGBA(15, 23, 42, 0.20*air)
+							}
+							attrs = append(attrs,
+								s.BorderWidth(1),
+								s.BorderColor(borderCol),
+								s.Shadow(s.BoxShadow{Y: 16 * air, Blur: 36 * air, Color: shadowCol}),
+							)
+						}
+						return s.Of(attrs...)
+					}),
+				).Children(func() {
+				// Artwork stage smoothly shrinking from Hero backdrop height back to exact card thumbnail height.
+				ui.Box().
+					Role(ui.RoleNone).
+					PassThrough(true).
+					Style(
+						s.Position(s.Absolute),
+						s.Top(0),
+						s.Left(0),
+						s.Right(0),
+						s.ZIndex(0),
+						s.Overflow(s.Clip),
+						s.Dynamic(func() s.Attr {
+							safe := viewportSafeArea()
+							t := p.Get()
+							artH := max(float32(16), lerp(snap.startArtH+safe.Top, targetThumbH, t))
+							r := lerp(0, min(float32(12), targetR), clamp01(t*1.25))
+							return s.Of(s.Height(artH), s.Radius(r))
+						}),
+					).Children(func() {
+					// Base card artwork revealed cleanly as the Hero backdrop fades out.
+					if snap.cardArtBmp != nil {
+						ui.Image(snap.cardArtBmp).
+							Fit(ui.Cover).
+							Style(s.Position(s.Absolute), s.Insets(0), s.ZIndex(0))
+					}
+					// Hero backdrop fading out smoothly back into the card artwork.
+					if snap.backdropBmp != nil && (snap.cardArtBmp == nil || snap.backdropBmp != snap.cardArtBmp || snap.ambientFallback) {
+						renderBackdropArtImage(backdropSig, snap.ambientFallback, 1.0, func() float32 {
+							return clamp01(1 - p.Get()*1.45)
+						})
+					}
+					// Oklab scrims dissolving away as the card returns to its crisp poster look.
+					ui.Box().
+						Role(ui.RoleNone).
+						PassThrough(true).
+						Style(
+							s.Position(s.Absolute),
+							s.Insets(0),
+							s.ZIndex(2),
+							s.Dynamic(func() s.Attr {
+								return s.Opacity(clamp01(1 - p.Get()*1.35))
+							}),
+						).Children(func() {
+						w.renderBackdropScrims(colors, func() bool { return snap.ambientFallback })
+					})
+				})
+
+				// Card title/subtitle footer reappearing smoothly in the second half of the flight
+				// so the landing card matches the Browse grid card pixel-for-pixel.
+				if snap.title != "" && targetH > targetThumbH+12 {
+					ui.Column().
+						Role(ui.RoleNone).
+						PassThrough(true).
+						Style(
+							s.Position(s.Absolute),
+							s.Left(0),
+							s.Right(0),
+							s.Bottom(0),
+							s.ZIndex(1),
+							s.Padding(6, 2, 2, 2),
+							s.Gap(2),
+							s.Dynamic(func() s.Attr {
+								return s.Opacity(clamp01((p.Get() - 0.55) / 0.32))
+							}),
+						).Children(func() {
+						ui.Text(snap.title).
+							Role(ui.RoleNone).
+							Style(
+								s.FontSize(13.5),
+								s.FontWeight(s.Semibold),
+								s.SingleLine(true),
+								s.Ellipsis("…"),
+								s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+							)
+						if snap.sub != "" {
+							ui.Text(snap.sub).
+								Role(ui.RoleNone).
+								Style(
+									s.FontSize(11.5),
+									s.FontWeight(s.Medium),
+									s.SingleLine(true),
+									s.Ellipsis("…"),
+									s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+								)
+						}
+					})
+				}
+			})
+		})
+	})
+}
+
+// renderDetailCardBackdropLayer renders the ZIndex(3) 100% opaque expanding whole-card
+// surface behind Detail typography (ZIndex 4) and Sidebar Rail (ZIndex 5). When opened
+// from a media card, the entire rounded card surface expands out of the clicked card's
+// exact bounds via Match with 1:1 artwork framing, crisp rounded corners (16 -> 0), and
+// floating elevation shadow; when opened directly without a card, it provides the clean
+// full-bleed Detail canvas and backdrop stage.
+func (w *WelcomeWindow) renderDetailCardBackdropLayer(
 	viewCtx context.Context,
 	isImmersiveDetail func() bool,
 	colors func() studio.Colors,
 ) {
-	useCardHeroMorph := func() bool {
-		return isImmersiveDetail() && w.detailCoverTag.Get() != ""
-	}
-
-	ui.Show(useCardHeroMorph, func() {
+	ui.Show(isImmersiveDetail, func() {
 		tag := w.detailCoverTag.Peek()
-		did := w.detailID.Peek()
-		resolveMorphKeys := func(seasonNum int) (backdropKey, posterKey string) {
-			if did != "" && w.deps.Library != nil {
-				if det, ok := w.deps.Library.GetDetail(did); ok && det != nil {
-					view, _ := effectiveDetailForSeason(det, seasonNum)
-					return view.BackdropKey, view.PosterKey
+		fromCard := tag != ""
+		var (
+			morphRadius   *ui.Animated
+			airborneAlpha *ui.Animated
+		)
+		surfaceAttrs := []s.Attr{
+			s.Position(s.Absolute),
+			s.ZIndex(3),
+			s.Overflow(s.Clip),
+		}
+		if fromCard {
+			morphRadius = ui.NewAnimated(float32(16), ui.Animation{
+				Duration: 340 * time.Millisecond,
+				Delay:    70 * time.Millisecond,
+				Ease:     ui.CubicBezier(0.32, 0.72, 0, 1),
+			})
+			morphRadius.Set(0)
+			airborneAlpha = ui.NewAnimated(float32(1), ui.Animation{
+				Duration: 340 * time.Millisecond,
+				Delay:    50 * time.Millisecond,
+				Ease:     ui.CubicBezier(0.32, 0.72, 0, 1),
+			})
+			airborneAlpha.Set(0)
+			hasOrigin := !w.detailCardOrigin.captured.IsZero()
+			surfaceAttrs = append(surfaceAttrs,
+				ui.Animate(detailCardExpandTransition(tag, w.detailActiveMatchSeq, hasOrigin)),
+				s.Exit(s.Opacity(0), s.Scale(0.955), s.Y(14), s.Radius(20)),
+			)
+		} else {
+			surfaceAttrs = append(surfaceAttrs,
+				ui.Animate(backdropStageTransition),
+				s.Enter(s.Opacity(0)),
+				s.Exit(s.Opacity(0)),
+			)
+		}
+		surfaceAttrs = append(surfaceAttrs, s.Dynamic(func() s.Attr {
+			sc := colors()
+			safe := viewportSafeArea()
+			dragX := w.detailSwipeDragX.Get()
+			r := float32(0)
+			if morphRadius != nil {
+				r = morphRadius.Get()
+			}
+			if dragX > 0 {
+				r = max(r, min(dragX*0.18, 28))
+			}
+			attrs := []s.Attr{
+				s.Top(-safe.Top),
+				s.Left(-safe.Left),
+				s.Right(-safe.Right),
+				s.Bottom(-safe.Bottom),
+				s.Background(sc.Canvas),
+				s.Radius(r),
+				s.X(dragX),
+			}
+			if airborneAlpha != nil && dragX <= 0 {
+				if air := airborneAlpha.Get(); air > 0.01 {
+					borderCol := s.RGBA(255, 255, 255, 0.14*air)
+					shadowCol := s.RGBA(0, 0, 0, 0.36*air)
+					if !sc.Dark {
+						borderCol = s.RGBA(15, 23, 42, 0.08*air)
+						shadowCol = s.RGBA(15, 23, 42, 0.22*air)
+					}
+					attrs = append(attrs,
+						s.BorderWidth(1),
+						s.BorderColor(borderCol),
+						s.Shadow(s.BoxShadow{Y: 18, Blur: 44, Color: shadowCol}),
+					)
 				}
 			}
-			return "", ""
-		}
-		initialBackdropKey, posterKey := resolveMorphKeys(w.detailSeason.Peek())
+			if w.detailSwipeDragging.Get() {
+				attrs = append(attrs, ui.Animate(nil))
+			}
+			return s.Of(attrs...)
+		}))
 
-		// Base poster bitmap matches the clicked card pixel-for-pixel at t=0.
-		var posterBmp *ui.Bitmap
-		if posterKey != "" {
-			posterBmp, _ = w.peekPoster("art:" + posterKey)
+		label := "Welcome Detail Backdrop Surface"
+		if fromCard {
+			label = "Detail Cover Hero Morph"
+		}
+		ui.Box().
+			Role(ui.RoleNone).
+			Label(label).
+			PassThrough(true).
+			Style(surfaceAttrs...).Children(func() {
+			w.renderDetailBackdropInStage(viewCtx, fromCard, colors)
+		})
+	})
+}
+
+// renderDetailBackdropInStage renders the full-bleed Detail backdrop + Oklab scrims
+// directly inside the unified Welcome Detail Stage container. When expanding from a
+// clicked card (fromCard == true), the artwork container smoothly morphs its height
+// from the clicked card's exact thumbnail height (1:1 aspect match, zero crop jump)
+// to welcomeBackdropStageHeight while crossfading into the destination backdrop & scrims.
+func (w *WelcomeWindow) renderDetailBackdropInStage(
+	viewCtx context.Context,
+	fromCard bool,
+	colors func() studio.Colors,
+) {
+	did := w.detailID.Peek()
+	tag := w.detailCoverTag.Peek()
+	var (
+		cardArtBmp      *ui.Bitmap
+		artHeightAnim   *ui.Animated
+		backdropAlpha   *ui.Animated
+		scrimAlpha      *ui.Animated
+		cardFooterAlpha *ui.Animated
+		cardTitle       string
+		cardSub         string
+	)
+	if fromCard {
+		cardTitle = w.detailCardTitle
+		cardSub = w.detailCardSub
+		var initialBackdropKey, initialPosterKey string
+		var initialAmbient bool
+		if did != "" && w.deps.Library != nil {
+			if det, ok := w.cachedDetail(w.dataRev.Peek(), did); ok && det != nil {
+				view, _ := effectiveDetailForSeason(det, w.detailSeason.Peek())
+				initialBackdropKey = view.BackdropKey
+				initialPosterKey = view.PosterKey
+				initialAmbient = detailUsesPosterBackdropFallback(view)
+				if cardTitle == "" {
+					cardTitle = view.Title
+				}
+			}
+		}
+		if strings.HasPrefix(tag, "video:") && initialBackdropKey != "" {
+			cardArtBmp, _ = w.peekPoster("art:" + initialBackdropKey)
+		}
+		if cardArtBmp == nil && initialPosterKey != "" {
+			cardArtBmp, _ = w.peekPoster("art:" + initialPosterKey)
+		}
+		if cardArtBmp == nil && initialBackdropKey != "" {
+			cardArtBmp, _ = w.peekPoster("art:" + initialBackdropKey)
 		}
 
+		startThumbH := w.detailCardThumbH
+		targetH := welcomeBackdropStageHeight
+		if startThumbH > 20 && startThumbH < targetH {
+			artHeightAnim = ui.NewAnimated(startThumbH, ui.Animation{
+				Spring: ui.SpringOptions{
+					Duration:  400 * time.Millisecond,
+					Bounce:    0.03,
+					Precision: 0.004,
+				},
+			})
+			artHeightAnim.Set(targetH)
+		}
+
+		backdropAlpha = ui.NewAnimated(float32(0), ui.Animation{
+			Duration: 260 * time.Millisecond,
+			Delay:    70 * time.Millisecond,
+			Ease:     ui.CubicBezier(0.32, 0.72, 0, 1),
+		})
 		initialArtKey := initialBackdropKey
 		if initialArtKey == "" {
-			initialArtKey = posterKey
+			initialArtKey = initialPosterKey
 		}
-		initialArtBmp, _ := w.peekHeroPoster(initialArtKey)
-
-		// Animate corner radius (14 -> 0) with a slight hold early in the expansion
-		// so the rising card keeps soft rounded corners while detached from the window edges.
-		morphRadius := ui.NewAnimated(float32(14), ui.Animation{
-			Duration: 360 * time.Millisecond,
-			Delay:    80 * time.Millisecond,
-			Ease:     ui.CubicBezier(0.32, 0.72, 0, 1),
-		})
-		morphRadius.Set(0)
-
-		// Fade the widescreen backdrop in over the source poster on the same fluid non-linear curve.
-		backdropAlpha := ui.NewAnimated(float32(0), ui.Animation{
-			Duration: 340 * time.Millisecond,
-			Delay:    60 * time.Millisecond,
-			Ease:     ui.CubicBezier(0.32, 0.72, 0, 1),
-		})
-		if posterBmp == nil || initialArtKey == posterKey {
+		if cardArtBmp == nil || (!initialAmbient && initialArtKey == initialPosterKey) {
 			backdropAlpha.Jump(1)
-		} else if initialArtBmp != nil {
+		} else {
 			backdropAlpha.Set(1)
 		}
 
-		// Start canvas-blending scrims immediately (0.22 -> 1.0) so the expanding cover's
-		// left and bottom edges softly dissolve into the canvas from the very first frame
-		// instead of floating as a sharp-edged rectangle over the dark background.
-		scrimAlpha := ui.NewAnimated(float32(0.22), ui.Animation{
-			Duration: 380 * time.Millisecond,
+		scrimAlpha = ui.NewAnimated(float32(0.08), ui.Animation{
+			Duration: 260 * time.Millisecond,
+			Delay:    55 * time.Millisecond,
 			Ease:     ui.CubicBezier(0.32, 0.72, 0, 1),
 		})
 		scrimAlpha.Set(1)
 
-		// Subtle elevation shadow while detached from the edges, fading out as it settles full-bleed.
-		shadowAlpha := ui.NewAnimated(float32(0.42), ui.Animation{
-			Duration: 360 * time.Millisecond,
-			Delay:    60 * time.Millisecond,
+		cardFooterAlpha = ui.NewAnimated(float32(1), ui.Animation{
+			Duration: 90 * time.Millisecond,
 			Ease:     ui.CubicBezier(0.32, 0.72, 0, 1),
 		})
-		shadowAlpha.Set(0)
+		cardFooterAlpha.Set(0)
+	}
 
-		resolveActiveArtKey := func() string {
-			_ = w.dataRev.Get()
-			bk, pk := resolveMorphKeys(w.detailSeason.Get())
-			if bk != "" {
-				return bk
-			}
-			return pk
+	detailAmbientTitleMemo := ui.NewMemo(func() string {
+		rev := w.dataRev.Get()
+		curID := w.detailID.Get()
+		if curID == "" || w.deps.Library == nil {
+			return ""
 		}
+		det, ok := w.cachedDetail(rev, curID)
+		if !ok || det == nil {
+			return ""
+		}
+		view, _ := effectiveDetailForSeason(det, w.detailSeason.Get())
+		return view.Title
+	})
 
-		// Direct child of ui.Show so Match expansion and Exit fade fire reliably.
-		ui.Box().
-			Role(ui.RoleNone).
-			Label("Detail Cover Hero Morph").
-			PassThrough(true).
-			Style(
-				s.Position(s.Absolute),
-				s.Top(0),
-				s.Left(0),
-				s.Right(0),
-				s.Height(620),
-				s.ZIndex(3),
-				s.Overflow(s.Clip),
-				ui.Animate(heroCoverMatchTransition(tag)),
-				s.Exit(s.Opacity(0)),
-				s.Dynamic(func() s.Attr {
-					r := morphRadius.Get()
-					sh := shadowAlpha.Get()
-					scrollY := w.scrollFor("detail").Y()
-					y := float32(0)
-					if scrollY > 0 {
-						y = -scrollY * 0.55
+	activeTargetMemo := ui.NewMemo(func() detailMorphBackdropTarget {
+		rev := w.dataRev.Get()
+		curID := w.detailID.Get()
+		if curID == "" || w.deps.Library == nil {
+			return detailMorphBackdropTarget{}
+		}
+		det, ok := w.cachedDetail(rev, curID)
+		if !ok || det == nil {
+			return detailMorphBackdropTarget{}
+		}
+		view, _ := effectiveDetailForSeason(det, w.detailSeason.Get())
+		artKey := view.BackdropKey
+		if artKey == "" {
+			artKey = view.PosterKey
+		}
+		return detailMorphBackdropTarget{
+			artKey:          artKey,
+			ambientFallback: detailUsesPosterBackdropFallback(view),
+		}
+	})
+	resolveActiveTarget := activeTargetMemo.Get
+
+	ui.Box().
+		Role(ui.RoleNone).
+		Label("Welcome Detail Backdrop").
+		PassThrough(true).
+		Style(
+			s.Position(s.Absolute),
+			s.Top(0),
+			s.Left(0),
+			s.Right(0),
+			s.ZIndex(0),
+			s.Overflow(s.Clip),
+			s.Dynamic(func() s.Attr {
+				safe := viewportSafeArea()
+				scrollY := w.scrollFor("detail").Y()
+				y := float32(0)
+				if scrollY > 0 {
+					y = -scrollY * 0.55
+				}
+				h := welcomeBackdropStageHeight + safe.Top
+				if artHeightAnim != nil {
+					if animH := artHeightAnim.Get(); animH < h-0.5 {
+						h = animH
 					}
-					if sh > 0.01 {
-						return s.Of(
-							s.Radius(r),
-							s.Y(y),
-							s.Shadow(s.BoxShadow{Y: 18, Blur: 48, Color: s.RGBA(0, 0, 0, sh)}),
-						)
-					}
-					return s.Of(s.Radius(r), s.Y(y))
-				}),
-			).Children(func() {
-			// Base layer: immediate clicked poster so t=0 matches the card without flash.
-			if posterBmp != nil {
-				ui.Image(posterBmp).
+				}
+				return s.Of(
+					s.Height(h),
+					s.Y(y),
+				)
+			}),
+		).Children(func() {
+		// Ambient radial glow fallback beneath artwork so transitions never flash flat.
+		renderCinemaAmbientBackdrop(detailAmbientTitleMemo.Get, colors)
+
+		// Base card artwork: matches clicked card 1:1 at t=0 (zero zoom crop jump),
+		// unmounts once destination backdrop settles at 100% opacity.
+		if cardArtBmp != nil && backdropAlpha != nil {
+			ui.Show(func() bool { return backdropAlpha.Get() < 0.999 }, func() {
+				ui.Image(cardArtBmp).
 					Fit(ui.Cover).
 					Style(s.Position(s.Absolute), s.Insets(0), s.ZIndex(0))
-			}
-			// Top layer: crisp widescreen backdrop smoothly crossfading in as the cover widens
-			// and crossfading again whenever the active season changes.
-			ui.DynamicOn(resolveActiveArtKey, func(artKey string) {
-				if artKey == "" {
-					return
-				}
-				artBmp, artResolved := w.peekHeroPoster(artKey)
-				artSig := ui.NewSignal(artBmp)
-				if artBmp != nil {
-					backdropAlpha.Set(1)
-				}
-				if !artResolved {
-					disposed := false
-					ui.OnCleanup(func() { disposed = true })
-					w.requestHeroArtwork(viewCtx, artKey, func(bmp *ui.Bitmap) {
-						w.poster.post(func() {
-							if !disposed && bmp != nil {
-								artSig.Set(bmp)
-								backdropAlpha.Set(1)
-							}
-						})
-					})
-				}
-				ui.Show(func() bool { return artSig.Get() != nil }, func() {
-					ui.Image(func() ui.ImageSource { return artSig.Get() }).
-						Fit(ui.Cover).
-						Style(
-							s.Position(s.Absolute),
-							s.Insets(0),
-							s.ZIndex(1),
-							ui.Animate(backdropStageTransition),
-							s.Enter(s.Opacity(0), s.Scale(1.04)),
-							s.Exit(s.Opacity(0), s.Scale(0.985)),
-							s.Dynamic(func() s.Attr {
-								return s.Opacity(backdropAlpha.Get())
-							}),
-						)
-				})
 			})
-			// In-box Oklab scrims: dissolve the cover edges into the canvas without ever
-			// cutting across the rising card with an external Y=620 horizontal seam.
-			ui.Box().
+		}
+
+		// Artwork layer: crisp widescreen backdrop or ultra-fast two-pass mipmap ambient wash.
+		ui.DynamicOn(resolveActiveTarget, func(target detailMorphBackdropTarget) {
+			if target.artKey == "" {
+				return
+			}
+			artSig := w.loadHeroArtwork(viewCtx, target.artKey, true)
+			renderBackdropLoading(artSig, colors)
+			var dynAlpha func() float32
+			if backdropAlpha != nil {
+				ui.Watch(func() bool { return artSig.Get().Ready() }, func(ready, _ bool) {
+					if ready {
+						backdropAlpha.Set(1)
+					}
+				})
+				dynAlpha = backdropAlpha.Get
+			}
+			renderBackdropArtImage(artSig, target.ambientFallback, 1.03, dynAlpha)
+		})
+
+		// Oklab scrims dissolving the backdrop cleanly into the Detail Stage canvas.
+		scrimAttrs := []s.Attr{
+			s.Position(s.Absolute),
+			s.Insets(0),
+			s.ZIndex(2),
+		}
+		if scrimAlpha != nil {
+			scrimAttrs = append(scrimAttrs, s.Dynamic(func() s.Attr {
+				return s.Opacity(scrimAlpha.Get())
+			}))
+		}
+		ui.Box().
+			Role(ui.RoleNone).
+			PassThrough(true).
+			Style(scrimAttrs...).Children(func() {
+			w.renderBackdropScrims(colors, func() bool {
+				return resolveActiveTarget().ambientFallback
+			})
+		})
+	})
+
+	// Brief card title/meta footer visible only during the first ~90ms while the card
+	// lifts off its slot, fading out completely before Detail typography enters at 85ms.
+	if fromCard && cardTitle != "" && cardFooterAlpha != nil {
+		ui.Show(func() bool { return cardFooterAlpha.Get() > 0.01 }, func() {
+			ui.Column().
 				Role(ui.RoleNone).
 				PassThrough(true).
 				Style(
 					s.Position(s.Absolute),
-					s.Insets(0),
-					s.ZIndex(2),
+					s.Left(0),
+					s.Right(0),
+					s.Bottom(0),
+					s.ZIndex(0),
+					s.Padding(6, 2, 2, 2),
+					s.Gap(2),
 					s.Dynamic(func() s.Attr {
-						return s.Opacity(scrimAlpha.Get())
+						return s.Opacity(cardFooterAlpha.Get())
 					}),
 				).Children(func() {
-				w.renderBackdropScrims(colors)
+				ui.Text(cardTitle).
+					Role(ui.RoleNone).
+					Style(
+						s.FontSize(13.5),
+						s.FontWeight(s.Semibold),
+						s.SingleLine(true),
+						s.Ellipsis("…"),
+						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+					)
+				if cardSub != "" {
+					ui.Text(cardSub).
+						Role(ui.RoleNone).
+						Style(
+							s.FontSize(11.5),
+							s.FontWeight(s.Medium),
+							s.SingleLine(true),
+							s.Ellipsis("…"),
+							s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+						)
+				}
 			})
 		})
-	})
+	}
+}
+
+func (w *WelcomeWindow) isMobileDetailPresentation() bool {
+	if w != nil && w.isBigScreen() {
+		return false
+	}
+	if w != nil && (w.goos == "ios" || w.goos == "android") {
+		return true
+	}
+	return platform.IsMobile() || isCompactLayout()
+}
+
+func (w *WelcomeWindow) isMobileDetailPresentationPeek() bool {
+	if w != nil && w.isBigScreenPeek() {
+		return false
+	}
+	if w != nil && (w.goos == "ios" || w.goos == "android") {
+		return true
+	}
+	return platform.IsMobile() || isCompactLayoutPeek()
+}
+
+func mobileDetailSlideDistance() float32 {
+	if vw := viewportWidthPeek(); vw > 0 {
+		return vw
+	}
+	return 402
+}
+
+func (w *WelcomeWindow) detailStageMotion(mobileSlide bool) (*ui.Transition, s.Attr, s.Attr) {
+	if w.detailCoverTag.Peek() != "" {
+		return &ui.Transition{
+				Animation: ui.Animation{
+					Duration: 260 * time.Millisecond,
+					Delay:    75 * time.Millisecond,
+					Ease:     ui.CubicBezier(0.22, 1, 0.36, 1),
+					Oklab:    true,
+				},
+				ExitDuration: 95 * time.Millisecond,
+				ExitEase:     ui.CubicBezier(0.32, 0.72, 0, 1),
+				ExitDelay:    -1,
+				Opacity:      true,
+				Pose:         true,
+			},
+			s.Enter(s.Y(22)),
+			s.Exit(s.Opacity(0), s.Y(8), s.Scale(0.97))
+	}
+	if mobileSlide {
+		slideW := mobileDetailSlideDistance()
+		return mobileDetailStageTransition,
+			s.Enter(s.X(slideW), s.Opacity(0.92)),
+			s.Exit(s.X(slideW), s.Opacity(0.88))
+	}
+	return detailStageTransition,
+		s.Enter(s.Opacity(0), s.Y(36)),
+		s.Exit(s.Opacity(0), s.Y(16))
 }
 
 func (w *WelcomeWindow) renderDetailFloatingHeader(titleBar ui.Reader[ui.TitleBar], colors func() studio.Colors) {
@@ -3824,9 +5226,19 @@ func (w *WelcomeWindow) renderDetailFloatingHeader(titleBar ui.Reader[ui.TitleBa
 		return titleBar.Get()
 	}
 
+	mobileSlide := w.isMobileDetailPresentationPeek()
 	headerTr := detailHeaderTransition
+	enterAttr := s.Enter(s.Opacity(0), s.Y(-8))
+	exitAttr := s.Exit(s.Opacity(0), s.Y(-6))
 	if w.detailCoverTag.Peek() != "" {
 		headerTr = detailHeaderAfterMorphTransition
+		enterAttr = s.Enter(s.Opacity(0), s.Y(-6), s.Scale(0.96))
+		exitAttr = s.Exit(s.Opacity(0), s.Y(-4))
+	} else if mobileSlide {
+		slideW := mobileDetailSlideDistance()
+		headerTr = mobileDetailStageTransition
+		enterAttr = s.Enter(s.X(slideW), s.Opacity(0))
+		exitAttr = s.Exit(s.X(slideW), s.Opacity(0))
 	}
 
 	ui.Row().
@@ -3835,52 +5247,92 @@ func (w *WelcomeWindow) renderDetailFloatingHeader(titleBar ui.Reader[ui.TitleBa
 		Style(
 			s.Position(s.Absolute),
 			s.Top(0),
-			s.Right(0),
 			s.ZIndex(12),
 			s.Align(s.Center),
 			s.Gap(10),
 			ui.Animate(headerTr),
-			s.Enter(s.Opacity(0), s.Y(-8)),
-			s.Exit(s.Opacity(0), s.Y(-6)),
+			enterAttr,
+			exitAttr,
 			s.Dynamic(func() s.Attr {
 				b := readTB()
-				left := currentRailWidth()
+				safe := viewportSafeArea()
+				dockL, dockR := nativeDockEdgeInsets()
+				left := currentRailLeftOffset()
+				right := currentRailRightOffset()
+				if isNativeTabUIContext() {
+					left = -safe.Left
+					right = -safe.Right
+				}
+				safeTop := safe.Top
 				customCtrl := w.useCustomWindowControls()
+				dragX := w.detailSwipeDragX.Get()
+				var posAttrs []s.Attr
 				if isCompactLayout() {
 					topPad := compactHeaderTopPad(b)
-					padX := currentPagePadX()
-					rightPad := compactHeaderRightPad(b, topPad, padX)
 					if customCtrl {
 						topPad = 10
-						rightPad = 12
 					}
-					return s.Of(
+					occL, occR := reservedTopOcclusionInsets(viewportWidth(), safeTop+topPad)
+					padX := currentPagePadX()
+					leftPad := max(padX, occL) + dockL
+					rightPad := max(compactHeaderRightPad(b, topPad, padX), occR) + dockR
+					if customCtrl {
+						rightPad = max(float32(12), occR) + dockR
+					}
+					posAttrs = append(posAttrs,
 						s.Left(left),
-						s.Height(topPad+36+14),
-						s.Padding(topPad, rightPad, 14, padX),
+						s.Right(right),
+						s.Height(topPad+44+12),
+						s.Padding(topPad, rightPad, 12, leftPad),
+					)
+				} else {
+					padX := currentPagePadX()
+					tk := w.layoutTokens()
+					baseTop := PagePadX
+					if !tk.BigScreen && (platform.IsMobile() || isMobileShortLandscape() || isNativeTabUIContext()) {
+						baseTop = 20
+					}
+					topPad, rightPad := studio.HeaderChromeInsets(b, customCtrl, baseTop, padX)
+					rowH := float32(36)
+					bottomPad := HeaderBarGap
+					if platform.IsMobile() && !tk.BigScreen {
+						rowH = 44
+					}
+					if tk.BigScreen {
+						rowH = tk.Chrome.HeaderHeight
+						topPad = max(topPad, tk.Space.OverscanPadY)
+						bottomPad = topPad
+					} else if !platform.IsMobile() && !isMobileShortLandscape() && !isNativeTabUIContext() {
+						topPad, rowH = studio.EmbeddedRailHeaderMetrics(b, customCtrl)
+						if isRightAlignedRail() && b.Right > 0 && !customCtrl {
+							topPad = sidebarRailTopSpacerFor(b, true, false)
+						}
+						bottomPad = topPad
+					}
+					occL, occR := reservedTopOcclusionInsets(viewportWidth(), safeTop+topPad)
+					leftPad := max(padX, occL) + dockL
+					rightPad = max(rightPad, occR) + dockR
+					headerH := topPad + rowH + bottomPad
+					posAttrs = append(posAttrs,
+						s.Left(left),
+						s.Right(right),
+						s.Height(headerH),
+						s.Padding(topPad, rightPad, bottomPad, leftPad),
 					)
 				}
-				topPad, rightPad := studio.HeaderChromeInsets(b, customCtrl, PagePadX, PagePadX)
-				rowH := float32(36)
-				if customCtrl {
-					rowH = HeaderRowH
+				posAttrs = append(posAttrs, s.X(dragX))
+				if w.detailSwipeDragging.Get() {
+					posAttrs = append(posAttrs, ui.Animate(nil))
 				}
-				headerH := topPad + rowH + HeaderBarGap
-				return s.Of(
-					s.Left(left),
-					s.Height(headerH),
-					s.Padding(topPad, rightPad, HeaderBarGap, PagePadX),
-				)
+				return s.Of(posAttrs...)
 			}),
 		).Children(func() {
 		ui.ButtonBase().
+			FocusRing(false).
 			Label(i18n.T("welcome.action.back")).
 			Tooltip(i18n.T("welcome.action.back")).
 			OnClick(func() { _ = w.NavigateBack() }).
 			Style(
-				s.Width(36),
-				s.Height(36),
-				s.Radius(18),
 				s.BorderWidth(1),
 				s.Align(s.Center),
 				s.Justify(s.Center),
@@ -3889,17 +5341,23 @@ func (w *WelcomeWindow) renderDetailFloatingHeader(titleBar ui.Reader[ui.TitleBa
 				ui.Animate(studio.RowTransition),
 				s.Pressed(s.Scale(0.94)),
 				s.Dynamic(func() s.Attr {
+					sc := colors()
+					tk := w.layoutTokens()
+					sz := headerControlHeight(tk)
+					dim := s.Of(s.Width(sz), s.Height(sz), s.Radius(sz/2))
 					scrolled := w.scrollFor("detail").Y() > 36
-					if colors().Dark {
+					if sc.Dark {
 						bg := s.RGBA(255, 255, 255, 0.12)
 						if scrolled {
 							bg = s.RGBA(18, 20, 26, 0.88)
 						}
 						return s.Of(
+							dim,
 							s.Background(bg),
 							s.BorderColor(s.RGBA(255, 255, 255, 0.22)),
 							s.Shadow(s.BoxShadow{Y: 2, Blur: 12, Color: s.RGBA(0, 0, 0, 0.36)}),
 							s.Hover(s.Background(s.RGBA(32, 36, 46, 0.92)), s.BorderColor(s.RGBA(255, 255, 255, 0.36))),
+							bigScreenFocusPillAttr(sc, tk),
 						)
 					}
 					bg := s.RGBA(255, 255, 255, 0.84)
@@ -3907,18 +5365,26 @@ func (w *WelcomeWindow) renderDetailFloatingHeader(titleBar ui.Reader[ui.TitleBa
 						bg = s.RGBA(255, 255, 255, 0.96)
 					}
 					return s.Of(
+						dim,
 						s.Background(bg),
 						s.BorderColor(s.RGBA(15, 23, 42, 0.14)),
 						s.Shadow(s.BoxShadow{Y: 2, Blur: 10, Color: s.RGBA(15, 23, 42, 0.10)}),
 						s.Hover(s.Background(s.Hex("#FFFFFF")), s.BorderColor(s.RGBA(15, 23, 42, 0.24))),
+						bigScreenFocusPillAttr(sc, tk),
 					)
 				}),
 			).Children(func() {
-			welcomeLineIcon("chevron-left", 17, 2.0, func(dark bool) s.Color {
-				if dark {
-					return s.Hex("#FFFFFF")
+			ui.Dynamic(func() {
+				sz := float32(17)
+				if tk := w.layoutTokens(); tk.BigScreen {
+					sz = tk.Chrome.CircleBtnIcon
 				}
-				return s.Hex("#111827")
+				welcomeLineIcon("chevron-left", sz, 2.0, func(dark bool) s.Color {
+					if dark {
+						return s.Hex("#FFFFFF")
+					}
+					return s.Hex("#111827")
+				})
 			})
 		})
 
@@ -3931,15 +5397,12 @@ func (w *WelcomeWindow) renderDetailFloatingHeader(titleBar ui.Reader[ui.TitleBa
 
 func (w *WelcomeWindow) headerActionBtn(label, iconName string, onClick func(), colors func() studio.Colors) {
 	ui.ButtonBase().
+		FocusRing(false).
 		Label(label).
 		OnClick(onClick).
 		Style(
-			s.Height(36),
-			s.MinHeight(36),
-			s.Padding(0, 12),
-			s.Radius(18),
 			s.BorderWidth(0),
-			s.Gap(6),
+			s.Gap(8),
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.NoShrink(true),
@@ -3947,17 +5410,39 @@ func (w *WelcomeWindow) headerActionBtn(label, iconName string, onClick func(), 
 			ui.Animate(studio.RowTransition),
 			s.Dynamic(func() s.Attr {
 				sc := colors()
+				tk := w.layoutTokens()
+				h := tk.Chrome.CircleBtnSize
+				padX := float32(12)
+				if tk.BigScreen {
+					padX = 20
+				}
 				bg, hover, activeBg := studio.PillSurfaceColors(sc)
 				return s.Of(
+					s.Height(h),
+					s.MinHeight(h),
+					s.Padding(0, padX),
+					s.Radius(h/2),
 					s.Background(bg),
 					s.TextColor(sc.TextPrimary),
 					s.Hover(s.Background(hover)),
 					s.Focused(s.Background(activeBg), s.Scale(1.03)),
+					bigScreenFocusPillAttr(sc, tk),
 				)
 			}),
 		).Children(func() {
-		welcomeLineIcon(iconName, 13.5, 1.8, studio.PrimaryIconColor)
-		ui.Text(label).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.SingleLine(true))
+		ui.Dynamic(func() {
+			tk := w.layoutTokens()
+			iconSz := float32(13.5)
+			fs := float32(12.5)
+			weight := s.Medium
+			if tk.BigScreen {
+				iconSz = tk.Chrome.CircleBtnIcon
+				fs = tk.Type.Control
+				weight = s.Semibold
+			}
+			welcomeLineIcon(iconName, iconSz, 1.8, studio.PrimaryIconColor)
+			ui.Text(label).Style(s.FontSize(fs), s.FontWeight(weight), s.SingleLine(true))
+		})
 	})
 }
 
@@ -4036,6 +5521,7 @@ func (w *WelcomeWindow) renderSearchSupplementalGroups(
 ) {
 	// Group 2: Recent History
 	if len(recents) > 0 {
+		metadata := w.recentMetadata(recents)
 		ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 			w.sectionHeader(i18n.T("welcome.search.groupRecents"), len(recents), "", nil, colors)
 			studio.StudioCard("Search Recents Card", colors, s.Attr{}, func() {
@@ -4043,7 +5529,7 @@ func (w *WelcomeWindow) renderSearchSupplementalGroups(
 					if i > 0 {
 						w.cardDivider(colors)
 					}
-					w.recentListRow(entry, colors)
+					w.recentListRow(entry, metadata[entry.URL], colors)
 				}
 			})
 		})
@@ -4060,6 +5546,7 @@ func (w *WelcomeWindow) renderSearchSupplementalGroups(
 					}
 					entry := f
 					ui.ButtonBase().
+						FocusRing(false).
 						Label(entry.Name).
 						OnClick(func() {
 							if entry.IsDir {
@@ -4151,6 +5638,7 @@ func (w *WelcomeWindow) renderSearchSupplementalGroups(
 					}
 					it := item
 					ui.ButtonBase().
+						FocusRing(false).
 						Label(it.Title).
 						OnClick(func() {
 							if it.OnClick != nil {
@@ -4241,6 +5729,12 @@ func (w *WelcomeWindow) touchPosterLocked(key string, entry posterCacheEntry) {
 }
 
 func (w *WelcomeWindow) putPosterLocked(key string, bmp *ui.Bitmap) {
+	var retryAt time.Time
+	if bmp == nil {
+		// Suppress repeated failures during a redraw, but allow a later
+		// visit to pick up a newly cached image or a recovered connection.
+		retryAt = time.Now().Add(30 * time.Second)
+	}
 	if w.posterLRU == nil {
 		w.posterLRU = list.New()
 	}
@@ -4250,7 +5744,7 @@ func (w *WelcomeWindow) putPosterLocked(key string, bmp *ui.Bitmap) {
 	}
 	if existing, ok := w.posters[key]; ok {
 		existing.bmp = bmp
-		existing.failed = bmp == nil
+		existing.retryAt = retryAt
 		if existing.lruEl != nil {
 			w.posterLRU.MoveToFront(existing.lruEl)
 		} else {
@@ -4274,7 +5768,7 @@ func (w *WelcomeWindow) putPosterLocked(key string, bmp *ui.Bitmap) {
 		}
 	}
 	el := w.posterLRU.PushFront(key)
-	w.posters[key] = posterCacheEntry{bmp: bmp, failed: bmp == nil, lruEl: el}
+	w.posters[key] = posterCacheEntry{bmp: bmp, retryAt: retryAt, lruEl: el}
 }
 
 func (w *WelcomeWindow) peekPoster(key string) (*ui.Bitmap, bool) {
@@ -4283,12 +5777,16 @@ func (w *WelcomeWindow) peekPoster(key string) (*ui.Bitmap, bool) {
 	}
 	w.thumbMu.Lock()
 	defer w.thumbMu.Unlock()
+	return w.peekPosterLocked(key)
+}
+
+func (w *WelcomeWindow) peekPosterLocked(key string) (*ui.Bitmap, bool) {
 	entry, ok := w.posters[key]
-	if !ok {
+	if !ok || entry.bmp == nil && !time.Now().Before(entry.retryAt) {
 		return nil, false
 	}
 	w.touchPosterLocked(key, entry)
-	return entry.bmp, entry.bmp != nil || entry.failed
+	return entry.bmp, true
 }
 
 func (w *WelcomeWindow) dropPoster(key string) {
@@ -4357,33 +5855,42 @@ func (w *WelcomeWindow) peekHeroPoster(artKey string) (*ui.Bitmap, bool) {
 	if artKey == "" {
 		return nil, true
 	}
-	if bmp, resolved := w.peekPoster("hero:" + artKey); resolved {
-		return bmp, true
+	hero, resolved := w.peekPoster("hero:" + artKey)
+	if hero != nil {
+		return hero, true
 	}
 	if w.deps.HeroArtworkLoader == nil {
 		return w.peekPoster("art:" + artKey)
 	}
 	// Return card-level cached bitmap immediately as non-final preview if available, while still loading full original.
 	bmp, _ := w.peekPoster("art:" + artKey)
-	return bmp, false
+	return bmp, resolved
 }
 
 func (w *WelcomeWindow) requestHeroArtwork(ctx context.Context, artKey string, done func(*ui.Bitmap)) {
+	w.queueHeroArtwork(artKey, inFlightBitmapWaiter{ctx: ctx, done: done})
+}
+
+func (w *WelcomeWindow) queueHeroArtwork(artKey string, waiter inFlightBitmapWaiter) {
 	if artKey == "" {
 		return
 	}
-	if w.deps.HeroArtworkLoader != nil {
-		key := "hero:" + artKey
-		w.requestBitmap(ctx, key, func(ctx context.Context) (*ui.Bitmap, bool) {
-			return w.deps.HeroArtworkLoader(ctx, artKey)
-		}, done)
+	if w.deps.HeroArtworkLoader == nil {
+		w.requestArtwork(waiter.ctx, artKey, waiter.done)
 		return
 	}
-	w.requestArtwork(ctx, artKey, done)
+	w.queueBitmap("hero:"+artKey, func(ctx context.Context) (*ui.Bitmap, bool) {
+		return w.deps.HeroArtworkLoader(ctx, artKey)
+	}, waiter)
 }
 
 // A completed load calls done with nil when artwork is unavailable.
 func (w *WelcomeWindow) requestBitmap(ctx context.Context, key string, loader func(context.Context) (*ui.Bitmap, bool), done func(*ui.Bitmap)) {
+	w.queueBitmap(key, loader, inFlightBitmapWaiter{ctx: ctx, done: done})
+}
+
+func (w *WelcomeWindow) queueBitmap(key string, loader func(context.Context) (*ui.Bitmap, bool), waiter inFlightBitmapWaiter) {
+	ctx, done := waiter.ctx, waiter.done
 	if key == "" || loader == nil || done == nil {
 		return
 	}
@@ -4395,45 +5902,90 @@ func (w *WelcomeWindow) requestBitmap(ctx context.Context, key string, loader fu
 	}
 
 	w.thumbMu.Lock()
-	if cached, ok := w.posters[key]; ok {
-		w.touchPosterLocked(key, cached)
+	if cached, ok := w.peekPosterLocked(key); ok {
 		w.thumbMu.Unlock()
 		if ctx.Err() == nil {
-			done(cached.bmp)
+			done(cached)
 		}
 		return
 	}
-	waiter := inFlightBitmapWaiter{ctx: ctx, done: done}
+	waiter.ctx = ctx
 	if waiters, pending := w.inFlight[key]; pending {
 		w.inFlight[key] = append(waiters, waiter)
 		w.thumbMu.Unlock()
 		return
 	}
 	w.inFlight[key] = []inFlightBitmapWaiter{waiter}
-	w.posterJobs = append(w.posterJobs, bitmapJob{key: key, loader: loader})
-	select {
-	case w.posterSem <- struct{}{}:
-		go w.runBitmapLoad()
-	default:
-		// All workers are busy. One will pick up this job on its next turn.
+	job := bitmapJob{key: key, loader: loader}
+	if read := w.deps.CachedArtworkLoader; read != nil {
+		if kind, ref, _ := strings.Cut(key, ":"); kind == "art" || kind == "hero" {
+			job.cached = func(ctx context.Context) (*ui.Bitmap, bool) {
+				bmp, ok := read(ctx, ref, kind == "hero")
+				if kind == "hero" && !ok && ctx.Err() == nil {
+					w.showSavedPreview(ctx, key, ref)
+				}
+				return bmp, ok
+			}
+		}
 	}
+	w.enqueueBitmapLocked(job)
 	w.thumbMu.Unlock()
+}
+
+// The original may have aged out before its card. Publish a preview to
+// interested views only, and still fetch the full-size image.
+func (w *WelcomeWindow) showSavedPreview(ctx context.Context, key, ref string) {
+	w.thumbMu.Lock()
+	wanted := slices.ContainsFunc(w.inFlight[key], func(wt inFlightBitmapWaiter) bool {
+		return wt.preview != nil && wt.ctx.Err() == nil
+	})
+	w.thumbMu.Unlock()
+	if !wanted {
+		return
+	}
+	bmp, ok := w.deps.CachedArtworkLoader(ctx, ref, false)
+	if !ok || bmp == nil || ctx.Err() != nil {
+		return
+	}
+	w.thumbMu.Lock()
+	w.putPosterLocked("art:"+ref, bmp)
+	waiters := slices.Clone(w.inFlight[key])
+	w.thumbMu.Unlock()
+	for _, wt := range waiters {
+		if wt.preview != nil && wt.ctx.Err() == nil {
+			wt.preview(bmp)
+		}
+	}
+}
+
+// Keep disk hits independent of HTTP, VFS and frame extraction. A miss moves
+// to the slow queue without losing the waiters that joined during the read.
+func (w *WelcomeWindow) enqueueBitmapLocked(job bitmapJob) {
+	queue := &w.posterLoads
+	if job.cached != nil {
+		queue = &w.posterReads
+	}
+	queue.jobs = append(queue.jobs, job)
+	if queue.workers < recentPosterConcurrent {
+		queue.workers++
+		go w.runBitmapLoad(queue)
+	}
 }
 
 // Enqueue and retire under the same lock so a job cannot land between an
 // empty-queue check and the last worker exiting. No goroutine waits for a slot.
-func (w *WelcomeWindow) runBitmapLoad() {
+func (w *WelcomeWindow) runBitmapLoad(queue *bitmapQueue) {
 	for {
 		w.thumbMu.Lock()
-		if len(w.posterJobs) == 0 {
-			w.posterJobs = nil
-			<-w.posterSem
+		if len(queue.jobs) == 0 {
+			queue.jobs = nil
+			queue.workers--
 			w.thumbMu.Unlock()
 			return
 		}
-		job := w.posterJobs[0]
-		w.posterJobs[0] = bitmapJob{}
-		w.posterJobs = w.posterJobs[1:]
+		job := queue.jobs[0]
+		queue.jobs[0] = bitmapJob{}
+		queue.jobs = queue.jobs[1:]
 		waiters := w.inFlight[job.key]
 		for len(waiters) > 0 && waiters[0].ctx.Err() != nil {
 			waiters[0] = inFlightBitmapWaiter{}
@@ -4448,7 +6000,11 @@ func (w *WelcomeWindow) runBitmapLoad() {
 		ctx := waiters[0].ctx
 		w.thumbMu.Unlock()
 
-		bmp, ok := job.loader(ctx)
+		load := job.loader
+		if job.cached != nil {
+			load = job.cached
+		}
+		bmp, ok := load(ctx)
 		if !ok {
 			bmp = nil
 		}
@@ -4458,10 +6014,16 @@ func (w *WelcomeWindow) runBitmapLoad() {
 			// A second view may have joined the load while the first closed.
 			// Retry with a surviving context, never cache a cancellation.
 			if len(waiters) > 1 {
-				w.posterJobs = append(w.posterJobs, job)
+				w.enqueueBitmapLocked(job)
 			} else {
 				delete(w.inFlight, job.key)
 			}
+			w.thumbMu.Unlock()
+			continue
+		}
+		if job.cached != nil && bmp == nil {
+			job.cached = nil
+			w.enqueueBitmapLocked(job)
 			w.thumbMu.Unlock()
 			continue
 		}
@@ -4627,11 +6189,11 @@ func posterSeekSeconds(entry model.HistoryEntry) float64 {
 	if dur > 1 {
 		return dur * 0.2
 	}
-	return 0
+	return 5
 }
 
 func localHistoryPath(raw string) (string, bool) {
-	if raw == "" {
+	if raw == "" || isSourceHistoryURL(raw) {
 		return "", false
 	}
 	if !strings.Contains(raw, "://") {
@@ -4657,6 +6219,12 @@ func isAudioFilename(raw string) bool {
 }
 
 func formatRecentHint(e model.HistoryEntry) string {
+	if e.SourceName != "" {
+		return e.SourceName
+	}
+	if isSourceHistoryURL(e.URL) {
+		return i18n.T("welcome.badge.network")
+	}
 	if e.IsNetwork {
 		if parsed, err := url.Parse(e.URL); err == nil && parsed.Host != "" {
 			return parsed.Host
@@ -5134,14 +6702,12 @@ func (w *WelcomeWindow) renderHeaderScanProgressPill(colors func() studio.Colors
 		ui.OnCleanup(func() { open.Set(false) })
 
 		btn := ui.ButtonBase().
+			FocusRing(false).
 			Label("Header Scan Progress Pill").
 			OnClick(func() { open.Set(!open.Peek()) }).
 			Style(
 				s.Position(s.Relative),
-				s.Height(36),
-				s.MinHeight(36),
 				s.Padding(0, 12),
-				s.Radius(18),
 				s.Gap(7),
 				s.Align(s.Center),
 				s.Justify(s.Center),
@@ -5152,6 +6718,8 @@ func (w *WelcomeWindow) renderHeaderScanProgressPill(colors func() studio.Colors
 				s.Enter(s.Opacity(0), s.Scale(0.95)),
 				s.Exit(s.Opacity(0), s.Scale(0.95)),
 				s.Dynamic(func() s.Attr {
+					h := headerControlHeight(w.layoutTokens())
+					dim := s.Of(s.Height(h), s.MinHeight(h), s.Radius(h/2))
 					maxW := float32(210)
 					if isCompactLayout() {
 						maxW = 112
@@ -5160,6 +6728,7 @@ func (w *WelcomeWindow) renderHeaderScanProgressPill(colors func() studio.Colors
 					if isImmersive != nil && isImmersive() {
 						if sc.Dark {
 							return s.Of(
+								dim,
 								s.MaxWidth(maxW),
 								s.Background(s.RGBA(255, 255, 255, 0.12)),
 								s.TextColor(s.RGBA(255, 255, 255, 0.92)),
@@ -5168,6 +6737,7 @@ func (w *WelcomeWindow) renderHeaderScanProgressPill(colors func() studio.Colors
 							)
 						}
 						return s.Of(
+							dim,
 							s.MaxWidth(maxW),
 							s.Background(s.RGBA(255, 255, 255, 0.84)),
 							s.TextColor(s.Hex("#111827")),
@@ -5178,6 +6748,7 @@ func (w *WelcomeWindow) renderHeaderScanProgressPill(colors func() studio.Colors
 					}
 					bg, hover, activeBg := studio.PillSurfaceColors(sc)
 					return s.Of(
+						dim,
 						s.MaxWidth(maxW),
 						s.Background(bg),
 						s.TextColor(sc.TextPrimary),
@@ -5483,6 +7054,7 @@ func (w *WelcomeWindow) renderTMDBSetupHint(label string, pendingCount int, show
 
 			ui.Row().Style(s.Align(s.Center), s.Justify(s.Start), s.Gap(6), s.NoShrink(true)).Children(func() {
 				ui.ButtonBase().
+					FocusRing(false).
 					Label(i18n.T("welcome.tmdbHint.action")).
 					OnClick(func() {
 						w.OpenSettings("library")
@@ -5505,6 +7077,7 @@ func (w *WelcomeWindow) renderTMDBSetupHint(label string, pendingCount int, show
 
 				if showDismiss {
 					ui.ButtonBase().
+						FocusRing(false).
 						Label(i18n.T("welcome.tmdbHint.dismiss")).
 						Tooltip(i18n.T("welcome.tmdbHint.dismiss")).
 						OnClick(func() { w.tmdbHintDismissed.Set(true) }).
@@ -5547,16 +7120,18 @@ func (w *WelcomeWindow) renderSectionHeader(title string, count int, showCount b
 			Role(ui.RoleNone).
 			Label("Section Title "+title).
 			Style(
-				s.FontWeight(s.Semibold),
 				s.LetterSpacing(-0.1),
 				s.SingleLine(true),
 				s.TextAlign(s.Start),
 				s.Dynamic(func() s.Attr {
+					tk := w.layoutTokens()
 					fs := float32(13.5)
-					if w.isBigScreen() {
-						fs = w.scaleTokens().SectionTitleSize
+					weight := s.Semibold
+					if tk.BigScreen {
+						fs = tk.Type.SectionTitle
+						weight = s.Bold
 					}
-					return s.Of(s.FontSize(fs), s.TextColor(colors().TextPrimary))
+					return s.Of(s.FontSize(fs), s.FontWeight(weight), s.TextColor(colors().TextPrimary))
 				}),
 			)
 		if showCount {
@@ -5564,9 +7139,10 @@ func (w *WelcomeWindow) renderSectionHeader(title string, count int, showCount b
 				s.FontWeight(s.Medium),
 				s.FontFeatures("tnum"),
 				s.Dynamic(func() s.Attr {
+					tk := w.layoutTokens()
 					fs := float32(11.5)
-					if w.isBigScreen() {
-						fs = w.scaleTokens().SecondaryFontSize
+					if tk.BigScreen {
+						fs = tk.Type.Meta
 					}
 					return s.Of(s.FontSize(fs), s.TextColor(colors().TextMuted))
 				}),
@@ -5575,26 +7151,27 @@ func (w *WelcomeWindow) renderSectionHeader(title string, count int, showCount b
 		ui.Box().Style(s.Grow(1))
 		if actionLabel != "" && onAction != nil {
 			ui.ButtonBase().
+				FocusRing(false).
 				Label(actionLabel+" "+title).
 				OnClick(onAction).
 				Style(
 					s.Radius(6),
 					s.Align(s.Center),
 					s.Justify(s.Center),
-					s.Gap(3),
+					s.Gap(4),
 					s.Cursor(s.CursorPointer),
 					ui.Animate(studio.RowTransition),
 					s.Dynamic(func() s.Attr {
 						sc := colors()
-						if w.isBigScreen() {
-							tk := w.scaleTokens()
+						tk := w.layoutTokens()
+						if tk.BigScreen {
 							return s.Of(
-								s.MinHeight(tk.RowMinHeight),
+								s.Height(42),
 								s.Padding(0, 16),
 								s.Radius(12),
 								s.TextColor(sc.TextSecondary),
 								s.Hover(s.Background(sc.HoverBg), s.TextColor(sc.TextPrimary)),
-								bigScreenFocusAttr(sc, tk),
+								bigScreenFocusPillAttr(sc, tk),
 							)
 						}
 						return s.Of(
@@ -5604,18 +7181,23 @@ func (w *WelcomeWindow) renderSectionHeader(title string, count int, showCount b
 						)
 					}),
 				).Children(func() {
-				ui.Text(actionLabel).Style(
-					s.FontWeight(s.Medium),
-					s.SingleLine(true),
-					s.Dynamic(func() s.Attr {
-						fs := float32(12)
-						if w.isBigScreen() {
-							fs = w.scaleTokens().SecondaryFontSize
-						}
-						return s.FontSize(fs)
-					}),
-				)
-				welcomeLineIcon("chevron-right", 12, 1.8, studio.SubtleIconColor)
+				ui.Dynamic(func() {
+					tk := w.layoutTokens()
+					fs := float32(12)
+					weight := s.Medium
+					iconSz := float32(12)
+					if tk.BigScreen {
+						fs = tk.Type.Control
+						weight = s.Semibold
+						iconSz = 18
+					}
+					ui.Text(actionLabel).Style(
+						s.FontSize(fs),
+						s.FontWeight(weight),
+						s.SingleLine(true),
+					)
+					welcomeLineIcon("chevron-right", iconSz, 1.8, studio.SubtleIconColor)
+				})
 			})
 		}
 	})

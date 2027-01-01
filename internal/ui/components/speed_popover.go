@@ -64,22 +64,10 @@ var SpeedScaleMarks = []struct {
 }
 
 var (
-	// Cohesive BeePlayer macOS Apple Cinema palette tokens.
-	cinemaPopoverGlassTint   = s.RGBA(20, 20, 24, 0.62)
-	cinemaPopoverGlassFill   = s.RGBA(20, 20, 24, 0.56)
+	// Cohesive BeePlayer Apple Cinema palette tokens.
+	cinemaPopoverGlassTint   = s.RGBA(20, 20, 24, 0.66)
 	cinemaPopoverSolidFill   = s.RGBA(24, 24, 28, 0.90)
-	cinemaPopoverBorder      = s.RGBA(255, 255, 255, 0.14)
-	cinemaPopoverInnerSheen  = s.RGBA(255, 255, 255, 0.12)
-	cinemaPopoverShadowColor = s.RGBA(0, 0, 0, 0.50)
-
-	// MyGo linear gradients follow CSS angles: 180deg points downward (At 0 = top, At 1 = bottom).
-	cinemaPopoverTopSheen = ui.LinearGradient{
-		Angle: 180,
-		Stops: []ui.GradientStop{
-			{Color: s.RGBA(255, 255, 255, 0.065), At: 0},
-			{Color: s.Transparent, At: 1},
-		},
-	}
+	cinemaPopoverShadowColor = s.RGBA(0, 0, 0, 0.48)
 
 	// CinemaPopoverAnim provides the shared critically-damped spring lift enter (~220ms)
 	// and fast clean exit (120ms EaseIn) across Speed, Volume, and Aspect popovers.
@@ -104,15 +92,11 @@ var (
 	speedAccentBlue        = theme.BrandBlue
 	speedAccentBlueDeep    = theme.BrandBlueDeep
 	speedActiveTextBlue    = theme.BrandBlueLight
-	speedPresetRestingBg   = s.RGBA(255, 255, 255, 0.07)
-	speedPresetHoverBg     = s.RGBA(255, 255, 255, 0.14)
-	speedPresetPressedBg   = s.RGBA(255, 255, 255, 0.19)
-	speedPresetBorder      = s.RGBA(255, 255, 255, 0.13)
-	speedPresetHoverBorder = s.RGBA(255, 255, 255, 0.24)
-	speedPresetActiveBg    = theme.BrandBlue.Alpha(0.22)
-	speedPresetActiveHover = theme.BrandBlue.Alpha(0.30)
-	speedPresetActiveRim   = theme.BrandBlue.Alpha(0.55)
-	speedPresetActiveRimHv = theme.BrandBlue.Alpha(0.72)
+	speedPresetRestingBg   = s.RGBA(255, 255, 255, 0.09)
+	speedPresetHoverBg     = s.RGBA(255, 255, 255, 0.16)
+	speedPresetPressedBg   = s.RGBA(255, 255, 255, 0.22)
+	speedPresetActiveBg    = theme.BrandBlue.Alpha(0.24)
+	speedPresetActiveHover = theme.BrandBlue.Alpha(0.32)
 
 	speedBtnTransition = &ui.Transition{
 		Animation: ui.Animation{Duration: 125 * time.Millisecond, Ease: ui.EaseOut},
@@ -127,48 +111,25 @@ var (
 	}
 )
 
-// StyleCinemaPopoverSurface applies BeePlayer's unified dark frosted glass surface,
-// hairline border, soft inner top sheen, drop shadow, and spring enter/exit animation
-// to a floating cinema popover panel.
+// StyleCinemaPopoverSurface applies BeePlayer's unified borderless dark Liquid Glass surface,
+// soft inner top sheen, drop shadow, and spring enter/exit animation to a floating cinema popover panel.
 func StyleCinemaPopoverSurface(panel ui.Element, radius float32, useLiquidGlass func() bool) {
 	if radius <= 0 {
 		radius = CinemaPopoverRadius
 	}
+	shadow := s.BoxShadow{Y: 8, Blur: 26, Color: cinemaPopoverShadowColor}
 	panel.
 		Style(CinemaPopoverAnim).
-		Style(s.Of(
-			s.Radius(radius),
-			s.BorderWidth(1),
-			s.BorderColor(cinemaPopoverBorder),
-			s.Shadow(s.BoxShadow{Y: 8, Blur: 26, Color: cinemaPopoverShadowColor}),
-		)).
-		MaterialFunc(func() ui.Material {
-			return theme.SurfaceMaterial(resolveLiquidGlass(useLiquidGlass), false, cinemaPopoverGlassTint)
-		}).
-		Draw(func(p *ui.Painter, r ui.Rect) {
-			if r.W <= 0 || r.H <= 0 {
-				return
-			}
-			useGlass := ui.Untrack(func() bool { return resolveLiquidGlass(useLiquidGlass) })
-			fill := cinemaPopoverSolidFill
-			if useGlass {
-				fill = cinemaPopoverGlassFill
-			}
-			p.Fill(r, fill, radius)
-
-			// Soft inner top sheen + 1px inner top highlight matching macOS cinema cards.
-			sheenH := min(float32(34), r.H*0.35)
-			if sheenH > 2 {
-				p.Clip(r, radius, func() {
-					p.FillGradient(
-						ui.Rect{X: r.X, Y: r.Y, W: r.W, H: sheenH},
-						cinemaPopoverTopSheen,
-						0,
-					)
-				})
-			}
-			p.InsetShadow(r, radius, 0, 1, 0.5, 0, cinemaPopoverInnerSheen)
-		})
+		Style(s.Radius(radius))
+	ApplyCinemaGlassSurface(panel, CinemaSurfaceOptions{
+		Kind:           CinemaSurfaceSheet,
+		Radius:         radius,
+		UseLiquidGlass: useLiquidGlass,
+		Tint:           cinemaPopoverGlassTint,
+		FallbackBg:     cinemaPopoverSolidFill,
+		TopSheen:       true,
+		Shadow:         &shadow,
+	})
 }
 
 // SpeedToTrackPos maps a playback speed in [0.5, 3.0] to a normalized track position in [0, 1]
@@ -380,6 +341,8 @@ type SpeedPopoverProps struct {
 	Palette        func() theme.Palette
 	OnSpeedChange  func(speed float64)
 	OnHover        func(in bool)
+	Embedded       bool // hosted inside an existing mobile right-side glass drawer (skip outer surface)
+	Touch          bool // use comfortable touch target sizing on preset pills
 }
 
 // SpeedPopoverContent renders the speed adjustment popover panel contents into panel.
@@ -459,10 +422,19 @@ func SpeedPopoverContent(panel ui.Element, props SpeedPopoverProps) {
 		return w
 	}
 
-	StyleCinemaPopoverSurface(panel, CinemaPopoverRadius, props.UseLiquidGlass)
+	if !props.Embedded {
+		StyleCinemaPopoverSurface(panel, CinemaPopoverRadius, props.UseLiquidGlass)
+	}
 	panel.
 		Label("Speed Menu").
 		Style(s.Dynamic(func() s.Attr {
+			if props.Embedded {
+				return s.Of(
+					s.Width(s.Fill),
+					s.Padding(16, 16),
+					s.Overflow(s.Clip),
+				)
+			}
 			w := resolvedWidth()
 			padX := speedPopoverPad
 			if w < 310 {
@@ -590,7 +562,11 @@ func SpeedPopoverContent(panel ui.Element, props SpeedPopoverProps) {
 									for col := 0; col < speedPresetGridCols; col++ {
 										preset := SpeedPresets[row*speedPresetGridCols+col]
 										label := FormatSpeedValue(preset) + "x"
-										renderSpeedPresetPill(preset, label, getDisplaySpeed, selectSpeedSmooth)
+										pillH := float32(34)
+										if props.Touch {
+											pillH = 42
+										}
+										renderSpeedPresetPill(preset, label, pillH, getDisplaySpeed, selectSpeedSmooth)
 									}
 								})
 						}
@@ -885,7 +861,7 @@ func renderSpeedScaleLabels(getDisplaySpeed func() float64) {
 	})
 }
 
-func renderSpeedPresetPill(preset float64, label string, getDisplaySpeed func() float64, onSelect func(float64)) {
+func renderSpeedPresetPill(preset float64, label string, pillH float32, getDisplaySpeed func() float64, onSelect func(float64)) {
 	isActive := func() bool {
 		return math.Abs(getDisplaySpeed()-preset) < 0.01
 	}
@@ -895,8 +871,8 @@ func renderSpeedPresetPill(preset float64, label string, getDisplaySpeed func() 
 		Style(s.Of(
 			s.Grow(1),
 			s.Basis(0),
-			s.Height(34),
-			s.Radius(17),
+			s.Height(pillH),
+			s.Radius(pillH/2),
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Cursor(s.CursorPointer),
@@ -906,17 +882,13 @@ func renderSpeedPresetPill(preset float64, label string, getDisplaySpeed func() 
 			if isActive() {
 				return s.Of(
 					s.Background(speedPresetActiveBg),
-					s.BorderWidth(1),
-					s.BorderColor(speedPresetActiveRim),
-					s.Hover(s.Background(speedPresetActiveHover), s.BorderColor(speedPresetActiveRimHv)),
+					s.Hover(s.Background(speedPresetActiveHover)),
 					s.Pressed(s.Scale(0.95), s.Background(speedPresetActiveHover)),
 				)
 			}
 			return s.Of(
 				s.Background(speedPresetRestingBg),
-				s.BorderWidth(1),
-				s.BorderColor(speedPresetBorder),
-				s.Hover(s.Background(speedPresetHoverBg), s.BorderColor(speedPresetHoverBorder)),
+				s.Hover(s.Background(speedPresetHoverBg)),
 				s.Pressed(s.Scale(0.95), s.Background(speedPresetPressedBg)),
 			)
 		})).

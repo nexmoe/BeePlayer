@@ -110,7 +110,7 @@ func TestNetworkControl(t *testing.T) {
 			tt.Frame()
 			btn, ok := tt.Find(i18n.T("osc.network.label"))
 			seek, exists := tt.Find(i18n.T("osc.playbackPosition"))
-			if !ok || !exists || btn.X < seek.X+seek.W || btn.X+btn.W > width || !tt.HasText("1.50 MB/s") || tt.HasText("↓ 1.50 MB/s") {
+			if !ok || !exists || btn.X < seek.X+seek.W || btn.X+btn.W > width || !tt.HasText("1.50 MiB/s") || tt.HasText("↓ 1.50 MiB/s") {
 				t.Fatalf("at width %g: seek=%+v btn=%+v text=%q", width, seek, btn, tt.Texts())
 			}
 		}
@@ -119,7 +119,7 @@ func TestNetworkControl(t *testing.T) {
 		}
 		tt.Frame()
 		// Then bitrate, speed and buffered duration are visible but credentials are never displayed.
-		if !tt.HasText("video.example:443") || !tt.HasText("6.5 s") || !tt.HasText("1.50 MB/s") || strings.Contains(strings.Join(tt.Texts(), " "), "private") {
+		if !tt.HasText("video.example:443") || !tt.HasText("6.5 s") || !tt.HasText("1.50 MiB/s") || strings.Contains(strings.Join(tt.Texts(), " "), "private") {
 			t.Fatalf("network details: %q", tt.Texts())
 		}
 		core.Info.Update(func(s *player.Snapshot) { s.IsNetworkResource = false; s.CurrentURL = "/tmp/local.mp4" })

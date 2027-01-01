@@ -1,15 +1,14 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"io/fs"
-	"net"
-	"net/url"
+	"os"
 	"path/filepath"
-	"runtime"
 
-	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/extman"
+	"github.com/nexmoe/BeePlayer/internal/sourceplugin"
 )
 
 func (a *Application) extensionManager() (*extman.Manager, error) {
@@ -20,81 +19,63 @@ func (a *Application) extensionManager() (*extman.Manager, error) {
 	return m.extManager, m.extErr
 }
 
-// Online URLs may need the installed resolver even before Welcome has opened.
-func (a *Application) prepareOnlinePlayback(files []string) {
-	if !a.Config.Bool(config.KeyYtdlEnabled) {
+// Legacy callers can keep checking their dependencies by ID. An old binary
+// left on disk must not make a removed plugin appear installed.
+func (a *Application) extensionDescriptor(id string) (extman.Descriptor, error) {
+	if id == extman.YTDLP || id == extman.HDRScopes {
+		p := a.Plugins.Plugin(id)
+		if p == nil {
+			return extman.Descriptor{}, fs.ErrNotExist
+		}
+		return extman.Descriptor{ID: id, Version: p.Manifest.Version, Platform: "any"}, nil
+	}
+	manager, err := a.extensionManager()
+	if err != nil {
+		return extman.Descriptor{}, err
+	}
+	installed, err := manager.Installed(id)
+	return installed.Descriptor, err
+}
+
+// migratePlaybackPlugins preserves verified legacy installations without
+// creating an extension directory or contacting the catalog on a fresh profile.
+func (a *Application) migratePlaybackPlugins() {
+	if a.SafeMode {
 		return
 	}
-	for _, raw := range files {
-		u, err := url.Parse(raw)
-		if err != nil || u.Hostname() == "" || u.Scheme != "http" && u.Scheme != "https" ||
-			u.Hostname() == "localhost" || net.ParseIP(u.Hostname()).IsLoopback() {
+	var resolverDir string
+	for _, id := range []string{extman.YTDLP, extman.HDRScopes} {
+		if _, err := os.Stat(filepath.Join(a.dataDir, "extensions", id)); err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				mediaWarning("inspect legacy extension", err)
+			}
 			continue
 		}
 		manager, err := a.extensionManager()
 		if err != nil {
-			mediaWarning("open extensions", err)
+			mediaWarning("open legacy extensions", err)
 			return
 		}
-		a.applyExtensionPackages(manager)
-		return
-	}
-}
-
-// RefreshExtensions applies packages installed through ExtMan.
-func (a *Application) RefreshExtensions() error {
-	_, done, err := a.startMediaWork()
-	if err != nil {
-		return err
-	}
-	defer done()
-	a.refreshExtensions()
-	return nil
-}
-
-func (a *Application) refreshExtensions() {
-	a.media.extensionsMu.Lock()
-	defer a.media.extensionsMu.Unlock()
-	a.refreshExtensionsLocked()
-}
-
-func (a *Application) refreshExtensionsLocked() {
-	a.applyExtensionPackages(a.ExtMan)
-}
-
-func (a *Application) applyExtensionPackages(manager *extman.Manager) {
-	if manager == nil {
-		return
-	}
-	hadScopes := a.Plugins.BuiltinEnabled(extman.HDRScopes)
-	for _, id := range []string{extman.YTDLP, extman.HDRScopes} {
 		installed, err := manager.Installed(id)
-		switch {
-		case err == nil:
-			a.Plugins.SyncBuiltinPackage(id, installed.Descriptor.Version)
-		case errors.Is(err, fs.ErrNotExist):
-			a.Plugins.SyncBuiltinPackage(id, "")
-		default:
-			mediaWarning("read extension package", err)
+		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				mediaWarning("read legacy extension", err)
+			}
+			continue
 		}
 		if id == extman.YTDLP {
-			if err == nil && a.Plugins.BuiltinEnabled(id) {
-				a.YTDLP.SetManagedExecutable(extensionExecutable(installed.Directory, "yt-dlp"))
-			} else {
-				a.YTDLP.SetManagedExecutable("")
-			}
+			resolverDir = installed.Directory
+			continue
 		}
+		mediaWarning("migrate "+id, sourceplugin.Store().MigrateBuiltin(context.Background(), id, a.Plugins))
 	}
-	if hadScopes != a.Plugins.BuiltinEnabled(extman.HDRScopes) {
-		for _, core := range a.Players.All() {
-			core.RefreshHDRScopes()
-		}
-	}
+	mediaWarning("migrate resolver", a.resolver.Migrate(a.Config, resolverDir))
+	a.resolver.Refresh()
 }
 
-func extensionExecutable(directory, name string) string {
-	if runtime.GOOS == "windows" {
-		name += ".exe"
+func (a *Application) refreshResolver() {
+	a.resolver.Refresh()
+	for _, core := range a.Players.All() {
+		core.RefreshResolver()
 	}
-	return filepath.Join(directory, name)
 }

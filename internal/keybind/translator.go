@@ -29,7 +29,7 @@ func TranslateAction(m KeyMapping) string {
 	for _, token := range tokens {
 		if token.separator {
 			if len(command) != 0 {
-				descriptions = append(descriptions, translateCommand(command, m.IsIINACommand))
+				descriptions = append(descriptions, translateCommand(command, m.IsAppCommand))
 				command = nil
 			}
 			continue
@@ -37,12 +37,12 @@ func TranslateAction(m KeyMapping) string {
 		command = append(command, token.text)
 	}
 	if len(command) != 0 {
-		descriptions = append(descriptions, translateCommand(command, m.IsIINACommand))
+		descriptions = append(descriptions, translateCommand(command, m.IsAppCommand))
 	}
 	return strings.Join(descriptions, "; ")
 }
 
-func translateCommand(args []string, iina bool) string {
+func translateCommand(args []string, appCommand bool) string {
 	for len(args) > 0 && commandPrefixes[args[0]] {
 		args = args[1:]
 	}
@@ -50,8 +50,8 @@ func translateCommand(args []string, iina bool) string {
 		return ""
 	}
 	name := args[0]
-	if iina {
-		if key, ok := iinaLabelKeys[name]; ok {
+	if appCommand {
+		if key, ok := appCommandLabelKeys[name]; ok {
 			return i18n.T(key)
 		}
 		return strings.Join(args, " ")

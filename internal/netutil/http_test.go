@@ -71,6 +71,8 @@ func TestDirectIPv4Fallback(t *testing.T) {
 		// When BeePlayer requests the resource without a proxy.
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
+		var routes []Route
+		ctx = WithRouteObserver(ctx, func(route Route) { routes = append(routes, route) })
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -87,6 +89,9 @@ func TestDirectIPv4Fallback(t *testing.T) {
 		if err != nil || string(data) != "catalog over IPv4" || resp.StatusCode != http.StatusOK {
 			t.Fatalf("unexpected response: %s %q, %v", resp.Status, data, err)
 		}
+		if len(routes) != 2 || routes[0] != (Route{ProxyMode: "direct"}) || routes[1] != (Route{ProxyMode: "direct", IPv4Fallback: true}) {
+			t.Fatalf("unexpected routes: %+v", routes)
+		}
 
 		// A POST that may already have been sent must not be replayed on IPv4.
 		req, err = http.NewRequestWithContext(ctx, http.MethodPost, endpoint, http.NoBody)
@@ -101,7 +106,62 @@ func TestDirectIPv4Fallback(t *testing.T) {
 		if err == nil || errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("expected the IPv6 reset for POST, got %v", err)
 		}
+		if len(routes) != 3 || routes[2] != (Route{ProxyMode: "direct"}) {
+			t.Fatalf("unexpected routes after POST: %+v", routes)
+		}
 	})
+}
+
+func TestRoundTripRouteObserver(t *testing.T) {
+	clearProxyEnvironment(t)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer proxy.Close()
+	address := strings.Replace(proxy.URL, "://", "://private-user:private-pass@", 1) + "/"
+	target := "http://catalog.example/private?token=private-token"
+	systemProxyCache.Lock()
+	previous, expires := systemProxyCache.settings, systemProxyCache.expires
+	systemProxyCache.settings, systemProxyCache.expires = proxySettings{http: address}, time.Now().Add(time.Minute)
+	systemProxyCache.Unlock()
+	t.Cleanup(func() {
+		systemProxyCache.Lock()
+		defer systemProxyCache.Unlock()
+		systemProxyCache.settings, systemProxyCache.expires = previous, expires
+	})
+	client := NewClient(time.Second)
+	t.Cleanup(client.CloseIdleConnections)
+
+	for _, tc := range []struct {
+		mode, preference, environment, target, proxy string
+	}{
+		{"direct", address, address, proxy.URL, ""},
+		{"preference", address, "", target, proxy.URL},
+		{"env", "", address, target, proxy.URL},
+		{"system", "", "", target, proxy.URL},
+		{"error", address + "?password=hidden", "", target, ""},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			t.Setenv("HTTP_PROXY", tc.environment)
+			defer BindProxyPreference(func() string { return tc.preference })()
+			var routes []Route
+			ctx := WithRouteObserver(t.Context(), func(route Route) { routes = append(routes, route) })
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, tc.target, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := client.Do(req)
+			if (err != nil) != (tc.mode == "error") {
+				t.Fatalf("unexpected request error: %v", err)
+			}
+			if resp != nil {
+				resp.Body.Close()
+			}
+			if len(routes) != 1 || routes[0] != (Route{ProxyMode: tc.mode, Proxy: tc.proxy}) {
+				t.Fatalf("unexpected routes: %+v", routes)
+			}
+		})
+	}
 }
 
 func TestLiveProxyChangeOnHTTP2(t *testing.T) {

@@ -29,7 +29,7 @@ func TestUserWatchLaterHash(t *testing.T) {
 
 // Playback bindings are tested through the same profile loader and event
 // dispatch used by the window. The native player verifies the resulting state.
-func TestUserRunsIINAPlaybackBindings(t *testing.T) {
+func TestUserRunsAppPlaybackBindings(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("requires native libmpv on macOS")
 	}
@@ -46,15 +46,15 @@ func TestUserRunsIINAPlaybackBindings(t *testing.T) {
 		t.Fatal(err)
 	}
 	keys := keybind.NewManager(t.TempDir())
-	profile := keybind.ParseInputConf(`#@iina a flip
-#@iina b toggle-flip
-#@iina c mirror
-#@iina d toggle-mirror
-#@iina e reset-current-sub-delay
-#@iina f reset-speed
-#@iina g toggle-pause
-#@iina h ab-loop
-#@iina i unknown-command
+	profile := keybind.ParseInputConf(`#@beeplayer a flip
+#@beeplayer b toggle-flip
+#@beeplayer c mirror
+#@beeplayer d toggle-mirror
+#@beeplayer e reset-current-sub-delay
+#@beeplayer f reset-speed
+#@beeplayer g toggle-pause
+#@beeplayer h ab-loop
+#@beeplayer i unknown-command
 `)
 	if err := keys.Save("Parity", profile); err != nil {
 		t.Fatal(err)

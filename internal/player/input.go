@@ -15,7 +15,7 @@ type InputHandlers struct {
 	PIP         func()
 	HideOSC     func()
 	WindowScale func(float64)
-	IINACommand func(string) bool
+	AppCommand  func(string) bool
 	PluginKey   func(string) bool
 }
 
@@ -51,7 +51,7 @@ func (c *Core) HandleKeyEventWithDefault(key string, action func()) bool {
 		if b.NormalizedKey != key {
 			continue
 		}
-		if !b.IsIINACommand {
+		if !b.IsAppCommand {
 			// Built-in speed steppers follow the playback preference.
 			if key == "[" || key == "]" {
 				if len(b.Action) == 3 && b.Action[0] == "add" && b.Action[1] == "speed" {
@@ -65,7 +65,7 @@ func (c *Core) HandleKeyEventWithDefault(key string, action func()) bool {
 		if len(b.Action) == 0 {
 			return false
 		}
-		return c.HandleIINACommand(b.Action[0])
+		return c.HandleBindingCommand(b.Action[0])
 	}
 	return false
 }

@@ -75,11 +75,11 @@ func TestHorizontalShelfShadowBleedDoesNotClipOrBlockHeader(t *testing.T) {
 	}
 	tt.ClickAt(ui.Point{X: contViewAll.X + contViewAll.W/2, Y: contViewAll.Y + contViewAll.H/2})
 	tt.Frame()
-	if got := w.selectedNav.Peek(); got != NavAllMedia {
-		t.Fatalf("clicking Continue Watching View All selectedNav = %q, want %q", got, NavAllMedia)
+	if got := w.selectedNav.Peek(); got != NavMe {
+		t.Fatalf("clicking Continue Watching View All selectedNav = %q, want %q", got, NavMe)
 	}
-	if got := w.libraryCategory.Peek(); got != CategoryRecents {
-		t.Fatalf("clicking Continue Watching View All libraryCategory = %q, want %q", got, CategoryRecents)
+	if got := w.meTab.Peek(); got != MeTabRecents {
+		t.Fatalf("clicking Continue Watching View All meTab = %q, want %q", got, MeTabRecents)
 	}
 
 	assertReactiveClean(t, tt)

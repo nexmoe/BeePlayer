@@ -28,38 +28,29 @@ func TestStreamingCacheMegabytes(t *testing.T) {
 		defer tt.Close()
 		tt.Frame()
 		tt.Frame()
-		if !tt.HasExactText("MB") || tt.HasExactText("KiB") {
-			t.Fatal("missing MB cache control")
+		if !tt.HasText("512 MB") || tt.HasExactText("KiB") {
+			t.Fatal("missing MB cache summary")
 		}
-		var row ui.Rect
-		for _, info := range tt.AccessAll() {
-			if info.Name == i18n.T("settings.network.maxCache") && info.UnclippedBounds.X > 500 {
-				row = info.UnclippedBounds
-				break
-			}
+		if err := tt.Click(i18n.T("settings.network.maxCache")); err != nil {
+			t.Fatalf("open maxCache modal: %v", err)
 		}
-		if row.W <= 0 {
-			t.Fatal("cache control not found")
+		tt.Frame()
+		if !tt.HasExactText("MB") {
+			t.Fatal("missing MB unit in cache modal")
 		}
-		// When using both buttons and leaving a new limit.
-		for _, action := range []struct {
-			button string
-			want   int
-		}{{"Increase", 562}, {"Decrease", 512}, {"Decrease", 462}} {
-			found := false
-			for _, info := range tt.AccessAll() {
-				r := info.UnclippedBounds
-				y := r.Y + r.H/2
-				if info.Name == action.button && y >= row.Y && y < row.Y+row.H {
-					tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: y})
-					tt.Frame()
-					found = true
-					break
-				}
+		// When using Increase / Decrease buttons inside the modal and saving.
+		for _, btn := range []string{"Increase", "Decrease", "Decrease"} {
+			if err := tt.Click(btn); err != nil {
+				t.Fatalf("click %s in cache modal: %v", btn, err)
 			}
-			if got := cfg.Int(config.KeyDefaultCacheSize); !found || got != action.want*1024 {
-				t.Fatalf("%s: found=%v, got %d KiB, want %d MB", action.button, found, got, action.want)
-			}
+			tt.Frame()
+		}
+		if err := tt.Click(i18n.T("common.save")); err != nil {
+			t.Fatalf("save cache modal: %v", err)
+		}
+		tt.Frame()
+		if got := cfg.Int(config.KeyDefaultCacheSize); got != 462*1024 {
+			t.Fatalf("KeyDefaultCacheSize = %d KiB, want 462 MB", got)
 		}
 		// Then restarting reads back the requested capacity in the player's original units.
 		saved, err := config.OpenStore(path)
@@ -83,7 +74,7 @@ func TestStreamingOptimizations(t *testing.T) {
 		}
 		w := New(SettingsDeps{Config: cfg, Extras: platform.NewPlatformExtras()})
 		w.SelectPage(PageStorage)
-		tt := ui.NewTester(w.View(), 1080, 1190)
+		tt := ui.NewTester(w.View(), 1080, 1280)
 		defer tt.Close()
 		tt.Frame()
 		tt.Frame()
@@ -135,7 +126,7 @@ func TestNetworkPolicyControls(t *testing.T) {
 		for _, entry := range []struct {
 			tag  string
 			want int
-		}{{"startupSeconds", 3}, {"pausedReadAhead", 600}, {"rewindSeconds", 120}, {"streamDiskBudgetMB", 10240}} {
+		}{{"startupSeconds", 3}, {"pausedReadAhead", 600}, {"rewindSeconds", 120}, {"streamDiskBudgetMB", 2048}} {
 			if !tt.HasExactText(i18n.T("settings.network."+entry.tag)) || cfg.Int(config.Key(entry.tag)) != entry.want {
 				t.Errorf("missing %s with default %d", entry.tag, entry.want)
 			}

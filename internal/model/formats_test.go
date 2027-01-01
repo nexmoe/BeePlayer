@@ -9,9 +9,8 @@ import (
 	"testing"
 )
 
-// Union of the macOS document and UTI filename extensions from IINA's
-// Info.plist (196d9ba7), excluding its wildcard.
-const iinaDocumentExtensions = `
+// Explicit document and UTI filename extensions covered by desktop associations.
+const expectedDocumentExtensions = `
 	3g2 3gp 3gp2 3gpp a52 aa3 aac ac3 acm aif aiff amv ape asf avi caf cue dat
 	dff divx dsf dv f4a f4b f4p f4v flac flv gif m1v m2a
 	m2p m2ts m2v m3u m3u8 m4a m4b m4v mcf mk3d mka mks mkv moov mov mp1 mp2
@@ -20,12 +19,12 @@ const iinaDocumentExtensions = `
 	wmv wtv wv xm xvid yuv
 `
 
-func TestIINADocumentFormatParity(t *testing.T) {
-	t.Run("user can associate every explicit IINA document extension", func(t *testing.T) {
-		// Given IINA's explicit document extensions and BeePlayer's format catalog.
-		iinaExtensions := strings.Fields(iinaDocumentExtensions)
-		if len(iinaExtensions) != 89 {
-			t.Fatalf("IINA fixture has %d extensions, want 89", len(iinaExtensions))
+func TestDocumentFormatCoverage(t *testing.T) {
+	t.Run("user can associate every expected document extension", func(t *testing.T) {
+		// Given the expected document extensions and the player format catalog.
+		documentExtensions := strings.Fields(expectedDocumentExtensions)
+		if len(documentExtensions) != 89 {
+			t.Fatalf("Document fixture has %d extensions, want 89", len(documentExtensions))
 		}
 		catalog := make(map[string]string)
 		addUniqueExtensions(t, catalog, "video", VideoExtensions)
@@ -54,8 +53,8 @@ func TestIINADocumentFormatParity(t *testing.T) {
 			addUniqueExtensions(t, registered, "mygo.config.ts", exts)
 		}
 
-		// Then each explicit IINA extension is cataloged and registered exactly once.
-		for _, ext := range iinaExtensions {
+		// Then each expected extension is cataloged and registered exactly once.
+		for _, ext := range documentExtensions {
 			if _, ok := catalog[ext]; !ok {
 				t.Errorf("format catalog is missing .%s", ext)
 			}
@@ -79,7 +78,7 @@ func TestIINADocumentFormatParity(t *testing.T) {
 
 func TestAdditionalFormats(t *testing.T) {
 	t.Run("user can select modern media and external subtitle formats", func(t *testing.T) {
-		// Given the supported additions and IINA's external subtitle suffixes.
+		// Given the supported additions and the external subtitle suffixes.
 		cases := []struct {
 			category string
 			want     string
@@ -159,10 +158,22 @@ func TestDarwinImportedTypeDeclarations(t *testing.T) {
 		}
 	}
 
+	// BeePlayer owns this type on iOS and macOS. Registering it again as
+	// imported would conflict with the exported package declaration.
+	_, exported, found := strings.Cut(src, "const exportedTypes = [")
+	exported, _, closed = strings.Cut(exported, "\n];")
+	if !found || !closed || strings.Count(src, "UTExportedTypeDeclarations: exportedTypes") < 2 ||
+		!strings.Contains(exported, `UTTypeIdentifier: "io.beeplayer.plugin"`) ||
+		!strings.Contains(exported, `"public.filename-extension": ["beeplugin"]`) ||
+		!strings.Contains(exported, `"public.mime-type": ["application/x-beeplugin"]`) ||
+		declaredExts["beeplugin"] != "" {
+		t.Error("expected .beeplugin to be exported by BeePlayer on both Darwin platforms")
+	}
+
 	// Extensions that have no built-in macOS CoreTypes UTI (including all 16
 	// extensions that fail Launch Services with status -50 without declarations).
 	required := strings.Fields(`
-		aa3 acm alac amv apng av1 beeplugin cue dat dff divx dsf dts dtshd h264 h265 hevc
+		aa3 acm alac amv apng av1 cue dat dff divx dsf dts dtshd h264 h265 hevc
 		m1v m2a m2p mcf mk3d mka mks mkv mogg moov mp1 mpa
 		mpeg1 mpeg2 mpeg4 mpg3 mpv mt2s ogm ogv pcm swf tak thd tta vob vox wtv
 		wv xm xvid yuv a52 ape

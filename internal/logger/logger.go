@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// Level matches IINA's Logger.Level (0=verbose, 1=debug, 2=warning, 3=error).
+// Level is the message severity (0=verbose, 1=debug, 2=warning, 3=error).
 type Level int
 
 const (
@@ -63,7 +63,7 @@ func MakeSubsystem(name string, icon string) Subsystem {
 	return Subsystem{Name: name, Icon: icon}
 }
 
-var General = MakeSubsystem("iina", "info.circle")
+var General = MakeSubsystem("beeplayer", "info.circle")
 
 // Logger is a thread-safe structured logger with an in-memory ring buffer,
 // optional file sink, and live subscribers for the LogWindow.

@@ -11,7 +11,7 @@ Start with `new demo` or choose a BeePlayer v2 template. Run these subcommands w
 2. Pick a rendering model. For a host control or page, find a legal anchor in [the slot catalog](references/slots-catalog.md) and use [native SDUI](references/sdui-components.md). For a browser-based page use [the WebView bridge](references/webview-bridge.md). For timeline markers or frequent video updates use `beeplayer.stage` and the `v2-osc-stage` template.
 3. Put async cases in `tests/*.test.js`. Use [the Discover example](templates/discover.js) and [its test](templates/discover.test.js) with the `v2-welcome-page` manifest. Register `ctx.http.mock("GET", url, {status: 200, json: data})` before activation.
 4. Run `check . --json` and `test . --json`. Resolve every failed case and error log.
-5. Load the checkout from Settings → Plugins → Load dev folder, then run `dev .` to watch edits. With Developer Mode enabled, `dev .` can load the checkout directly. Verify active slots, actions and screenshots. Pack with `pack . -o ../demo.beeplugin` or use `.beeplugin` for IINA. Verify installation and cleanup in an isolated profile.
+5. Load the checkout from Settings → Plugins → Load dev folder, then run `dev .` to watch edits. With Developer Mode enabled, `dev .` can load the checkout directly. Verify active slots, actions and screenshots. Pack with `pack . -o ../demo.beeplugin`. Verify installation and cleanup in an isolated profile.
 
 ## Working through MCP
 

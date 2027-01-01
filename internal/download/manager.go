@@ -29,6 +29,9 @@ const (
 const offlineSource = "beeplayer.offline"
 
 type Options struct {
+	// Called after durable worker writes. Completion includes failure and cancellation.
+	OnFinished             func()
+	OnProgress             func()
 	Root                   string
 	MaxConcurrent          int
 	GlobalBytesPerSecond   int64
@@ -37,6 +40,8 @@ type Options struct {
 }
 
 type EnqueueOptions struct {
+	Route               string
+	Catalog             *library.CatalogPlayback
 	Destination         string
 	OriginFileID        string
 	BytesPerSecond      int64
@@ -214,6 +219,9 @@ func (m *Manager) schedule() {
 					close(active.done)
 					m.mu.Unlock()
 					m.signal()
+					if m.ctx.Err() == nil && m.opts.OnFinished != nil {
+						m.opts.OnFinished()
+					}
 				}()
 				m.execute(worker, p, task, limiter)
 			})
@@ -288,12 +296,22 @@ func (m *Manager) Enqueue(ctx context.Context, sourceID, name string, opts Enque
 	if err != nil {
 		return nil, err
 	}
+	var catalogJSON string
+	if opts.Catalog != nil {
+		if opts.Catalog.Record.SourceID != sourceID || opts.Catalog.Episode.Path != name || initial.IsDir {
+			return nil, fs.ErrInvalid
+		}
+		catalogJSON, err = library.DownloadCatalogJSON(*opts.Catalog)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if opts.OriginFileID != "" {
 		origin, err := m.db.GetMediaFile(ctx, opts.OriginFileID)
 		if err != nil {
 			return nil, err
 		}
-		if initial.IsDir || origin.SourceID != sourceID || origin.IsLocalCopy {
+		if initial.IsDir || origin.SourceID != sourceID || origin.Path != name || origin.IsLocalCopy {
 			return nil, fs.ErrInvalid
 		}
 	}
@@ -303,7 +321,18 @@ func (m *Manager) Enqueue(ctx context.Context, sourceID, name string, opts Enque
 		if label == "" || label == "." || label == "/" {
 			label = path.Base(name)
 		}
-		if initial.IsDir && (name == "" || name == "/" || name == ".") {
+		if opts.Catalog != nil || opts.Route != "" {
+			// Virtual entries often share a display name across seasons or
+			// versions. Include the stable path and route in their destination.
+			key := library.MediaFileID(sourceID, name+"\x00"+opts.Route)
+			if opts.Catalog != nil {
+				label = opts.Catalog.Record.Card.Title
+			}
+			if len([]rune(label)) > 48 {
+				label = string([]rune(label)[:48])
+			}
+			dest = path.Join(safeComponent(sourceID), key[len(key)-16:], safeComponent(label))
+		} else if initial.IsDir && (name == "" || name == "/" || name == ".") {
 			dest = safeComponent(sourceID)
 		} else {
 			dest = path.Join(safeComponent(sourceID), safeComponent(label))
@@ -340,6 +369,9 @@ func (m *Manager) Enqueue(ctx context.Context, sourceID, name string, opts Enque
 				}
 				s.entry = e
 				s.relative = path.Join(path.Dir(s.relative), safeComponent(e.Name))
+			}
+			if err := checkEntry(ctx, p, &s.entry, opts.Route); err != nil {
+				return nil, err
 			}
 			chosen = append(chosen, s)
 			continue
@@ -378,6 +410,12 @@ func (m *Manager) Enqueue(ctx context.Context, sourceID, name string, opts Enque
 		task := library.Download{ID: newTaskID(), SourceID: sourceID, RemotePath: row.Path,
 			LocalPath: filepath.Join(m.directory, native), TotalBytes: row.Size, ETag: row.ETag, State: StateQueued,
 			SpeedLimit: opts.BytesPerSecond, OriginFileID: origin, AutoDelete: opts.AutoDeleteOnWatched, ParentID: parent}
+		if parent == "" {
+			task.Route, task.CatalogJSON = opts.Route, catalogJSON
+		}
+		if p.Kind() == vfs.SourcePlugin && !vfs.ValidCatalogPath(task.RemotePath) {
+			return library.Download{}, fs.ErrInvalid
+		}
 		batch = append(batch, task)
 		return task, nil
 	}
@@ -411,7 +449,7 @@ func (m *Manager) Enqueue(ctx context.Context, sourceID, name string, opts Enque
 		if task.ID == "" {
 			continue
 		}
-		if s.entry.MediaKind != "video" && s.entry.MediaKind != "audio" {
+		if opts.Catalog == nil && s.entry.MediaKind != "video" && s.entry.MediaKind != "audio" {
 			switch strings.ToLower(path.Ext(s.entry.Name)) {
 			case ".mkv", ".mp4", ".mov", ".avi", ".m2ts", ".ts", ".webm", ".m4v", ".strm", ".mpg", ".mpeg", ".wmv", ".mp3", ".flac", ".wav", ".m4a":
 			default:

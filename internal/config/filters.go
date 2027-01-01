@@ -18,7 +18,7 @@ const (
 	AudioFilters FilterKind = "audio"
 )
 
-// FilterStore saves user presets in the preference store, under IINA's saved
+// FilterStore saves user presets in the preference store, under the saved
 // video and audio filter keys.
 type FilterStore struct{ preferences *Store }
 

@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/nexmoe/BeePlayer/internal/profile"
 )
 
 const (
@@ -127,13 +129,13 @@ func DefaultStorageFolder(kind StorageFolderKind) string {
 		if root == "" {
 			root = os.TempDir()
 		}
-		return filepath.Join(root, "BeePlayer", "playlists")
+		return filepath.Join(root, profile.DesktopName(), "playlists")
 	case StorageTemp, StorageSubtitles:
 		root, err := os.UserCacheDir()
 		if err != nil {
 			root = os.TempDir()
 		}
-		return filepath.Join(root, "BeePlayer", string(kind))
+		return filepath.Join(root, profile.DesktopName(), string(kind))
 	}
 	if home == "" {
 		home = os.TempDir()

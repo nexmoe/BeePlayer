@@ -13,11 +13,20 @@ type selectConfig struct {
 	leadingIcon   func(active bool) ui.Element
 	highlighted   func() bool
 	immersive     func() bool
+	fontSize      func() float32
+	open          *ui.Signal[bool]
 	menuMinW      float32
 	menuOpen      func()
+	menuClose     func()
 	menuDetail    func(string) string
 	menuRow       func(value, label string)
 	menuSecondary func(string) string
+}
+
+// WithSelectOpen shares a caller-owned open signal with ui.SelectBaseOpen so
+// parent reactive rebuilds preserve an already-open dropdown menu.
+func WithSelectOpen(open *ui.Signal[bool]) SelectOpt {
+	return func(c *selectConfig) { c.open = open }
 }
 
 // WithSelectLeadingIcon places a leading icon inside the borderless tvOS select pill.
@@ -35,6 +44,11 @@ func WithSelectImmersive(fn func() bool) SelectOpt {
 	return func(c *selectConfig) { c.immersive = fn }
 }
 
+// WithSelectFontSize overrides the trigger label font size reactively.
+func WithSelectFontSize(fn func() float32) SelectOpt {
+	return func(c *selectConfig) { c.fontSize = fn }
+}
+
 // WithSelectMenuMinWidth overrides the minimum popover menu width (defaults to 184 DIP).
 func WithSelectMenuMinWidth(w float32) SelectOpt {
 	return func(c *selectConfig) { c.menuMinW = w }
@@ -44,6 +58,11 @@ func WithSelectMenuMinWidth(w float32) SelectOpt {
 // the selected value, trigger width or keyboard lookup label.
 func WithSelectMenuDetail(open func(), detail func(string) string) SelectOpt {
 	return func(c *selectConfig) { c.menuOpen, c.menuDetail = open, detail }
+}
+
+// WithSelectMenuClose registers a callback invoked when the select popover closes.
+func WithSelectMenuClose(closeFn func()) SelectOpt {
+	return func(c *selectConfig) { c.menuClose = closeFn }
 }
 
 // WithSelectMenuSecondaryDetail adds a second line to the trailing column.
@@ -279,7 +298,12 @@ func SelectNamed[V ui.ListValue[string]](
 		}
 	}
 
-	parts := ui.SelectBase(selected)
+	var parts *ui.SelectParts[string]
+	if cfg.open != nil {
+		parts = ui.SelectBaseOpen(selected, cfg.open)
+	} else {
+		parts = ui.SelectBase(selected)
+	}
 	handle := &SelectElement{
 		trigger:   parts.Trigger,
 		menuLabel: "Select Menu",
@@ -341,6 +365,7 @@ func SelectNamed[V ui.ListValue[string]](
 					}
 					return s.Of(
 						disAttr,
+						s.BorderWidth(0),
 						s.Background(sc.Brand.Alpha(bgAlpha)),
 						s.TextColor(sc.Brand),
 						s.Hover(s.Background(sc.Brand.Alpha(hoverAlpha))),
@@ -350,28 +375,45 @@ func SelectNamed[V ui.ListValue[string]](
 				if immersive() {
 					if sc.Dark {
 						bg := s.RGBA(255, 255, 255, 0.14)
+						border := s.RGBA(255, 255, 255, 0.22)
 						if parts.Open() {
-							bg = s.RGBA(255, 255, 255, 0.22)
+							bg = s.RGBA(255, 255, 255, 0.24)
+							border = s.RGBA(255, 255, 255, 0.36)
 						}
 						return s.Of(
 							disAttr,
+							s.BorderWidth(1),
 							s.Background(bg),
+							s.BorderColor(border),
 							s.TextColor(s.Hex("#FFFFFF")),
-							s.Hover(s.Background(s.RGBA(255, 255, 255, 0.22))),
-							s.Focused(s.Background(s.RGBA(255, 255, 255, 0.28)), s.Scale(1.03)),
+							s.Shadow(s.BoxShadow{Y: 4, Blur: 14, Color: s.RGBA(0, 0, 0, 0.28)}),
+							s.Hover(
+								s.Background(s.RGBA(255, 255, 255, 0.24)),
+								s.BorderColor(s.RGBA(255, 255, 255, 0.36)),
+							),
+							s.Pressed(s.Scale(0.98)),
+							s.Focused(s.BorderColor(s.RGBA(255, 255, 255, 0.42))),
 						)
 					}
 					bg := s.RGBA(255, 255, 255, 0.84)
+					border := s.RGBA(15, 23, 42, 0.14)
 					if parts.Open() {
 						bg = s.Hex("#FFFFFF")
+						border = s.RGBA(15, 23, 42, 0.26)
 					}
 					return s.Of(
 						disAttr,
+						s.BorderWidth(1),
 						s.Background(bg),
+						s.BorderColor(border),
 						s.TextColor(s.Hex("#111827")),
-						s.Shadow(s.BoxShadow{Y: 1, Blur: 6, Color: s.RGBA(15, 23, 42, 0.08)}),
-						s.Hover(s.Background(s.Hex("#FFFFFF"))),
-						s.Focused(s.Background(s.Hex("#FFFFFF")), s.Scale(1.03)),
+						s.Shadow(s.BoxShadow{Y: 3, Blur: 10, Color: s.RGBA(15, 23, 42, 0.08)}),
+						s.Hover(
+							s.Background(s.Hex("#FFFFFF")),
+							s.BorderColor(s.RGBA(15, 23, 42, 0.26)),
+						),
+						s.Pressed(s.Scale(0.98)),
+						s.Focused(s.BorderColor(s.RGBA(15, 23, 42, 0.28))),
 					)
 				}
 				bg, hover, activeBg := PillSurfaceColors(sc)
@@ -380,6 +422,7 @@ func SelectNamed[V ui.ListValue[string]](
 				}
 				return s.Of(
 					disAttr,
+					s.BorderWidth(0),
 					s.Background(bg),
 					s.TextColor(sc.TextPrimary),
 					s.Hover(s.Background(hover)),
@@ -391,10 +434,14 @@ func SelectNamed[V ui.ListValue[string]](
 			if cfg.leadingIcon != nil {
 				cfg.leadingIcon(active())
 			}
+			labelSize := s.FontSize(13.5)
+			if cfg.fontSize != nil {
+				labelSize = s.Dynamic(func() s.Attr { return s.FontSize(cfg.fontSize()) })
+			}
 			ui.Text(currentLabel).
 				Role(ui.RoleNone).
 				Style(
-					s.FontSize(13.5),
+					labelSize,
 					s.FontWeight(s.Medium),
 					s.SingleLine(true),
 					s.Ellipsis("…"),
@@ -405,8 +452,11 @@ func SelectNamed[V ui.ListValue[string]](
 			if active() {
 				return colors().Brand
 			}
-			if immersive() && dark {
-				return s.RGBA(255, 255, 255, 0.78)
+			if immersive() {
+				if dark {
+					return s.RGBA(255, 255, 255, 0.78)
+				}
+				return s.RGBA(15, 23, 42, 0.58)
 			}
 			return SubtleIconColor(dark)
 		}
@@ -422,6 +472,13 @@ func SelectNamed[V ui.ListValue[string]](
 		if cfg.menuOpen != nil {
 			cfg.menuOpen()
 		}
+		if cfg.menuClose != nil {
+			ui.OnCleanup(func() {
+				if cfg.open == nil || !cfg.open.Peek() {
+					cfg.menuClose()
+				}
+			})
+		}
 		menuW := cfg.menuMinW
 		if parts.Trigger.Valid() {
 			if bw := parts.Trigger.Bounds().W; bw > menuW {
@@ -431,7 +488,6 @@ func SelectNamed[V ui.ListValue[string]](
 		if menuW > 340 {
 			menuW = 340
 		}
-		items := ui.Untrack(func() []string { return readStringList(options) })
 		panel.Style(PopoverPanelStyle(colors, menuW), s.Gap(2), s.Overflow(s.Scroll))
 		rowHeight := float32(38)
 		if cfg.menuRow != nil {
@@ -439,7 +495,7 @@ func SelectNamed[V ui.ListValue[string]](
 		} else if cfg.menuSecondary != nil {
 			rowHeight = 48
 		}
-		for _, raw := range items {
+		renderItem := func(raw string) {
 			val := raw
 			lbl := name(val)
 			isSel := func() bool {
@@ -531,6 +587,13 @@ func SelectNamed[V ui.ListValue[string]](
 					check()
 				}
 			})
+		}
+		if _, isStatic := any(options).([]string); isStatic {
+			for _, raw := range readStringList(options) {
+				renderItem(raw)
+			}
+		} else {
+			ui.For(func() []string { return readStringList(options) }, func(v string) string { return v }, renderItem)
 		}
 	})
 

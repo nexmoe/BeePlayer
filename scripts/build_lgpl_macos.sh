@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the arm64 macOS media libraries from pinned upstream source archives.
+# Build macOS media libraries from pinned upstream source archives.
 set -euo pipefail
 
 vulkan=${BEEPLAYER_LGPL_VULKAN:-0}
@@ -11,8 +11,22 @@ case $vulkan in
         ;;
 esac
 
-if [[ $(uname -s) != Darwin || $(uname -m) != arm64 ]]; then
-    echo "Run this script on Apple Silicon macOS (arm64)." >&2
+host_arch=$(uname -m)
+if [[ $(uname -s) != Darwin ]]; then
+    echo "Run this script on macOS." >&2
+    exit 1
+fi
+case ${BEEPLAYER_LGPL_ARCH:-$host_arch} in
+    arm64) goarch=arm64; macarch=arm64; meson_cpu=aarch64 ;;
+    amd64|x86_64) goarch=amd64; macarch=x86_64; meson_cpu=x86_64 ;;
+    *) echo "BEEPLAYER_LGPL_ARCH must be arm64 or amd64." >&2; exit 1 ;;
+esac
+if ! arch -"$macarch" /usr/bin/true; then
+    echo "This Mac cannot run $macarch build probes." >&2
+    exit 1
+fi
+if [[ $macarch == x86_64 ]] && ! command -v nasm >/dev/null; then
+    echo "Missing nasm, required for Intel media libraries." >&2
     exit 1
 fi
 for tool in autoreconf cmake curl git go gzip meson ninja patch pkg-config python3 strip xcrun; do
@@ -29,8 +43,9 @@ fi
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 cd "$root"
 mkdir -p deps
-if [[ -e deps/darwin-arm64 || -L deps/darwin-arm64 ]]; then
-    echo "Move the existing deps/darwin-arm64 directory before rebuilding." >&2
+target=darwin-$goarch
+if [[ -e deps/$target || -L deps/$target ]]; then
+    echo "Move the existing deps/$target directory before rebuilding." >&2
     exit 1
 fi
 work=$(mktemp -d "$root/deps/.lgpl-build.XXXXXXXX")
@@ -46,7 +61,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 prefix="$work/prefix"
-stage="$work/darwin-arm64"
+stage="$work/$target"
 notices="$stage/MediaNotices"
 cache=${BEEPLAYER_LGPL_CACHE:-"$work/archives"}
 mkdir -p "$cache" "$prefix" "$notices"
@@ -61,10 +76,35 @@ CC=$(xcrun --find clang)
 CXX=$(xcrun --find clang++)
 unset CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH LIBRARY_PATH DYLD_LIBRARY_PATH DYLD_FALLBACK_LIBRARY_PATH PKG_CONFIG_PATH PKG_CONFIG_SYSROOT_DIR
 export PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig"
-export CFLAGS="-O2 -ffile-prefix-map=$work=."
+export CFLAGS="-O2 -arch $macarch -ffile-prefix-map=$work=."
 export CXXFLAGS="$CFLAGS"
+export OBJCFLAGS="$CFLAGS"
 export CPPFLAGS=
-export LDFLAGS="-Wl,-headerpad_max_install_names"
+export LDFLAGS="-arch $macarch -Wl,-headerpad_max_install_names"
+
+meson_target=()
+if [[ $macarch != "$host_arch" ]]; then
+    cat > "$work/meson-target.ini" <<EOF
+[binaries]
+c = ['$CC', '-arch', '$macarch']
+cpp = ['$CXX', '-arch', '$macarch']
+objc = ['$CC', '-arch', '$macarch']
+objcpp = ['$CXX', '-arch', '$macarch']
+pkg-config = '$(command -v pkg-config)'
+ar = '$(xcrun --find ar)'
+strip = '$(xcrun --find strip)'
+
+[host_machine]
+system = 'darwin'
+cpu_family = '$meson_cpu'
+cpu = '$meson_cpu'
+endian = 'little'
+
+[properties]
+needs_exe_wrapper = false
+EOF
+    meson_target=(--cross-file "$work/meson-target.ini")
+fi
 
 manifest="$notices/SOURCES.tsv"
 printf 'Component\tSHA-256\tSource archive\n' > "$manifest"
@@ -121,24 +161,29 @@ fi
 # Apply the audited patches in lexical order to the pinned source. Keep their
 # exact contents and hashes with the source notices so a bundle is rebuildable.
 patchdir="$root/build/mpv/patches"
-if [[ $vulkan == 1 && -d "$patchdir" ]]; then
-    for patchfile in "$patchdir"/*.patch; do
-        [[ -f "$patchfile" ]] || continue
-        echo "Applying $(basename "$patchfile")"
-        (cd "$work/mpv" && patch --batch --forward -p1 < "$patchfile")
-        mkdir -p "$notices/mpv-patches"
-        cp "$patchfile" "$notices/mpv-patches/"
-        printf 'mpv-patch:%s\t%s\t%s\n' "$(basename "$patchfile")" \
-            "$(shasum -a 256 "$patchfile" | cut -d ' ' -f1)" \
-            "build/mpv/patches/$(basename "$patchfile")" >> "$manifest"
-    done
+if [[ ! -f "$patchdir/0002-coreaudio-hotplug-cleanup.patch" ]]; then
+    echo "Missing required mpv CoreAudio hotplug patch in $patchdir" >&2
+    exit 1
 fi
+for patchfile in "$patchdir"/*.patch; do
+    patchname=${patchfile##*/}
+    if [[ $vulkan == 0 && $patchname == *-macvk-*.patch ]]; then
+        continue
+    fi
+    echo "Applying $patchname"
+    (cd "$work/mpv" && patch --batch --forward -p1 < "$patchfile")
+    mkdir -p "$notices/mpv-patches"
+    cp "$patchfile" "$notices/mpv-patches/"
+    printf 'mpv-patch:%s\t%s\t%s\n' "$patchname" \
+        "$(shasum -a 256 "$patchfile" | cut -d ' ' -f1)" \
+        "build/mpv/patches/$patchname" >> "$manifest"
+done
 
 build_meson() {
     local name=$1
     shift
     meson setup "$work/build-$name" "$work/$name" --prefix="$prefix" --libdir=lib \
-        --buildtype=release --wrap-mode=nodownload -Ddefault_library=shared -Dauto_features=disabled "$@"
+        --buildtype=release --wrap-mode=nodownload -Ddefault_library=shared -Dauto_features=disabled ${meson_target[@]+"${meson_target[@]}"} "$@"
     meson compile -C "$work/build-$name" -j "$jobs"
     meson install -C "$work/build-$name" --no-rebuild
 }
@@ -148,7 +193,7 @@ build_cmake() {
     shift 2
     cmake -S "$work/$name/$source" -B "$work/build-$name" -G Ninja \
         -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_INSTALL_LIBDIR=lib \
-        -DCMAKE_PREFIX_PATH="$prefix" -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_SYSROOT="$SDKROOT" \
+        -DCMAKE_PREFIX_PATH="$prefix" -DCMAKE_OSX_ARCHITECTURES="$macarch" -DCMAKE_OSX_SYSROOT="$SDKROOT" \
         -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_INSTALL_NAME_DIR=@rpath \
         -DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF -DBUILD_SHARED_LIBS=ON "$@"
     cmake --build "$work/build-$name" --parallel "$jobs"
@@ -159,7 +204,7 @@ build_autotools() (
     cd "$work/$1"
     shift
     autoreconf --force --install
-    ./configure --prefix="$prefix" --enable-shared --disable-static "$@"
+    ./configure --prefix="$prefix" --host="$macarch-apple-darwin" --enable-shared --disable-static "$@"
     make -j "$jobs"
     make install
 )
@@ -248,7 +293,7 @@ build_autotools zimg
     cd "$work/ffmpeg"
     # Keep the full playback pipeline, including av://lavfi. Stream recording
     # remuxes to .mkv, .mka or .ts, and screenshots use the image encoders.
-    ./configure --prefix="$prefix" --arch=arm64 --cc="$CC" --cxx="$CXX" \
+    ./configure --prefix="$prefix" --arch="$macarch" --cc="$CC" --cxx="$CXX" \
         --disable-autodetect --disable-programs --disable-doc \
         --disable-debug --optflags=-Os --disable-devices --enable-indev=lavfi \
         --disable-encoders --enable-encoder=png,mjpeg,libwebp,aac,libvorbis,pcm_s16le,pcm_f32le,rawvideo,srt,ass,webvtt,subrip,wrapped_avframe \
@@ -287,7 +332,7 @@ build_autotools zimg
 # In mpv v0.41 libplacebo is a required Meson dependency, not a feature flag.
 build_meson mpv -Dgpl=false -Dlibmpv=true -Dcplayer=false -Drubberband=disabled \
     -Dcocoa=enabled -Dgl=enabled -Dgl-cocoa=enabled -Dvideotoolbox-gl=enabled "${mpv_gpu[@]}" \
-    -Dswift-build=enabled "-Dswift-flags=-target arm64-apple-macos$MACOSX_DEPLOYMENT_TARGET" \
+    -Dswift-build=enabled "-Dswift-flags=-target $macarch-apple-macos$MACOSX_DEPLOYMENT_TARGET" \
     -Dcoreaudio=enabled -Davfoundation=enabled -Diconv=enabled \
     -Dlibavdevice=enabled -Dzimg=enabled -Dbuild-date=false
 
@@ -316,7 +361,8 @@ cp "$work/soxr/"{LICENCE,COPYING.LGPL} "$notices/soxr/"
     cmake --version
     autoreconf --version | sed -n '1p'
     pkg-config --version
-    printf 'MACOSX_DEPLOYMENT_TARGET=%s\nSOURCE_DATE_EPOCH=%s\nBEEPLAYER_LGPL_VULKAN=%s\n' "$MACOSX_DEPLOYMENT_TARGET" "$SOURCE_DATE_EPOCH" "$vulkan"
+    printf 'MACOSX_DEPLOYMENT_TARGET=%s\nSOURCE_DATE_EPOCH=%s\nBEEPLAYER_LGPL_VULKAN=%s\nBEEPLAYER_LGPL_ARCH=%s\n' \
+        "$MACOSX_DEPLOYMENT_TARGET" "$SOURCE_DATE_EPOCH" "$vulkan" "$goarch"
 } > "$notices/BUILD_TOOLS.txt"
 gzip -9nc "$work/ffmpeg/ffbuild/config.log" > "$notices/ffmpeg/config.log.gz"
 cp "$work/build-mpv/meson-info/intro-buildoptions.json" "$notices/mpv/"
@@ -348,14 +394,14 @@ PY_ICD
 fi
 
 GOPROXY=${GOPROXY:-https://goproxy.cn,direct} CGO_ENABLED=0 \
-    go run ./scripts/download_libs.go --verify-lgpl --os=darwin --arch=arm64 --out "$work"
+    go run ./scripts/download_libs.go --verify-lgpl --os=darwin --arch="$goarch" --out "$work"
 
 # Refuse to nest or replace a directory created by a concurrent build.
-python3 - "$stage" "$root/deps/darwin-arm64" <<'PY'
+python3 - "$stage" "$root/deps/$target" <<'PY'
 import os
 import sys
 
 staged, destination = sys.argv[1:]
 os.rename(staged, destination)
 PY
-echo "Built verified dylibs in deps/darwin-arm64"
+echo "Built verified dylibs in deps/$target"

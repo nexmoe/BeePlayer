@@ -1058,10 +1058,35 @@ func (as *AIPageState) ImportMCPJSON(ctx context.Context, raw []byte) error {
 	as.mcpImportErr.Set("")
 	as.mcpImportJSON.Set("")
 	as.mcpImportOpen.Set(false)
-	as.mcpNoticeIsErr.Set(false)
-	as.mcpNotice.Set(i18n.T("settings.ai.mcp.importSuccess"))
+	as.setMCPNotice(i18n.T("settings.ai.mcp.importSuccess"), false)
 	as.Refresh()
 	return nil
+}
+
+func (as *AIPageState) setMCPNotice(msg string, isErr bool) {
+	as.mcpNoticeIsErr.Set(isErr)
+	as.mcpNotice.Set(msg)
+	if msg == "" {
+		return
+	}
+	if isErr {
+		as.w.toastError(msg)
+		return
+	}
+	as.w.toastSuccess(msg)
+}
+
+func (as *AIPageState) setSkillNotice(msg string, isErr bool) {
+	as.skillNoticeIsErr.Set(isErr)
+	as.skillNotice.Set(msg)
+	if msg == "" {
+		return
+	}
+	if isErr {
+		as.w.toastError(msg)
+		return
+	}
+	as.w.toastSuccess(msg)
 }
 
 // ExportMCPJSON exports configured MCP servers as standard mcp.json.
@@ -1075,8 +1100,7 @@ func (as *AIPageState) ExportMCPJSON(ctx context.Context) ([]byte, error) {
 	}
 	b, err := svc.ExportMCPJSON(ctx)
 	if err != nil {
-		as.mcpNoticeIsErr.Set(true)
-		as.mcpNotice.Set(err.Error())
+		as.setMCPNotice(err.Error(), true)
 		return nil, err
 	}
 	as.mcpExportOutput.Set(string(b))
@@ -1088,8 +1112,7 @@ func (as *AIPageState) ExportMCPJSON(ctx context.Context) ([]byte, error) {
 	} else if mygo.App.IsReady() {
 		mygo.Clipboard.WriteText(string(b))
 	}
-	as.mcpNoticeIsErr.Set(false)
-	as.mcpNotice.Set(i18n.T("settings.ai.mcp.exportCopied"))
+	as.setMCPNotice(i18n.T("settings.ai.mcp.exportCopied"), false)
 	return b, nil
 }
 
@@ -1126,8 +1149,7 @@ func (as *AIPageState) SetSharedSkills(enabled bool) error {
 		return errors.New("agent service unavailable")
 	}
 	if err := svc.SetSharedSkillsEnabled(enabled); err != nil {
-		as.skillNoticeIsErr.Set(true)
-		as.skillNotice.Set(err.Error())
+		as.setSkillNotice(err.Error(), true)
 		return err
 	}
 	as.skillNotice.Set("")
@@ -1159,8 +1181,7 @@ func (as *AIPageState) SetSkillEnabled(ctx context.Context, name string, enabled
 	pref.SkillName = name
 	pref.Enabled = enabled
 	if err := svc.SetSkillPref(ctx, pref); err != nil {
-		as.skillNoticeIsErr.Set(true)
-		as.skillNotice.Set(err.Error())
+		as.setSkillNotice(err.Error(), true)
 		return err
 	}
 	as.Refresh()
@@ -1180,8 +1201,7 @@ func (as *AIPageState) SetSkillPinned(ctx context.Context, name string, pinned b
 	pref.SkillName = name
 	pref.ShowInSidebar = pinned
 	if err := svc.SetSkillPref(ctx, pref); err != nil {
-		as.skillNoticeIsErr.Set(true)
-		as.skillNotice.Set(err.Error())
+		as.setSkillNotice(err.Error(), true)
 		return err
 	}
 	as.Refresh()
@@ -1259,8 +1279,7 @@ func (as *AIPageState) SaveSkillEditor(_ context.Context) error {
 	}
 	as.skillEditorErr.Set("")
 	as.skillEditorOpen.Set(false)
-	as.skillNoticeIsErr.Set(false)
-	as.skillNotice.Set(i18n.Tf("settings.ai.skills.savedNotice", map[string]any{"name": name}))
+	as.setSkillNotice(i18n.Tf("settings.ai.skills.savedNotice", map[string]any{"name": name}), false)
 	as.Refresh()
 	return nil
 }
@@ -1279,8 +1298,7 @@ func (as *AIPageState) ImportSkillPath(_ context.Context, path string) (string, 
 	as.skillImportErr.Set("")
 	as.skillImportPath.Set("")
 	as.skillImportOpen.Set(false)
-	as.skillNoticeIsErr.Set(false)
-	as.skillNotice.Set(i18n.Tf("settings.ai.skills.importedNotice", map[string]any{"name": name}))
+	as.setSkillNotice(i18n.Tf("settings.ai.skills.importedNotice", map[string]any{"name": name}), false)
 	as.Refresh()
 	return name, nil
 }
@@ -1292,12 +1310,10 @@ func (as *AIPageState) ResetSkill(_ context.Context, name string) error {
 		return errors.New("agent service unavailable")
 	}
 	if err := svc.ResetSkill(name); err != nil {
-		as.skillNoticeIsErr.Set(true)
-		as.skillNotice.Set(err.Error())
+		as.setSkillNotice(err.Error(), true)
 		return err
 	}
-	as.skillNoticeIsErr.Set(false)
-	as.skillNotice.Set(i18n.Tf("settings.ai.skills.resetNotice", map[string]any{"name": name}))
+	as.setSkillNotice(i18n.Tf("settings.ai.skills.resetNotice", map[string]any{"name": name}), false)
 	as.Refresh()
 	return nil
 }
@@ -1309,12 +1325,10 @@ func (as *AIPageState) DeleteSkill(_ context.Context, name string) error {
 		return errors.New("agent service unavailable")
 	}
 	if err := svc.DeleteSkill(name); err != nil {
-		as.skillNoticeIsErr.Set(true)
-		as.skillNotice.Set(err.Error())
+		as.setSkillNotice(err.Error(), true)
 		return err
 	}
-	as.skillNoticeIsErr.Set(false)
-	as.skillNotice.Set(i18n.Tf("settings.ai.skills.deletedNotice", map[string]any{"name": name}))
+	as.setSkillNotice(i18n.Tf("settings.ai.skills.deletedNotice", map[string]any{"name": name}), false)
 	as.Refresh()
 	return nil
 }
@@ -1325,17 +1339,17 @@ func (w *SettingsWindow) buildPageAI() *Page {
 		SwitchRow(w.deps.Config, config.KeyMCPServerEnabled,
 			i18n.T("settings.ai.mcp.localServer"), i18n.T("settings.ai.mcp.localServerDesc"),
 			"mcp", "streamable http", "localhost",
-		).WithIcon("plug").desktopOnly(),
-		CustomRow(
+		).desktopOnly(),
+		InlineRow(
 			i18n.T("settings.ai.mcp.clientConfig"), i18n.T("settings.ai.mcp.clientConfigDesc"),
-			w.renderMCPClientConfig, "mcp", "mcp.json", "streamable http",
-		).WithIcon("terminal").desktopOnly(),
+			w.renderMCPClientConfigButton, "mcp", "mcp.json", "streamable http",
+		).desktopOnly(),
 		CustomRow(
 			i18n.T("settings.ai.mcp.title"),
 			i18n.T("settings.ai.mcp.desc"),
 			func(rc *renderCtx) { w.renderAISectionMCP(rc, as) },
 			"mcp", "model context protocol", "stdio", "sse", "http", "mcp.json", "tools", "server", "approval",
-		).WithIcon("plug").WithFullWidth(),
+		).WithFullWidth(),
 	}
 	return &Page{
 		ID:              PageAI,
@@ -1353,7 +1367,7 @@ func (w *SettingsWindow) buildPageAI() *Page {
 						i18n.T("settings.ai.cli.desc"),
 						func(rc *renderCtx) { w.renderAISectionCLIs(rc, as) },
 						"cli", "codex", "claude", "gemini", "antigravity", "deepseek", "acp", "scan", "local",
-					).WithIcon("terminal").WithFullWidth(),
+					).WithFullWidth(),
 				},
 			},
 			{
@@ -1365,7 +1379,7 @@ func (w *SettingsWindow) buildPageAI() *Page {
 						i18n.T("settings.ai.providers.desc"),
 						func(rc *renderCtx) { w.renderAISectionProviders(rc, as) },
 						"byok", "api key", "openai", "anthropic", "google", "gemini", "deepseek", "openrouter", "ollama", "lm studio", "provider", "keychain", "model",
-					).WithIcon("cpu").WithFullWidth(),
+					).WithFullWidth(),
 				},
 			},
 			{
@@ -1380,10 +1394,9 @@ func (w *SettingsWindow) buildPageAI() *Page {
 					{
 						Title:       i18n.T("settings.ai.skills.shareTitle"),
 						Description: i18n.T("settings.ai.skills.shareDesc"),
-						Icon:        "folder-open",
 						Keywords:    []string{"skills", "shared", "agents", "claude", "codex", "alma", "privacy"},
 						Render: func(rc *renderCtx) {
-							renderRowShell(rc, "folder-open", i18n.T("settings.ai.skills.shareTitle"), i18n.T("settings.ai.skills.shareDesc"), "", func() {
+							renderRowShell(rc, "", i18n.T("settings.ai.skills.shareTitle"), i18n.T("settings.ai.skills.shareDesc"), "", func() {
 								sw := settingsSwitch(rc, as.sharedSkills, "").
 									Label(i18n.T("settings.ai.skills.shareTitle")).
 									Disabled(func() bool { return !as.agentReady.Get() }).
@@ -1399,7 +1412,7 @@ func (w *SettingsWindow) buildPageAI() *Page {
 						i18n.T("settings.ai.skills.desc"),
 						func(rc *renderCtx) { w.renderAISectionSkills(rc, as) },
 						"skills", "skill.md", "overview", "translate", "mindmap", "faq", "sidebar", "import", "prompt",
-					).WithIcon("toolbox").WithFullWidth(),
+					).WithFullWidth(),
 				},
 			},
 		},
@@ -2145,12 +2158,13 @@ func formatContextWindow(tokens int) string {
 	return fmt.Sprintf("%d ctx", tokens)
 }
 
-func (w *SettingsWindow) renderMCPClientConfig(rc *renderCtx) {
-	title := i18n.T("settings.ai.mcp.clientConfig")
+func (w *SettingsWindow) renderMCPClientConfigButton(rc *renderCtx) {
 	copyLabel := i18n.T("settings.ai.mcp.copyClientConfig")
 	label := ui.NewSignal(copyLabel)
-	renderRowShell(rc, "terminal", title, i18n.T("settings.ai.mcp.clientConfigDesc"), "", func() {
-		ui.Button(label).Label(copyLabel).OnClick(func() {
+	ui.Button(label).
+		Label(copyLabel).
+		Style(kubaiSecondaryBtnStyle(rc.sc)).
+		OnClick(func() {
 			var url, authorization string
 			if w.deps.MCPHTTPConnection != nil {
 				url, authorization = w.deps.MCPHTTPConnection()
@@ -2180,7 +2194,6 @@ func (w *SettingsWindow) renderMCPClientConfig(rc *renderCtx) {
 			}
 			label.Set(i18n.T("settings.ai.mcp.clientConfigCopied"))
 		})
-	})
 }
 
 func (w *SettingsWindow) renderAISectionMCP(rc *renderCtx, as *AIPageState) {
@@ -2222,19 +2235,6 @@ func (w *SettingsWindow) renderAISectionMCP(rc *renderCtx, as *AIPageState) {
 						OnClick(func() {
 							_, _ = as.ExportMCPJSON(context.Background())
 						})
-				})
-
-				ui.Show(func() bool { return as.mcpNotice.Get() != "" }, func() {
-					ui.Text(as.mcpNotice).Style(
-						s.FontSize(11.5),
-						s.FontWeight(s.Medium),
-						s.Dynamic(func() s.Attr {
-							if as.mcpNoticeIsErr.Get() {
-								return s.TextColor(rc.sc().danger)
-							}
-							return s.TextColor(rc.sc().positive)
-						}),
-					)
 				})
 			})
 
@@ -2675,19 +2675,6 @@ func (w *SettingsWindow) renderAISectionSkills(rc *renderCtx, as *AIPageState) {
 							as.skillImportErr.Set("")
 							as.skillImportOpen.Set(!as.skillImportOpen.Peek())
 						})
-				})
-
-				ui.Show(func() bool { return as.skillNotice.Get() != "" }, func() {
-					ui.Text(as.skillNotice).Style(
-						s.FontSize(11.5),
-						s.FontWeight(s.Medium),
-						s.Dynamic(func() s.Attr {
-							if as.skillNoticeIsErr.Get() {
-								return s.TextColor(rc.sc().danger)
-							}
-							return s.TextColor(rc.sc().positive)
-						}),
-					)
 				})
 			})
 

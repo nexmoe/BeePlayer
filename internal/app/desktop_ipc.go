@@ -48,6 +48,12 @@ func actionResult(err error) (any, error) {
 }
 
 func (a *Application) desktopCall(ctx context.Context, req ipc.DevRequest) (any, error) {
+	if res, handled, err := a.desktopPluginCall(ctx, req); handled {
+		return res, err
+	}
+	if res, handled, err := a.desktopSettingsCall(ctx, req); handled {
+		return res, err
+	}
 	var p ipc.DesktopParams
 	if err := json.Unmarshal(req.Params, &p); err != nil || p.Offset < 0 || p.Limit < 0 || p.Limit > 100 {
 		return nil, errors.New("ERR_INVALID_REQUEST: invalid arguments or page size (maximum 100)")
@@ -65,6 +71,9 @@ func (a *Application) desktopCall(ctx context.Context, req ipc.DevRequest) (any,
 		if err != nil {
 			return nil, err
 		}
+		if a.LibraryDB != nil {
+			_ = a.LibraryDB.ClearDevCatalogDetails(ctx, loaded.Manifest.Identifier)
+		}
 		a.pluginHosts.onUI(a.pluginsChanged)
 		return desktopRow{"pluginId": loaded.Manifest.Identifier, "version": loaded.Manifest.Version, "state": loaded.State, "development": true}, nil
 	case "plugin_unload_dev":
@@ -72,14 +81,33 @@ func (a *Application) desktopCall(ctx context.Context, req ipc.DevRequest) (any,
 		if err != nil {
 			return nil, err
 		}
+		if a.LibraryDB != nil {
+			_ = a.LibraryDB.ClearDevCatalogDetails(ctx, id)
+		}
 		a.pluginHosts.onUI(a.pluginsChanged)
 		return desktopRow{"pluginId": id, "restored": restored}, nil
 	case "plugin_sources":
+		if id != "" {
+			if pl := a.Plugins.Plugin(id); pl != nil && pl.Enabled && pl.State == plugin.StateReadyLazy {
+				_ = a.Plugins.ActivateOnDemand(id)
+			}
+		}
 		schemas := a.pluginSourceSchemas()
 		providers := []desktopRow{}
 		for _, b := range a.pluginHosts.list(id, "source") {
 			meta := b.data.(pluginSourceMeta)
-			row := desktopRow{"pluginId": meta.pluginID, "providerId": meta.key, "name": meta.name, "multiInstance": meta.multiInstance, "autoScan": meta.scanEnabled, "customMetadata": meta.call.Callbacks["0.getMetadata"] != nil, "search": meta.call.Callbacks["0.search"] != nil}
+			row := desktopRow{
+				"pluginId":       meta.pluginID,
+				"providerId":     meta.key,
+				"name":           meta.name,
+				"multiInstance":  meta.multiInstance,
+				"autoScan":       meta.scanEnabled,
+				"customMetadata": meta.call.Callbacks["0.getMetadata"] != nil,
+				"search":         meta.call.Callbacks["0.search"] != nil,
+				"catalogBrowse":  meta.call.Callbacks["0.queryCatalog"] != nil,
+				"catalogSearch":  meta.call.Callbacks["0.searchCatalog"] != nil,
+				"catalogDetail":  meta.call.Callbacks["0.getCatalogDetail"] != nil,
+			}
 			if len(meta.library.Categories)+len(meta.library.Filters) > 0 || meta.library.Catalog != nil || meta.library.Layout != nil {
 				row["library"] = meta.library
 			}

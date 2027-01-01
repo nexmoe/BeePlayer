@@ -121,14 +121,25 @@ func (m *PlayerMediaContext) ffmpegController() *ffmpeg.Controller {
 // MediaKeyForURL uses the same path and private URL identity as library watch progress.
 func MediaKeyForURL(rawURL string) string { return library.LegacyMediaKey(rawURL) }
 
+// MediaKeyForSnapshot returns the stable agent media identity for a player snapshot.
+// When TrackedMedia supplied a stable MediaKey (such as a library file ID),
+// it is preferred over the transient playback URL so chats survive restarts,
+// route failovers, signed URL refreshes, and offline/online switches.
+func MediaKeyForSnapshot(s player.Snapshot) string {
+	if s.MediaKey != "" {
+		return MediaKeyForURL(s.MediaKey)
+	}
+	return MediaKeyForURL(s.CurrentURL)
+}
+
 func (m *PlayerMediaContext) MediaKey() string {
-	path := m.MediaPath()
-	if path != "" && m.ResolveMediaKey != nil {
-		if key := m.ResolveMediaKey(path); key != "" {
+	s := m.snapshot()
+	if s.CurrentURL != "" && m.ResolveMediaKey != nil {
+		if key := m.ResolveMediaKey(s.CurrentURL); key != "" {
 			return MediaKeyForURL(key)
 		}
 	}
-	return MediaKeyForURL(path)
+	return MediaKeyForSnapshot(s)
 }
 
 func (m *PlayerMediaContext) Title() string {

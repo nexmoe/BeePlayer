@@ -48,6 +48,10 @@ public enum MediaSourceKind: String, CaseIterable, Identifiable, Codable, Sendab
     case webdav
     case s3
     case http
+    case smb
+    case ftp
+    case sftp
+    case nfs
 
     public var id: String { rawValue }
 
@@ -59,8 +63,16 @@ public enum MediaSourceKind: String, CaseIterable, Identifiable, Codable, Sendab
         case .webdav: return "WebDAV"
         case .s3: return "S3 / R2"
         case .http: return "HTTP Stream"
+        case .smb: return "SMB"
+        case .ftp: return "FTP"
+        case .sftp: return "SFTP"
+        case .nfs: return "NFS"
         }
     }
+
+    public var hasServerCatalog: Bool { self == .jellyfin || self == .emby || self == .plex }
+
+    public var usesPortableIndex: Bool { [.webdav, .s3, .smb, .ftp, .sftp, .nfs].contains(self) }
 
     public var systemImage: String {
         switch self {
@@ -69,6 +81,7 @@ public enum MediaSourceKind: String, CaseIterable, Identifiable, Codable, Sendab
         case .webdav: return "folder.fill.badge.person.crop"
         case .s3: return "icloud.fill"
         case .http: return "globe"
+        case .smb, .ftp, .sftp, .nfs: return "folder.fill"
         }
     }
 }
@@ -84,6 +97,7 @@ public struct MediaSource: Identifiable, Codable, Hashable, Sendable {
     public var bucket: String?
     public var region: String?
     public var prefix: String?
+    public var networkShare: String?
     public var forcePathStyle: Bool
     public var scanEnabled: Bool
     public var updatedAtMicros: Int64
@@ -100,6 +114,7 @@ public struct MediaSource: Identifiable, Codable, Hashable, Sendable {
         bucket: String? = nil,
         region: String? = nil,
         prefix: String? = nil,
+        networkShare: String? = nil,
         forcePathStyle: Bool = false,
         scanEnabled: Bool = true,
         updatedAtMicros: Int64 = Int64(Date().timeIntervalSince1970 * 1_000_000),
@@ -115,6 +130,7 @@ public struct MediaSource: Identifiable, Codable, Hashable, Sendable {
         self.bucket = bucket
         self.region = region
         self.prefix = prefix
+        self.networkShare = networkShare
         self.forcePathStyle = forcePathStyle
         self.scanEnabled = scanEnabled
         self.updatedAtMicros = updatedAtMicros
@@ -418,6 +434,15 @@ public struct MediaItem: Identifiable, Codable, Hashable, Sendable {
     public var chapters: [Chapter]
     public var audioTracks: [AudioTrack]
     public var subtitleTracks: [SubtitleTrack]
+    public var playingDevices: [String] = []
+    public var playingUpdatedAt: Date? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case id, mediaKey, sourceID, sourceName, sourceKind, kind, title, subtitle, overview,
+             year, rating, genres, posterURL, backdropURL, durationSec, positionSec, watched,
+             isFavorite, lastPlayedAt, episodeCode, searchTokens, versions, seasons, segments,
+             chapters, audioTracks, subtitleTracks
+    }
 
     public init(
         id: String,
@@ -482,7 +507,16 @@ public struct MediaItem: Identifiable, Codable, Hashable, Sendable {
         return min(1, max(0, positionSec / durationSec))
     }
 
+    public var isPlaying: Bool { !playingDevices.isEmpty }
+
+    public var playingDeviceSummary: String? {
+        guard let first = playingDevices.first else { return nil }
+        if playingDevices.count == 1 { return first }
+        return "\(first) +\(playingDevices.count - 1)"
+    }
+
     public var isInContinueWatching: Bool {
+        if isPlaying { return true }
         guard !watched else { return false }
         let ratio = progressRatio
         return ratio >= 0.02 && ratio < 0.96
@@ -609,6 +643,19 @@ public struct CinemaSettings: Codable, Hashable, Sendable {
     public var cloudKitBackupEnabled: Bool = true
     public var syncSourceID: String?
     public var syncSnapshotPath: String = "/beeplayer-sync/state.json"
+    // Optional backing fields preserve decoding of local settings written before Sync v2.
+    private var v2Domains: SyncV2DomainSet?
+    private var v2DesktopScanOnly: Bool?
+
+    public var syncV2Domains: SyncV2DomainSet {
+        get { v2Domains ?? .all }
+        set { v2Domains = newValue }
+    }
+
+    public var syncV2DesktopScanOnly: Bool {
+        get { v2DesktopScanOnly ?? true }
+        set { v2DesktopScanOnly = newValue }
+    }
 
     // Playback
     public var doublePressBackToExit: Bool = true

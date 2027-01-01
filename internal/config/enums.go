@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nexmoe/BeePlayer/internal/compat"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 )
 
@@ -57,7 +58,7 @@ func decodePreferenceEnum[T ~int](data []byte, value *T, choices map[T]enumChoic
 	return nil
 }
 
-// The numeric values match IINA's stored preferences. String gives the IINA/mpv
+// The numeric values are used in persisted preferences. String gives the configuration
 // spelling, Label gives a UI label, and JSON accepts either the integer or its name.
 
 // RenderMode controls the preferred video presentation path.
@@ -79,30 +80,6 @@ func (v RenderMode) String() string { return preferenceEnumChoice(renderModeChoi
 func (v RenderMode) Label() string  { return preferenceEnumLabel(renderModeChoices, v) }
 func (v *RenderMode) UnmarshalJSON(data []byte) error {
 	return decodePreferenceEnum(data, v, renderModeChoices)
-}
-
-type ActionAfterLaunch int
-
-const (
-	ActionAfterLaunchWelcomeWindow ActionAfterLaunch = 0
-	ActionAfterLaunchOpenPanel     ActionAfterLaunch = 1
-	ActionAfterLaunchNone          ActionAfterLaunch = 2
-)
-
-var actionAfterLaunchChoices = map[ActionAfterLaunch]enumChoice{
-	ActionAfterLaunchWelcomeWindow: {"welcomeWindow", "Welcome Window", "enum.actionAfterLaunch.welcomeWindow"},
-	ActionAfterLaunchOpenPanel:     {"openPanel", "Open Panel", "enum.actionAfterLaunch.openPanel"},
-	ActionAfterLaunchNone:          {"none", "None", "enum.actionAfterLaunch.none"},
-}
-
-func (v ActionAfterLaunch) String() string {
-	return preferenceEnumChoice(actionAfterLaunchChoices, v).code
-}
-func (v ActionAfterLaunch) Label() string {
-	return preferenceEnumLabel(actionAfterLaunchChoices, v)
-}
-func (v *ActionAfterLaunch) UnmarshalJSON(data []byte) error {
-	return decodePreferenceEnum(data, v, actionAfterLaunchChoices)
 }
 
 type ArrowButtonAction int
@@ -265,28 +242,33 @@ func (v *PinchAction) UnmarshalJSON(data []byte) error {
 	return decodePreferenceEnum(data, v, pinchActionChoices)
 }
 
-type IINAAutoLoadAction int
+type SubtitleMatching int
 
 const (
-	IINAAutoLoadActionDisabled IINAAutoLoadAction = 0
-	IINAAutoLoadActionMpvFuzzy IINAAutoLoadAction = 1
-	IINAAutoLoadActionIina     IINAAutoLoadAction = 2
+	SubtitleMatchingDisabled  SubtitleMatching = 0
+	SubtitleMatchingMpvFuzzy  SubtitleMatching = 1
+	SubtitleMatchingBeePlayer SubtitleMatching = 2
 )
 
-var iINAAutoLoadActionChoices = map[IINAAutoLoadAction]enumChoice{
-	IINAAutoLoadActionDisabled: {"disabled", "Disabled", "enum.iinaAutoLoadAction.disabled"},
-	IINAAutoLoadActionMpvFuzzy: {"mpvFuzzy", "mpv Fuzzy Match", "enum.iinaAutoLoadAction.mpvFuzzy"},
-	IINAAutoLoadActionIina:     {"iina", "BeePlayer Matching", "enum.iinaAutoLoadAction.iina"},
+var subtitleMatchingChoices = map[SubtitleMatching]enumChoice{
+	SubtitleMatchingDisabled:  {"disabled", "Disabled", "enum.subtitleMatching.disabled"},
+	SubtitleMatchingMpvFuzzy:  {"mpvFuzzy", "mpv Fuzzy Match", "enum.subtitleMatching.mpvFuzzy"},
+	SubtitleMatchingBeePlayer: {"beeplayer", "BeePlayer Matching", "enum.subtitleMatching.beeplayer"},
 }
 
-func (v IINAAutoLoadAction) String() string {
-	return preferenceEnumChoice(iINAAutoLoadActionChoices, v).code
+func (v SubtitleMatching) String() string {
+	return preferenceEnumChoice(subtitleMatchingChoices, v).code
 }
-func (v IINAAutoLoadAction) Label() string {
-	return preferenceEnumLabel(iINAAutoLoadActionChoices, v)
+func (v SubtitleMatching) Label() string {
+	return preferenceEnumLabel(subtitleMatchingChoices, v)
 }
-func (v *IINAAutoLoadAction) UnmarshalJSON(data []byte) error {
-	return decodePreferenceEnum(data, v, iINAAutoLoadActionChoices)
+func (v *SubtitleMatching) UnmarshalJSON(data []byte) error {
+	var code string
+	if len(data) > 0 && data[0] == '"' && json.Unmarshal(data, &code) == nil && strings.EqualFold(code, compat.LegacyNamespace) {
+		*v = SubtitleMatchingBeePlayer
+		return nil
+	}
+	return decodePreferenceEnum(data, v, subtitleMatchingChoices)
 }
 
 type AutoLoadAction int

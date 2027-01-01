@@ -2,7 +2,6 @@ package settings
 
 import (
 	"fmt"
-	"math"
 	"sync/atomic"
 	"time"
 
@@ -12,12 +11,12 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/tvcontrol"
+	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
 
 const (
 	settingsTVOverscanMinX float32 = 48
 	settingsTVOverscanMinY float32 = 27
-	settingsTVOverscanFrac float32 = 0.05
 )
 
 var mobileSettingsOverride atomic.Int32 // 0 = auto (platform.IsMobile), 1 = force mobile, 2 = force desktop
@@ -46,45 +45,51 @@ func setMobileSettingsForTest(mobile bool) func() {
 // TVSettingsMetrics captures 10-foot TV / Big Screen sizing and overscan tokens for Settings.
 type TVSettingsMetrics struct {
 	IsBigScreen           bool
+	SidebarWidth          float32
 	PageTitleFontSize     float32
 	SectionHeaderFontSize float32
 	TitleFontSize         float32
 	DescFontSize          float32
 	RowMinHeight          float32
 	RowPadV               float32
+	ContentPadX           float32
 	OverscanPadX          float32
 	OverscanPadY          float32
 }
 
-// SettingsTVMetrics returns layout & typography tokens for desktop or 10-foot TV / Big Screen Settings.
+// SettingsTVMetrics returns layout & typography tokens for desktop or 10-foot TV / Big Screen Settings,
+// delegating directly to studio.ResolveLayoutTokens as the single source of truth.
 func SettingsTVMetrics(bigScreen bool, viewportW, viewportH float32) TVSettingsMetrics {
+	tk := studio.ResolveLayoutTokens(bigScreen, viewportW)
 	if !bigScreen {
 		return TVSettingsMetrics{
 			IsBigScreen:           false,
-			PageTitleFontSize:     20,
-			SectionHeaderFontSize: 14,
-			TitleFontSize:         13,
-			DescFontSize:          11.5,
-			RowMinHeight:          46,
-			RowPadV:               10,
+			SidebarWidth:          tk.Settings.SidebarWidth,
+			PageTitleFontSize:     tk.Settings.PageTitleFontSize,
+			SectionHeaderFontSize: tk.Settings.SectionFontSize,
+			TitleFontSize:         tk.Settings.TitleFontSize,
+			DescFontSize:          tk.Settings.DescFontSize,
+			RowMinHeight:          tk.Settings.RowMinHeight,
+			RowPadV:               tk.Settings.RowPadV,
+			ContentPadX:           tk.Settings.PadX,
 		}
 	}
-	ovX := settingsTVOverscanMinX
-	if viewportW > 0 {
-		ovX = max(settingsTVOverscanMinX, float32(math.Round(float64(viewportW*settingsTVOverscanFrac))))
-	}
-	ovY := settingsTVOverscanMinY
-	if viewportH > 0 {
-		ovY = max(settingsTVOverscanMinY, float32(math.Round(float64(viewportH*settingsTVOverscanFrac))))
+	ovX := tk.Settings.PadX
+	ovY := tk.Settings.PadY
+	if platform.IsMobile() || (platform.IsTVOrBigScreen() && !platform.IsBigScreen()) {
+		ovX = max(ovX, settingsTVOverscanMinX)
+		ovY = max(ovY, settingsTVOverscanMinY)
 	}
 	return TVSettingsMetrics{
 		IsBigScreen:           true,
-		PageTitleFontSize:     28,
-		SectionHeaderFontSize: 19,
-		TitleFontSize:         19,
-		DescFontSize:          15.5,
-		RowMinHeight:          58,
-		RowPadV:               15,
+		SidebarWidth:          tk.Settings.SidebarWidth,
+		PageTitleFontSize:     tk.Settings.PageTitleFontSize,
+		SectionHeaderFontSize: tk.Settings.SectionFontSize,
+		TitleFontSize:         tk.Settings.TitleFontSize,
+		DescFontSize:          tk.Settings.DescFontSize,
+		RowMinHeight:          tk.Settings.RowMinHeight,
+		RowPadV:               tk.Settings.RowPadV,
+		ContentPadX:           tk.Settings.PadX,
 		OverscanPadX:          ovX,
 		OverscanPadY:          ovY,
 	}
@@ -278,7 +283,7 @@ func (w *SettingsWindow) stopSafeApplyTicker() {
 func (w *SettingsWindow) scheduleSafeApplyTick() {
 	w.stopSafeApplyTicker()
 	w.mu.Lock()
-	c := w.uiCtx
+	c := w.activeUIContextLocked()
 	w.mu.Unlock()
 	if c == nil || w.safeApply == nil {
 		return
@@ -345,43 +350,89 @@ func (w *SettingsWindow) renderSafeApplyBanner(colors func() kubaiColors) {
 					)
 				ui.Row().Style(s.Align(s.Center), s.Gap(10), s.NoShrink(true)).Children(func() {
 					ui.Button("Keep").
+						FocusRing(false).
 						Label("Keep Setting").
-						Style(kubaiPrimaryBtnStyle(colors), s.MinHeight(40), s.Padding(0, 18)).
+						Style(
+							kubaiPrimaryBtnStyle(colors),
+							s.MinHeight(40),
+							s.Padding(0, 18),
+							ui.Animate(studio.BigScreenFocusTransition),
+							s.Dynamic(func() s.Attr {
+								if !w.isBigScreen() {
+									return s.Attr{}
+								}
+								return studio.BigScreenFocusPrimaryCTAAttr(toStudioColors(colors()), studio.BigScreenLayoutTokens(0))
+							}),
+						).
 						OnClick(func() { w.ConfirmSafeApply() })
 					ui.Button("Revert").
+						FocusRing(false).
 						Label("Revert Setting").
-						Style(kubaiDangerBtnStyle(colors), s.MinHeight(40), s.Padding(0, 18)).
+						Style(
+							kubaiDangerBtnStyle(colors),
+							s.MinHeight(40),
+							s.Padding(0, 18),
+							ui.Animate(studio.BigScreenFocusTransition),
+							s.Dynamic(func() s.Attr {
+								if !w.isBigScreen() {
+									return s.Attr{}
+								}
+								return settingsBigScreenDangerFocusAttr(colors())
+							}),
+						).
 						OnClick(func() { w.CancelSafeApply() })
 				})
 			})
 	})
 }
 
+func settingsBigScreenDangerFocusAttr(sc kubaiColors) s.Attr {
+	if !sc.dark {
+		return s.Focused(
+			s.Background(sc.danger.Alpha(0.18)),
+			s.TextColor(sc.danger),
+			s.BorderWidth(1.5),
+			s.BorderColor(sc.danger),
+			s.Y(-1.5),
+			s.Scale(1.0),
+			s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(15, 23, 42, 0.14)}),
+		)
+	}
+	return s.Focused(
+		s.Background(sc.danger.Alpha(0.28)),
+		s.TextColor(s.Hex("#FFFFFF")),
+		s.BorderWidth(1.5),
+		s.BorderColor(s.RGBA(255, 255, 255, 0.72)),
+		s.Y(-1.5),
+		s.Scale(1.0),
+		s.Shadow(s.BoxShadow{Y: 8, Blur: 22, Color: s.RGBA(0, 0, 0, 0.42)}),
+	)
+}
+
 func (w *SettingsWindow) renderExitBigScreenButton(colors func() kubaiColors) {
 	ui.Show(w.isBigScreenPref, func() {
+		tk := studio.ResolveLayoutTokens(true, 0)
 		ui.Button(i18n.T("menu.exitBigScreenMode")).
+			FocusRing(false).
 			Label("Exit Big Screen Mode").
 			OnClick(w.triggerExitBigScreen).
 			Style(
 				s.NoShrink(true),
-				s.Height(40),
-				s.MinHeight(40),
-				s.Padding(0, 18),
-				s.Radius(20),
-				s.FontSize(15),
+				s.Height(tk.Chrome.CircleBtnSize),
+				s.MinHeight(tk.Chrome.CircleBtnSize),
+				s.Padding(0, 22),
+				s.Radius(tk.Chrome.CircleBtnSize/2),
+				s.FontSize(tk.Type.Control),
 				s.FontWeight(s.Semibold),
 				s.Cursor(s.CursorPointer),
+				ui.Animate(studio.BigScreenFocusTransition),
 				s.Dynamic(func() s.Attr {
 					sc := colors()
 					return s.Of(
 						s.Background(sc.danger.Alpha(0.16)),
 						s.TextColor(sc.danger),
 						s.Hover(s.Background(sc.danger.Alpha(0.24))),
-						s.Focused(
-							s.BorderWidth(2.5),
-							s.BorderColor(sc.textPrimary),
-							s.Background(sc.danger.Alpha(0.28)),
-						),
+						settingsBigScreenDangerFocusAttr(sc),
 					)
 				}),
 			)

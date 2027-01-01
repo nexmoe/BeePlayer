@@ -157,14 +157,14 @@ func TestChaptersPopoverInteractionMutualExclusionAndDelegation(t *testing.T) {
 	tt.Frame()
 
 	// 6. Legacy shortcuts ("chapter-panel" & "chapters-panel") and sidebar delegation toggle Chapters Popover.
-	if !core.HandleIINACommand("chapter-panel") || !mw.chaptersPopoverOpen.Peek() || ctrl.IsAnyShowing() {
+	if !core.HandleBindingCommand("chapter-panel") || !mw.chaptersPopoverOpen.Peek() || ctrl.IsAnyShowing() {
 		t.Fatalf("expected chapter-panel to open Chapters Popover without sidebar: pop=%v sb=%v",
 			mw.chaptersPopoverOpen.Peek(), ctrl.IsAnyShowing())
 	}
-	if !core.HandleIINACommand("chapter-panel") || mw.chaptersPopoverOpen.Peek() {
+	if !core.HandleBindingCommand("chapter-panel") || mw.chaptersPopoverOpen.Peek() {
 		t.Fatal("expected second chapter-panel to close Chapters Popover")
 	}
-	if !core.HandleIINACommand("chapters-panel") || !mw.chaptersPopoverOpen.Peek() {
+	if !core.HandleBindingCommand("chapters-panel") || !mw.chaptersPopoverOpen.Peek() {
 		t.Fatal("expected chapters-panel command to open Chapters Popover")
 	}
 	ctrl.Toggle(appuib.SidebarChapters)
@@ -190,7 +190,7 @@ func TestChaptersPopoverInteractionMutualExclusionAndDelegation(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
-	if !core.HandleIINACommand("chapter-panel") {
+	if !core.HandleBindingCommand("chapter-panel") {
 		t.Fatal("expected chapter-panel handled on narrow stage")
 	}
 	tt.Frame()
@@ -291,7 +291,7 @@ func TestAudioTrackSubmenuAndSidebarAudioDelegation(t *testing.T) {
 	}
 
 	// 4. audio-panel command opens directly on QuickSettingsPageAudio and toggles closed.
-	if !core.HandleIINACommand("audio-panel") {
+	if !core.HandleBindingCommand("audio-panel") {
 		t.Fatal("expected audio-panel command handled")
 	}
 	tt.Frame()
@@ -299,7 +299,7 @@ func TestAudioTrackSubmenuAndSidebarAudioDelegation(t *testing.T) {
 		t.Fatalf("expected audio-panel to open QuickSettingsPageAudio without sidebar: open=%v page=%v sb=%v",
 			mw.settingsPopoverOpen.Peek(), mw.settingsPopoverPage.Peek(), ctrl.IsAnyShowing())
 	}
-	if !core.HandleIINACommand("audio-panel") {
+	if !core.HandleBindingCommand("audio-panel") {
 		t.Fatal("expected second audio-panel command handled")
 	}
 	tt.Frame()
@@ -380,7 +380,7 @@ func TestTitlebarPinAndMenuButtonsCinemaWhiteInLightMode(t *testing.T) {
 		t.Fatalf("expected bright white pin icon pixels in Light Mode when unpinned, got 0 (rect=%+v)", pinRect)
 	}
 
-	// 2. Clicking Float on Top toggles isOnTopSig and renders crisp Kubai Brand Blue (#5393FF).
+	// 2. Clicking Float on Top toggles isOnTopSig and keeps monochrome cinema white (no blue active tint).
 	if err := tt.Click("Float on Top"); err != nil {
 		t.Fatalf("click Float on Top to pin: %v", err)
 	}
@@ -391,11 +391,17 @@ func TestTitlebarPinAndMenuButtonsCinemaWhiteInLightMode(t *testing.T) {
 	tt.MoveTo(ui.Point{X: 400, Y: 225})
 	tt.Advance(300 * time.Millisecond)
 
+	whitePinned := countPixels(pinRect, func(r, g, b uint8) bool {
+		return r > 180 && g > 180 && b > 180
+	})
+	if whitePinned == 0 {
+		t.Fatalf("expected bright monochrome white pin icon pixels when pinned, got 0 (rect=%+v)", pinRect)
+	}
 	bluePinned := countPixels(pinRect, func(r, g, b uint8) bool {
 		return b > 160 && g > 80 && r < 110
 	})
-	if bluePinned == 0 {
-		t.Fatalf("expected Kubai Brand Blue (#5393FF) pin icon pixels in Light Mode when pinned, got 0 (rect=%+v)", pinRect)
+	if bluePinned > 0 {
+		t.Fatalf("did not expect blue active pixels on pinned titlebar button, got %d (rect=%+v)", bluePinned, pinRect)
 	}
 
 	// 3. Clicking Float on Top again unpins cleanly.

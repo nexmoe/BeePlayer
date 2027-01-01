@@ -60,7 +60,8 @@ func TestEpisodeArtFallback(t *testing.T) {
 		// Then the first two thumbnails show the series art and the last shows its own image.
 		var pixels [3]color.RGBA
 		if !awaitPluginCondition(3*time.Second, func() bool {
-			tt.Frame()
+			// Advance the native fade even when rendering a frame takes longer under -race.
+			tt.Advance(50 * time.Millisecond)
 			img := tt.Image()
 			for i := range pixels {
 				r, ok := tt.Find(fmt.Sprintf("Episode Thumb S01E%02d", i+1))

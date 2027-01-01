@@ -18,6 +18,73 @@
       ],
       "type": "object"
     },
+    "CollectionListConfig": {
+      "properties": {
+        "addLabel": {
+          "type": "string"
+        },
+        "allowCustom": {
+          "type": "boolean"
+        },
+        "customLabel": {
+          "type": "string"
+        },
+        "idPattern": {
+          "type": "string"
+        },
+        "linkError": {
+          "type": "string"
+        },
+        "linkPattern": {
+          "type": "string"
+        },
+        "linkPlaceholder": {
+          "type": "string"
+        },
+        "maxItems": {
+          "type": "integer"
+        },
+        "namePlaceholder": {
+          "type": "string"
+        },
+        "presentations": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "presets": {
+          "items": {
+            "$ref": "#/$defs/CollectionListPreset"
+          },
+          "type": "array"
+        },
+        "presetsKey": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "CollectionListPreset": {
+      "properties": {
+        "collection": {
+          "type": "string"
+        },
+        "default": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "presentation": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
     "Contributes": {
       "properties": {
         "agentSkills": {
@@ -360,6 +427,9 @@
         "action": {
           "type": "string"
         },
+        "collectionList": {
+          "$ref": "#/$defs/CollectionListConfig"
+        },
         "default": {},
         "description": {
           "type": "string"
@@ -397,12 +467,14 @@
             "toggle",
             "select",
             "input",
+            "textarea",
             "secret",
             "path",
             "button",
             "color",
             "number",
-            "slider"
+            "slider",
+            "collection-list"
           ],
           "minLength": 1,
           "type": "string"
@@ -542,6 +614,9 @@
       ],
       "type": "integer"
     },
+    "category": {
+      "type": "string"
+    },
     "description": {
       "type": "string"
     },
@@ -560,6 +635,9 @@
       "type": "string"
     },
     "helpPage": {
+      "type": "string"
+    },
+    "icon": {
       "type": "string"
     },
     "identifier": {

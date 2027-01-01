@@ -11,10 +11,12 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
+	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
 	"github.com/nexmoe/BeePlayer/internal/review"
 	"github.com/nexmoe/BeePlayer/internal/review/color"
+	"github.com/nexmoe/BeePlayer/internal/syncv2"
 	"github.com/nexmoe/BeePlayer/internal/ui/menu"
 	uireview "github.com/nexmoe/BeePlayer/internal/ui/review"
 	"github.com/nexmoe/BeePlayer/internal/ui/welcome"
@@ -31,6 +33,7 @@ func (a *Application) EnsureReviewService() *ReviewService {
 	defer a.reviewMu.Unlock()
 	if a.Review == nil && !a.closing.Load() {
 		a.Review = NewReviewService(a.dataDir, a.Config, &a.media.sources, a.FFmpeg)
+		a.Review.onSyncChange = func() { a.syncChanged(syncv2.DomainPluginsReview) }
 	}
 	return a.Review
 }
@@ -316,6 +319,15 @@ func (a *Application) openInStudio(sourceID, name string) {
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		input, release, err := svc.PlaybackURL(ctx, sourceID, name)
+		loopback := strings.HasPrefix(input, "http://127.0.0.1:") && input != name
+		historyURL := input
+		var historySource string
+		if loopback {
+			historyURL = sourcePlayURL(sourceID, name)
+			if src, err := a.LibraryDB.GetSource(ctx, sourceID); err == nil {
+				historySource = src.Name
+			}
+		}
 		open := func() {
 			if !a.studioEnabled() || a.reviewHost != host {
 				if release != nil {
@@ -333,7 +345,8 @@ func (a *Application) openInStudio(sourceID, name string) {
 				release()
 				return
 			}
-			media := player.TrackedMedia{URL: input, Loopback: strings.HasPrefix(input, "http://127.0.0.1:")}
+			media := player.TrackedMedia{URL: input, Loopback: strings.HasPrefix(input, "http://127.0.0.1:"),
+				HistoryURL: historyURL, HistorySource: historySource}
 			if err := core.OpenTrackedMedia(media); err != nil {
 				release()
 				a.performCommand("open review clip", err)
@@ -342,10 +355,14 @@ func (a *Application) openInStudio(sourceID, name string) {
 			session.holdReviewStream(input, release)
 			session.Review.enterStudio()
 			if a.uiReady && mygo.App.IsReady() {
-				if core.Info.Snapshot().InMiniPlayer && a.Actions.ToggleMusicMode != nil {
-					a.Actions.ToggleMusicMode(core)
+				if platform.IsSingleWindow() {
+					a.presentPlayer(session)
+				} else {
+					if core.Info.Snapshot().InMiniPlayer && a.Actions.ToggleMusicMode != nil {
+						a.Actions.ToggleMusicMode(core)
+					}
+					session.Main.Show()
 				}
-				session.Main.Show()
 			}
 		}
 		if native {

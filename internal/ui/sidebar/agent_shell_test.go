@@ -2684,3 +2684,68 @@ func TestAgentNoSubtitlesGuardAndFeedback(t *testing.T) {
 		t.Errorf("unexpected owned writes: %v", ow)
 	}
 }
+
+func TestAgentPreservesChatsAcrossTransientURLSwitch(t *testing.T) {
+	cfg := openTestConfig(t)
+	stableKey := "file:ep-965-stable"
+	core := newAgentTestCore("https://route-a.example.com/ep-965/index.m3u8?token=1")
+	core.Info.Update(func(sn *player.Snapshot) {
+		sn.MediaKey = stableKey
+	})
+	svc := newTestAgentService(t, true)
+	chatThread, err := svc.CreateThread(context.Background(), stableKey, "黑田管理官")
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+
+	ctrl := New(core, cfg, nil, beeui.AppActions{})
+	t.Cleanup(ctrl.Close)
+	ctrl.SetAgentService(svc)
+	ctrl.OpenAgentFreeChat(chatThread.ID)
+
+	tt := ui.NewTester(renderSidebarHostView(ctrl), 1200, 800)
+	t.Cleanup(tt.Close)
+	tt.Advance(260 * time.Millisecond)
+
+	if got := ctrl.agentShell.activeThreadID.Peek(); got != chatThread.ID {
+		t.Fatalf("initial activeThreadID = %q, want %q", got, chatThread.ID)
+	}
+	if got := ctrl.agentShell.mediaKey.Peek(); got != stableKey {
+		t.Fatalf("initial mediaKey = %q, want %q", got, stableKey)
+	}
+
+	// Simulate route failover / restart resolving a different transient stream URL for the same episode.
+	core.Info.Update(func(sn *player.Snapshot) {
+		sn.CurrentURL = "https://route-b.example.com/ep-965/index.m3u8?token=2"
+		sn.MediaKey = stableKey
+	})
+	tt.Frame()
+
+	if got := ctrl.agentShell.mediaKey.Peek(); got != stableKey {
+		t.Fatalf("mediaKey after route switch = %q, want %q", got, stableKey)
+	}
+	if got := ctrl.agentShell.activeThreadID.Peek(); got != chatThread.ID {
+		t.Fatalf("activeThreadID after route switch = %q, want %q", got, chatThread.ID)
+	}
+	ctrl.agentShell.mu.RLock()
+	threadCount := len(ctrl.agentShell.allThreads)
+	ctrl.agentShell.mu.RUnlock()
+	if threadCount != 1 {
+		t.Fatalf("allThreads count after route switch = %d, want 1", threadCount)
+	}
+
+	// Switching to a different episode reloads threads for the new stable MediaKey.
+	otherKey := "file:ep-966-stable"
+	core.Info.Update(func(sn *player.Snapshot) {
+		sn.CurrentURL = "https://route-b.example.com/ep-966/index.m3u8?token=3"
+		sn.MediaKey = otherKey
+	})
+	tt.Frame()
+
+	if got := ctrl.agentShell.mediaKey.Peek(); got != otherKey {
+		t.Fatalf("mediaKey after episode switch = %q, want %q", got, otherKey)
+	}
+	if got := ctrl.agentShell.activeThreadID.Peek(); got == chatThread.ID {
+		t.Fatalf("expected activeThreadID to leave old episode thread %q", chatThread.ID)
+	}
+}

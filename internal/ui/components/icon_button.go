@@ -1,4 +1,4 @@
-// Package components provides IINA-faithful reusable native MyGo widgets for BeePlayer.
+// Package components provides reusable native MyGo widgets for BeePlayer.
 package components
 
 import (
@@ -10,7 +10,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
 
-// IconButtonOptions configures an IINA-style icon button.
+// IconButtonOptions configures an icon button.
 type IconButtonOptions struct {
 	// Icon provides a static SVG icon (e.g. theme.Icon("play")).
 	Icon *ui.SVG
@@ -34,7 +34,7 @@ type IconButtonOptions struct {
 	Radius float32
 	// HitSlop expands the clickable hit area around small toolbar buttons.
 	HitSlop float32
-	// Borderless keeps background completely transparent even when active (matching IINA OSC toolbar icons).
+	// Borderless keeps background completely transparent even when active.
 	Borderless bool
 	// Active highlights the button with the theme accent color.
 	Active bool
@@ -139,7 +139,7 @@ func IconButton(opts IconButtonOptions) ui.Element {
 				pressedBg = s.RGBA(0, 0, 0, 0.14)
 			}
 			if active {
-				fg = pal.Accent
+				fg = pal.TextPrimary
 				if !opts.Borderless && !opts.Glass {
 					bg = pal.ControlBg
 				}
@@ -155,12 +155,6 @@ func IconButton(opts IconButtonOptions) ui.Element {
 			}
 			if !opts.Glass {
 				attrs = append(attrs, s.Background(bg))
-			} else {
-				borderCol := s.RGBA(255, 255, 255, 0.16)
-				if !dark {
-					borderCol = s.RGBA(0, 0, 0, 0.12)
-				}
-				attrs = append(attrs, s.BorderWidth(1), s.BorderColor(borderCol))
 			}
 			if opts.HitSlop > 0 {
 				attrs = append(attrs, s.HitSlop(opts.HitSlop))
@@ -178,7 +172,11 @@ func IconButton(opts IconButtonOptions) ui.Element {
 					tint = s.RGBA(245, 245, 248, 0.52)
 				}
 				if activeOf() {
-					tint = pal.Accent.Alpha(0.32)
+					if dark {
+						tint = s.RGBA(255, 255, 255, 0.20)
+					} else {
+						tint = s.RGBA(0, 0, 0, 0.14)
+					}
 				}
 				return glass.Glass{
 					Style:       glass.Regular,

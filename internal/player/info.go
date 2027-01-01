@@ -21,8 +21,9 @@ type Snapshot struct {
 	SourceRevision                                          uint64 // current file's available routes or switching state changed
 	State                                                   model.PlayerState
 	PlaybackFailure                                         *PlaybackFailure
-	CurrentURL, Title, MediaTitle, Artist, Album            string
-	catalogTitle                                            string
+	CurrentURL, MediaKey, Title, MediaTitle, Artist, Album  string
+	SeriesID, EpisodeID                                     string
+	catalogTitle, catalogShow                               string
 	Artwork                                                 []byte
 	Position, Duration, Remaining, CacheUsed, CacheDuration float64
 	CacheForwardBytes                                       int64
@@ -65,6 +66,7 @@ type Snapshot struct {
 	VideoFilters, AudioFilters                              []model.Filter
 	ThumbnailCount                                          int
 	ThumbnailsProgress                                      float64
+	ThumbnailsFailed                                        bool
 	IsNetworkResource                                       bool
 	Live, SeekDisabled                                      bool
 	IsAudioOnly                                             model.MediaAudioStatus
@@ -312,7 +314,7 @@ func (p *PlaybackInfo) currentMediaMetrics() (url string, dur float64) {
 // SetThumbnails replaces the timeline previews. Pixel buffers are copied only
 // when entering the store, and never as part of a playback snapshot.
 func (p *PlaybackInfo) SetThumbnails(thumbs []model.Thumbnail, progress float64) {
-	p.updateThumbnails(thumbs, progress, false, 0, false)
+	p.updateThumbnails(thumbs, progress, false, 0, false, false)
 }
 
 func (p *PlaybackInfo) currentThumbnailEpoch() uint64 {
@@ -321,7 +323,7 @@ func (p *PlaybackInfo) currentThumbnailEpoch() uint64 {
 	return p.thumbnailEpoch
 }
 
-func (p *PlaybackInfo) updateThumbnails(thumbs []model.Thumbnail, progress float64, appendBatch bool, epoch uint64, checkEpoch bool) {
+func (p *PlaybackInfo) updateThumbnails(thumbs []model.Thumbnail, progress float64, appendBatch bool, epoch uint64, checkEpoch, failed bool) {
 	batch := slices.Clone(thumbs)
 	for i := range batch {
 		batch[i].RGBA = slices.Clone(batch[i].RGBA)
@@ -341,6 +343,7 @@ func (p *PlaybackInfo) updateThumbnails(thumbs []model.Thumbnail, progress float
 	}
 	p.state.ThumbnailCount = len(p.thumbnails)
 	p.state.ThumbnailsProgress = math.Max(0, math.Min(1, progress))
+	p.state.ThumbnailsFailed = failed
 	pubSnap := p.state
 	p.pub.Store(&pubSnap)
 	var callbacks []func()
@@ -427,7 +430,7 @@ func (p *PlaybackInfo) update(fn func(*Snapshot)) func() {
 	}
 	next.Remaining = math.Max(0, next.Duration-next.Position)
 	next.ThumbnailsProgress = math.Max(0, math.Min(1, next.ThumbnailsProgress))
-	changed := p.state.State != next.State
+	changed := p.state.State != next.State || p.state.MediaKey != next.MediaKey
 	detachReplacedSlices(&next, &before)
 	p.state = next
 	pubSnap := next

@@ -7,7 +7,15 @@ package mobilebridge
 */
 import "C"
 
-import _ "github.com/egoist/mygo/native" // installs ui.NativeView embedding
+import (
+	_ "github.com/egoist/mygo/native" // installs ui.NativeView embedding
+	"github.com/nexmoe/BeePlayer/internal/syncv2"
+)
+
+func init() {
+	syncv2.RegisterIOSCloudKitBridge(cloudKitBridge{invoke: call})
+	syncv2.RegisterIOSLANWakeupBridge(newLANWakeupBridge(call))
+}
 
 const mobile = true
 

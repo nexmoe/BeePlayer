@@ -9,8 +9,10 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 
+	"github.com/nexmoe/BeePlayer/internal/profile"
 	"golang.org/x/sys/unix"
 )
 
@@ -23,7 +25,8 @@ func DefaultEndpoint() (string, error) {
 			return "", err
 		}
 	}
-	return filepath.Join(dir, "beeplayer", "beeplayer.sock"), nil
+	slug := strings.ReplaceAll(strings.ToLower(profile.DesktopName()), " ", "-")
+	return filepath.Join(dir, slug, "beeplayer.sock"), nil
 }
 
 func listen(endpoint string) (net.Listener, string, func(), error) {

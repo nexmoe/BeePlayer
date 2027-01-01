@@ -24,7 +24,7 @@ type VolumeControlProps struct {
 	OnVolumeChange func(volume float64)
 }
 
-// VolumeIconName selects IINA's volume icon based on volume level and mute state.
+// VolumeIconName selects a volume icon based on volume level and mute state.
 func VolumeIconName(volume float64, muted bool) string {
 	if muted || volume <= 0 {
 		return "volume-mute"
@@ -52,7 +52,7 @@ func ClampVolume(volume, maxVol float64) float64 {
 	return volume
 }
 
-// VolumeControl renders IINA's mute toggle button paired with a smooth volume slider
+// VolumeControl renders a mute toggle button paired with a smooth volume slider
 // supporting boosted maxVolume up to 1000% (with a subtle 100% marker when > 100%).
 func VolumeControl(props VolumeControlProps) ui.Element {
 	getVol := func() float64 {
@@ -241,7 +241,7 @@ func VolumeControl(props VolumeControlProps) ui.Element {
 					}
 				}
 
-				// Authentic IINA / macOS 26 white horizontal capsule knob (14x9)
+				// macOS 26 white horizontal capsule knob (14x9)
 				knobRect := ui.Rect{X: knobX, Y: r.Y + (r.H-knobH)/2, W: knobW, H: knobH}
 				p.Shadow(knobRect, knobH/2, 0, 0.5, 2.5, 0, s.RGBA(0, 0, 0, 0.30))
 				p.Fill(knobRect, s.RGB(255, 255, 255), knobH/2)

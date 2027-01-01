@@ -229,7 +229,7 @@ func (c *Coordinator) Detail(ctx context.Context, s Source, p vfs.CatalogProvide
 		r.Limit = 200
 	}
 	caps, ok := p.CatalogCapabilities()
-	if !ok || caps.Revision != s.Revision || caps.Provider != s.Provider || r.Limit < 1 || r.Limit > 200 || !vfs.ValidCatalogID(r.ID) || r.AnchorPath != "" && !vfs.ValidCatalogPath(r.AnchorPath) {
+	if !ok || caps.Revision != s.Revision || caps.Provider != s.Provider || r.Season < 0 || r.Season > 9999 || r.Limit < 1 || r.Limit > 200 || !vfs.ValidCatalogID(r.ID) || r.AnchorPath != "" && !vfs.ValidCatalogPath(r.AnchorPath) {
 		return out, fs.ErrInvalid
 	}
 	err := c.get(ctx, s, true, refresh, r, &out, func(ctx context.Context) (any, error) { return p.GetCatalogDetail(ctx, r) })

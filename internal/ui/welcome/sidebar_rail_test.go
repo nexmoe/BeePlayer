@@ -55,7 +55,7 @@ func TestWelcomeVidBeeSidebarRailGeometryAndInteractions(t *testing.T) {
 		t.Fatal("did not expect redundant Welcome Page Title on Home")
 	}
 
-	// 2. Sidebar uses solid opaque background, no border, and light-gray active highlight.
+	// 2. Sidebar uses transparent backdrop over immersive Cinema cover stage and solid palette otherwise.
 	lightPal := resolveRailPalette(studio.LightColors)
 	darkPal := resolveRailPalette(studio.DarkColors)
 	if lightPal.selectedBg.R != lightPal.selectedBg.G || lightPal.selectedBg.G != lightPal.selectedBg.B {
@@ -71,17 +71,16 @@ func TestWelcomeVidBeeSidebarRailGeometryAndInteractions(t *testing.T) {
 		t.Fatalf("SidebarRailBorderW = %v, want 0 (borderless rail)", SidebarRailBorderW)
 	}
 
-	// 3. Centered BeePlayer brand logo (40x40) with no product-name text underneath,
-	//    and circular active highlight (radius == tileSize/2).
-	logoRect := findUnclipped(t, tt, "BeePlayer Brand Logo")
-	assertDIPNear(t, "brandLogo.W", logoRect.W, SidebarBrandLogoSize, tol)
-	assertDIPNear(t, "brandLogo.H", logoRect.H, SidebarBrandLogoSize, tol)
-	assertDIPNear(t, "brandLogo.CenterX", logoRect.X+logoRect.W/2, (SidebarRailWidth-SidebarRailBorderW)/2, tol)
-	if _, exists := tt.Find("BeePlayer Brand Name"); exists {
-		t.Error("sidebar should not render BeePlayer product-name text under the logo")
+	// 3. Sidebar rail omits the brand logo and product-name text,
+	//    and uses a circular active highlight (radius == tileSize/2).
+	if _, exists := tt.Find("BeePlayer Brand Logo"); exists {
+		t.Error("sidebar should not render BeePlayer brand logo")
 	}
-	if SidebarItemRadius != SidebarItemTileSize/2 {
-		t.Fatalf("SidebarItemRadius = %v, want %v (circular active pill)", SidebarItemRadius, SidebarItemTileSize/2)
+	if _, exists := tt.Find("BeePlayer Brand Name"); exists {
+		t.Error("sidebar should not render BeePlayer product-name text")
+	}
+	if SidebarItemRadius != 9999 {
+		t.Fatalf("SidebarItemRadius = %v, want 9999 (full pill/circular active highlight)", SidebarItemRadius)
 	}
 
 	// 4. Primary nav items (4 items — Recents lives inside Library, Search lives in the Home header):
@@ -93,7 +92,7 @@ func TestWelcomeVidBeeSidebarRailGeometryAndInteractions(t *testing.T) {
 		{NavHome, "Home"},
 		{NavAllMedia, "Library"},
 		{NavSources, "Sources"},
-		{NavDownloads, "Downloads"},
+		{NavMe, "Me"},
 	}
 	if _, exists := tt.Find("Sidebar Icon search"); exists {
 		t.Fatal("Search should live in the Home header search box, not in the sidebar rail")
@@ -119,12 +118,13 @@ func TestWelcomeVidBeeSidebarRailGeometryAndInteractions(t *testing.T) {
 		}
 	}
 
-	// Verify primary nav group is vertically centered inside Welcome Navigation scroll area.
+	// Verify primary nav group is top-aligned inside Welcome Navigation scroll area and aligns vertically with Home header.
 	navScrollRect := findUnclipped(t, tt, "Welcome Navigation")
 	navGroupRect := findUnclipped(t, tt, "Sidebar Nav Group primary")
-	navScrollCenterY := navScrollRect.Y + navScrollRect.H/2
-	navGroupCenterY := navGroupRect.Y + navGroupRect.H/2
-	assertDIPNear(t, "primaryNavGroup.CenterY == navScroll.CenterY", navGroupCenterY, navScrollCenterY, 2.0)
+	assertDIPNear(t, "primaryNavGroup.Top == navScroll.Top", navGroupRect.Y, navScrollRect.Y, 2.0)
+	homeBtn := findButtonUnclipped(t, tt, "Home")
+	letterRect := findUnclipped(t, tt, "BeePlayer Brand Lettering")
+	assertDIPNear(t, "lettering.CenterY == homeBtn.CenterY", letterRect.Y+letterRect.H/2, homeBtn.Y+homeBtn.H/2, tol)
 
 	// 5. Inline Search Box lives in the Welcome Header on Home (to the right of the sidebar).
 	searchBox := findUnclipped(t, tt, "Search Welcome")
@@ -197,65 +197,28 @@ func TestWelcomeVidBeeSidebarRailGeometryAndInteractions(t *testing.T) {
 		t.Fatal("expected Sources rail item to stay active while browsing an individual source")
 	}
 
-	// 8. Bottom icon-only actions (Settings & About): exact same 48x48 tile, 20x20 icon, gap, and UI as nav.
-	//    Clicking About navigates INLINE to NavAbout (NO separate About window!).
+	// 8. Bottom icon-only action (Settings): exact same 48x48 tile, 20x20 icon, and UI as nav.
+	//    About is now a subpage inside Settings rather than a separate rail button.
 	settingsBtn := findButtonUnclipped(t, tt, "Settings…")
-	aboutBtn := findButtonUnclipped(t, tt, "About")
 	settingsIcon := findUnclipped(t, tt, "Sidebar Icon settings")
-	aboutIcon := findUnclipped(t, tt, "Sidebar Icon "+NavAbout)
 	assertDIPNear(t, "settings.X", settingsBtn.X, SidebarNavTileLeft, tol)
 	assertDIPNear(t, "settings.W", settingsBtn.W, SidebarItemTileSize, tol)
 	assertDIPNear(t, "settings.H", settingsBtn.H, SidebarItemTileSize, tol)
 	assertDIPNear(t, "settings.icon.W", settingsIcon.W, SidebarItemIconSize, tol)
 	assertDIPNear(t, "settings.icon.H", settingsIcon.H, SidebarItemIconSize, tol)
-	assertDIPNear(t, "about.X", aboutBtn.X, SidebarNavTileLeft, tol)
-	assertDIPNear(t, "about.W", aboutBtn.W, SidebarItemTileSize, tol)
-	assertDIPNear(t, "about.H", aboutBtn.H, SidebarItemTileSize, tol)
-	assertDIPNear(t, "about.icon.W", aboutIcon.W, SidebarItemIconSize, tol)
-	assertDIPNear(t, "about.icon.H", aboutIcon.H, SidebarItemIconSize, tol)
-	assertDIPNear(t, "bottom gap parity", aboutBtn.Y-(settingsBtn.Y+settingsBtn.H), SidebarItemGap, tol)
-	if settingsBtn.Y < 580 || aboutBtn.Y <= settingsBtn.Y {
-		t.Errorf("expected Settings (Y=%.1f) and About (Y=%.1f) pinned at bottom of 740px rail", settingsBtn.Y, aboutBtn.Y)
+	if settingsBtn.Y < 580 {
+		t.Errorf("expected Settings (Y=%.1f) pinned at bottom of 740px rail", settingsBtn.Y)
 	}
 	if _, exists := tt.Find("Sidebar Label settings"); exists {
 		t.Error("bottom Settings button should not show a caption label")
 	}
-	if _, exists := tt.Find("Sidebar Label about"); exists {
-		t.Error("bottom About button should not show a caption label")
-	}
-
-	if err := tt.Click("About"); err != nil {
-		t.Fatalf("click About: %v", err)
-	}
-	tt.Frame()
-	if got := w.selectedNav.Peek(); got != NavAbout {
-		t.Fatalf("selectedNav after About click = %q, want %q", got, NavAbout)
-	}
-	if _, exists := tt.Find("Search Welcome"); exists {
-		t.Fatal("did not expect Search Welcome input on About page")
-	}
-	if _, exists := tt.Find("Welcome Page Title"); exists {
-		t.Fatal("did not expect redundant Welcome Page Title on About page")
+	if _, exists := tt.Find("Sidebar Icon " + NavAbout); exists {
+		t.Error("did not expect separate About icon in bottom rail")
 	}
 	if aboutWinCalls != 0 {
-		t.Fatalf("aboutWinCalls = %d, want 0 (About must render inline, never open a separate window)", aboutWinCalls)
+		t.Fatalf("aboutWinCalls = %d, want 0", aboutWinCalls)
 	}
-	if _, ok := tt.Find("Welcome About Page"); !ok {
-		t.Fatal("expected inline Welcome About Page")
-	}
-	if _, ok := tt.Find("Sidebar Selected Highlight bottom"); !ok {
-		t.Fatal("expected bottom group traveling selected highlight when About is active")
-	}
-	if err := tt.Click("Check for Updates"); err != nil {
-		t.Fatalf("click Check for Updates on inline About page: %v", err)
-	}
-	tt.Frame()
-	if updateCalls != 1 {
-		t.Fatalf("updateCalls = %d, want 1", updateCalls)
-	}
-	if !tt.HasText("Up to date") {
-		t.Fatal("expected Up to date status after Check for Updates")
-	}
+	_ = updateCalls
 
 	if err := tt.Click("Settings…"); err != nil {
 		t.Fatalf("click Settings: %v", err)
@@ -263,6 +226,15 @@ func TestWelcomeVidBeeSidebarRailGeometryAndInteractions(t *testing.T) {
 	if len(settingsCalls) != 1 || settingsCalls[0] != "" {
 		t.Fatalf("settingsCalls = %v, want [\"\"]", settingsCalls)
 	}
+
+	// 9. Detail Floating Header Back button aligns vertically (same CenterY) with the top-aligned Home rail tile.
+	w.SelectNav(NavHome)
+	w.OpenDetail("m-dune")
+	tt.Advance(500 * time.Millisecond)
+	tt.Frame()
+	homeTile := findButtonUnclipped(t, tt, "Home")
+	backBtn := findButtonUnclipped(t, tt, "Back")
+	assertDIPNear(t, "detailBack.CenterY == homeTile.CenterY", backBtn.Y+backBtn.H/2, homeTile.Y+homeTile.H/2, tol)
 
 	assertReactiveClean(t, tt)
 }
@@ -387,15 +359,17 @@ func TestWelcomeWindowsAdaptationLogoAndHeaderGeometry(t *testing.T) {
 		tt := ui.NewTester(w.View(), 1080, 740)
 		t.Cleanup(tt.Close)
 
-		// Windows: no top-left traffic lights, so the 40x40 logo sits symmetrically at (20, 20)
-		// instead of leaving a 54 DIP macOS traffic-light void above it.
+		// Windows: no top-left traffic lights, so the nav scroll starts cleanly at Y=8
+		// without a brand logo or macOS traffic-light void above it.
 		tt.SetTitleBar(winTB)
 		tt.Frame()
 		tt.Frame()
 
-		winLogo := findUnclipped(t, tt, "BeePlayer Brand Logo")
-		assertDIPNear(t, "win.logo.X", winLogo.X, 20, tol)
-		assertDIPNear(t, "win.logo.Y", winLogo.Y, 20, tol)
+		if _, exists := tt.Find("BeePlayer Brand Logo"); exists {
+			t.Fatal("did not expect BeePlayer Brand Logo in sidebar rail")
+		}
+		winNav := findUnclipped(t, tt, "Welcome Navigation")
+		assertDIPNear(t, "win.nav.Y", winNav.Y, 36, tol)
 
 		// Header controls sit cleanly below Windows's 32 DIP caption buttons and stay flush-right at W - PagePadX.
 		quickOpen := findUnclipped(t, tt, "Quick Open")
@@ -404,13 +378,18 @@ func TestWelcomeWindowsAdaptationLogoAndHeaderGeometry(t *testing.T) {
 		}
 		assertDIPNear(t, "win.quickOpen.Right", quickOpen.X+quickOpen.W, 1080-PagePadX, tol)
 
-		// macOS: traffic lights on the left keep full clearance above the logo.
+		// macOS: traffic lights on the left keep full clearance above the floating capsule.
 		tt.SetTitleBar(macTB)
 		tt.Frame()
 		tt.Frame()
 
-		macLogo := findUnclipped(t, tt, "BeePlayer Brand Logo")
-		assertDIPNear(t, "mac.logo.Y", macLogo.Y, 44, tol)
+		if _, exists := tt.Find("BeePlayer Brand Logo"); exists {
+			t.Fatal("did not expect BeePlayer Brand Logo in sidebar rail on macOS")
+		}
+		macNav := findUnclipped(t, tt, "Welcome Navigation")
+		if macNav.Y < macTB.Bottom {
+			t.Fatalf("expected macOS nav scroll (Y=%.1f) to clear traffic lights (Bottom=%.1f)", macNav.Y, macTB.Bottom)
+		}
 
 		assertReactiveClean(t, tt)
 	})
@@ -431,12 +410,12 @@ func TestWelcomeWindowsAdaptationLogoAndHeaderGeometry(t *testing.T) {
 		tt.Frame()
 		tt.Frame()
 
-		aboutBtn := findButtonUnclipped(t, tt, "About")
-		if aboutBtn.Y < winTB.Bottom {
-			t.Fatalf("expected compact header button (Y=%.1f) below Windows caption bar (%.1f)", aboutBtn.Y, winTB.Bottom)
+		quickOpenBtn := findUnclipped(t, tt, "Quick Open")
+		if quickOpenBtn.Y < winTB.Bottom {
+			t.Fatalf("expected compact header button (Y=%.1f) below Windows caption bar (%.1f)", quickOpenBtn.Y, winTB.Bottom)
 		}
 		padX := compactPagePadXForWidth(winW)
-		assertDIPNear(t, "compact.win.about.Right", aboutBtn.X+aboutBtn.W, winW-padX, tol)
+		assertDIPNear(t, "compact.win.quickOpen.Right", quickOpenBtn.X+quickOpenBtn.W, winW-padX, tol)
 
 		assertReactiveClean(t, tt)
 	})
@@ -455,8 +434,12 @@ func TestWelcomeWindowsAdaptationLogoAndHeaderGeometry(t *testing.T) {
 		secHeader := findUnclipped(t, tt, "Embedded Sidebar Header")
 		settingsHeader := findUnclipped(t, tt, "Settings Header")
 		settingsTitle := findUnclipped(t, tt, "Settings Page Title")
-		assertDIPNear(t, "win.layer2TopSpacer.H", secHeader.H, 36+2, tol)
-		assertDIPNear(t, "win.settingsHeader.H", settingsHeader.H, 36+HeaderRowH+HeaderBarGap, tol)
+		homeTile := findButtonUnclipped(t, tt, "Home")
+		searchSettings := findUnclipped(t, tt, "Search Settings")
+		assertDIPNear(t, "win.layer2TopSpacer.H", secHeader.H, 42, tol)
+		assertDIPNear(t, "win.settingsHeader.H", settingsHeader.H, 36+48+36, tol)
+		assertDIPNear(t, "win.searchSettings.CenterY == home.CenterY", searchSettings.Y+searchSettings.H/2, homeTile.Y+homeTile.H/2, tol)
+		assertDIPNear(t, "win.settingsTitle.CenterY == home.CenterY", settingsTitle.Y+settingsTitle.H/2, homeTile.Y+homeTile.H/2, tol)
 		if settingsTitle.Y < winTB.Bottom {
 			t.Fatalf("expected Settings Page Title (Y=%.1f) below Windows caption bar (%.1f)", settingsTitle.Y, winTB.Bottom)
 		}
@@ -495,10 +478,12 @@ func TestWelcomeWindowsAdaptationLogoAndHeaderGeometry(t *testing.T) {
 		tt.Frame()
 		tt.Frame()
 
-		logo := findUnclipped(t, tt, "BeePlayer Brand Logo")
-		logoCenterY := logo.Y + logo.H/2
-		assertDIPNear(t, "winCustom.logo.Y", logo.Y, 20, tol)
-		assertDIPNear(t, "winCustom.logo.CenterY", logoCenterY, 40, tol)
+		if _, exists := tt.Find("BeePlayer Brand Logo"); exists {
+			t.Fatal("did not expect BeePlayer Brand Logo in sidebar rail")
+		}
+		wantControlsCenterY := studio.CustomHeaderTopPad + HeaderRowH/2
+		homeWinTile := findButtonUnclipped(t, tt, "Home")
+		assertDIPNear(t, "winCustom.home.CenterY", homeWinTile.Y+homeWinTile.H/2, wantControlsCenterY, tol)
 
 		checkRoute := func(routeName string) {
 			t.Helper()
@@ -508,9 +493,16 @@ func TestWelcomeWindowsAdaptationLogoAndHeaderGeometry(t *testing.T) {
 			if !(minBtn.X < maxBtn.X && maxBtn.X < closeBtn.X) {
 				t.Fatalf("%s: expected Minimize -> Maximize -> Close order, got min=%+v max=%+v close=%+v", routeName, minBtn, maxBtn, closeBtn)
 			}
-			// Custom window controls stay vertically aligned with the 40x40 BeePlayer logo (CenterY == 40)
+			// Custom window controls stay vertically aligned at CenterY == 40
 			// and anchored near the top-right edge across every Cinema route with zero jump.
-			assertDIPNear(t, routeName+".close.CenterY", closeBtn.Y+closeBtn.H/2, logoCenterY, tol)
+			assertDIPNear(t, routeName+".close.CenterY", closeBtn.Y+closeBtn.H/2, wantControlsCenterY, tol)
+			if routeName == "home" || routeName == "library" || routeName == "sources" || routeName == "about" {
+				letter := findUnclipped(t, tt, "BeePlayer Brand Lettering")
+				assertDIPNear(t, routeName+".lettering.CenterY == home.CenterY", letter.Y+letter.H/2, wantControlsCenterY, tol)
+			} else if routeName == "detail" {
+				back := findButtonUnclipped(t, tt, "Back")
+				assertDIPNear(t, routeName+".back.CenterY == home.CenterY", back.Y+back.H/2, wantControlsCenterY, tol)
+			}
 			if closeBtn.X+closeBtn.W < winW-studio.CustomHeaderRightPad-6 || closeBtn.X+closeBtn.W > winW-studio.CustomHeaderRightPad+1 {
 				t.Fatalf("%s: Close button right=%.2f outside expected top-right band near %.2f", routeName, closeBtn.X+closeBtn.W, winW-studio.CustomHeaderRightPad)
 			}

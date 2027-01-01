@@ -3,6 +3,8 @@ package welcome
 import (
 	"slices"
 	"strings"
+
+	"github.com/nexmoe/BeePlayer/internal/model"
 )
 
 // Apply custom category *bindings* to indexed cards, not the visible tab IDs.
@@ -79,86 +81,107 @@ func matchesCatalogFields(c *MediaCard, selection map[string]string) bool {
 	return true
 }
 
-type catalogTitleKey struct {
-	title string
-	year  int
+// UniqueWorkCards keeps the first available origin of a favorite. The
+// caller passes an owned slice, as with mergeCatalogCards.
+func UniqueWorkCards(cards []MediaCard) []MediaCard {
+	out, _ := mergeCatalogCards(cards)
+	return out
 }
 
-func movieGroupingKey(c *MediaCard) catalogTitleKey {
-	if c.Kind != MediaMovie || c.Year <= 0 || c.Live || len(c.ExternalIDs) != 0 {
-		return catalogTitleKey{}
-	}
-	return catalogTitleKey{strings.ToLower(strings.TrimSpace(c.Title)), c.Year}
-}
-
-func consistentIDs(a, b map[string]string) bool {
-	for key, x := range a {
-		if y := b[key]; y != "" && x != "" && x != y {
-			return false
-		}
-	}
-	return true
-}
-
-// Merge for display only. The first card owns the primary action, other IDs
-// remain independent entry points. Never combine two cuts from a single source
-// by name, or trust a provider-private ID as a cross-source identifier.
+// The first card opens the work. Retain the other headers for automatic
+// route discovery. Never combine two cuts from a single source by name,
+// or trust a provider-private ID as a cross-source identifier.
 func mergeCatalogCards(cards []MediaCard) ([]MediaCard, map[string][]MediaCard) {
 	type identity struct{ source, id string }
-	type external struct {
-		kind         MediaKind
-		field, value string
-	}
-	exact := map[identity]int{}
-	ext := map[external]int{}
-	byTitle := map[catalogTitleKey]int{}
-	ambiguous := map[catalogTitleKey]bool{}
-	seen := map[struct {
+	type sourceKey struct {
 		source string
-		k      catalogTitleKey
-	}]bool{}
+		key    model.WorkKey
+	}
+	type workRef struct {
+		model.WorkIdentity
+		id string
+	}
+	works := make([]workRef, len(cards))
+	ambiguous := map[model.WorkKey]bool{}
+	knownIDs := map[model.WorkKey]string{}
+	seen := map[sourceKey]string{}
 	for i := range cards {
-		k := movieGroupingKey(&cards[i])
-		if k.title == "" {
+		c := &cards[i]
+		if c.Live || c.Kind != MediaMovie && c.Kind != MediaSeries {
 			continue
 		}
-		key := struct {
-			source string
-			k      catalogTitleKey
-		}{cards[i].SourceID, k}
-		if seen[key] {
-			ambiguous[k] = true
+		works[i] = workRef{model.NewWorkIdentity(string(c.Kind), c.Title, c.OriginalTitle, c.Year, c.ExternalIDs), c.WorkID}
+		for key := range works[i].Keys {
+			// An unbound card cannot choose between two persisted works by
+			// display name or by an ID those works happen to share.
+			if c.WorkID != "" {
+				if previous := knownIDs[key]; previous != "" && previous != c.WorkID {
+					ambiguous[key] = true
+				}
+				knownIDs[key] = c.WorkID
+			}
+			if key.IsExternalID() {
+				continue
+			}
+			k := sourceKey{c.SourceID, key}
+			id := firstNonEmptyStr(c.CatalogID, c.ID)
+			if old, ok := seen[k]; ok && old != id {
+				ambiguous[key] = true
+			}
+			seen[k] = id
 		}
-		seen[key] = true
 	}
+	exact := map[identity]int{}
+	byID := map[string]int{}
+	byWork := map[model.WorkKey]int{}
+	members := map[int][]int{}
 	origins := map[string][]MediaCard{}
 	out := cards[:0]
 	for i := range cards {
 		c := cards[i]
+		work := works[i]
 		ref := identity{c.SourceID, firstNonEmptyStr(c.CatalogID, c.ID)}
-		idx, ok := exact[ref]
-		if !ok {
-			k := movieGroupingKey(&c)
-			if k.title != "" && !ambiguous[k] {
-				idx, ok = byTitle[k]
-				if !ok {
-					byTitle[k] = len(out)
+		// Validate every origin, even for a known alias. A card missing IDs
+		// must not bridge conflicting metadata or distinct persisted works.
+		canJoin := func(j int, sameEntry bool) bool {
+			if !sameEntry && (out[j].SourceID == c.SourceID || slices.ContainsFunc(origins[out[j].ID], func(o MediaCard) bool {
+				return o.SourceID == c.SourceID
+			})) {
+				return false
+			}
+			for _, k := range members[j] {
+				other := works[k]
+				known := work.id != "" && other.id != ""
+				if known && work.id != other.id {
+					return false
+				}
+				if known || sameEntry {
+					if (work.Kind != "" || other.Kind != "") && !work.Compatible(other.WorkIdentity) {
+						return false
+					}
+				} else if match, _ := work.Match(other.WorkIdentity); !match {
+					return false
 				}
 			}
-			for _, field := range []string{"tmdb", "imdb", "tvdb", "douban", "bangumi"} {
-				val := c.ExternalIDs[field]
-				if val == "" {
+			return true
+		}
+		idx, ok := exact[ref]
+		if ok {
+			ok = canJoin(idx, true)
+		}
+		if !ok && work.id != "" {
+			if j, exists := byID[work.id]; exists && canJoin(j, false) {
+				idx, ok = j, true
+			}
+		}
+		if !ok {
+			for key := range work.Keys {
+				j, exists := byWork[key]
+				if !exists || ambiguous[key] || !canJoin(j, false) {
 					continue
 				}
-				if j, exists := ext[external{c.Kind, field, val}]; exists && out[j].SourceID != c.SourceID && consistentIDs(c.ExternalIDs, out[j].ExternalIDs) {
-					if slices.ContainsFunc(origins[out[j].ID], func(o MediaCard) bool {
-						return o.SourceID == c.SourceID || !consistentIDs(c.ExternalIDs, o.ExternalIDs)
-					}) {
-						continue
-					}
-					idx, ok = j, true
-					break
-				}
+				idx, ok = j, true
+				break
 			}
 		}
 		if !ok {
@@ -174,10 +197,14 @@ func mergeCatalogCards(cards []MediaCard) ([]MediaCard, map[string][]MediaCard) 
 			}
 		}
 		exact[ref] = idx
-		for field, val := range c.ExternalIDs {
-			if val != "" {
-				ext[external{c.Kind, field, val}] = idx
+		members[idx] = append(members[idx], i)
+		if work.id != "" {
+			if _, exists := byID[work.id]; !exists {
+				byID[work.id] = idx
 			}
+		}
+		for key := range work.Keys {
+			byWork[key] = idx
 		}
 	}
 	return out, origins

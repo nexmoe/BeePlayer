@@ -50,7 +50,8 @@ func renderPlaylistSourceSlot(core playlistSourcePlayer, snap *ui.Signal[player.
 			return labels[id]
 		}
 		colors := func() studio.Colors { return studio.DarkColors }
-		studio.SelectNamed(selected, options, name, colors, playlistSourceDetails(core, rev, options, colors)...).
+		sortedOptions, selectOpts := playlistSourceDetails(core, rev, options, colors)
+		studio.SelectNamed(selected, sortedOptions, name, colors, selectOpts...).
 			Label(title).
 			Tooltip(title+" · "+labels[pinned]).
 			Style(s.Height(height), s.MinHeight(height), s.Radius(height/2), s.Padding(0, 11), s.MaxWidth(s.Percent(50)), s.MinWidth(0), s.NoShrink(true)).
@@ -72,12 +73,13 @@ func renderPlaylistSourceSlot(core playlistSourcePlayer, snap *ui.Signal[player.
 
 // The selector owns the measurements, not its transient popup. Closing the
 // sidebar or changing episodes disposes this scope, including queued results.
-func playlistSourceDetails(core playlistSourcePlayer, revision uint64, options []string, colors func() studio.Colors) []studio.SelectOpt {
+func playlistSourceDetails(core playlistSourcePlayer, revision uint64, options []string, colors func() studio.Colors) (func() []string, []studio.SelectOpt) {
 	view := ui.Current()
 	ctx, cancel := context.WithCancel(context.Background())
 	ui.OnCleanup(cancel)
 	type measurement struct {
 		metadata string
+		size     model.StreamSize
 		network  model.StreamNetworkSample
 		pending  bool
 	}
@@ -86,6 +88,23 @@ func playlistSourceDetails(core playlistSourcePlayer, revision uint64, options [
 		if id != "" {
 			rows[id] = ui.NewSignal(measurement{metadata: "…", pending: true})
 		}
+	}
+	sortedOptions := func() []string {
+		return streaminfo.SortBySmartScore(
+			options,
+			func(id string) bool { return id == "" },
+			func(id string) streaminfo.SourceRankInput {
+				if row := rows[id]; row != nil {
+					m := row.Get()
+					return streaminfo.SourceRankInput{
+						Size:    m.size,
+						Sample:  m.network,
+						Pending: m.pending,
+					}
+				}
+				return streaminfo.SourceRankInput{}
+			},
+		)
 	}
 	// nil denotes a pending recommendation. Empty fields denote no match.
 	recommended := ui.NewSignal[*player.SourceChoice](nil)
@@ -102,7 +121,7 @@ func playlistSourceDetails(core playlistSourcePlayer, revision uint64, options [
 	report := func(id string, size model.StreamSize, sample model.StreamNetworkSample) {
 		post(func() {
 			if row := rows[id]; row != nil {
-				row.Set(measurement{metadata: streaminfo.Size(size), network: sample})
+				row.Set(measurement{metadata: streaminfo.Size(size), size: size, network: sample})
 			}
 		})
 	}
@@ -128,7 +147,7 @@ func playlistSourceDetails(core playlistSourcePlayer, revision uint64, options [
 			}
 		}
 	}
-	return []studio.SelectOpt{
+	return sortedOptions, []studio.SelectOpt{
 		studio.WithSelectMenuMinWidth(340),
 		studio.WithSelectMenuDetail(load, nil),
 		studio.WithSelectMenuRow(func(id, label string) {

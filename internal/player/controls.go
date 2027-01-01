@@ -30,6 +30,19 @@ func (c *Core) Pause() error {
 	return c.setPaused(true, model.StatePlaying, model.OSDPause)
 }
 
+// PauseSilent immediately pauses playback and audio without emitting a Pause
+// OSD badge, used during embedded exit transitions so the last video frame
+// freezes cleanly while libmpv teardown waits for the collapse spring to finish.
+func (c *Core) PauseSilent() {
+	if c == nil {
+		return
+	}
+	if err := c.requireMPV(); err != nil {
+		return
+	}
+	_ = c.MPV.SetFlag("pause", true)
+}
+
 func (c *Core) setPaused(paused bool, from model.PlayerState, badge model.OSDType) error {
 	if err := c.requireMPV(); err != nil {
 		return err

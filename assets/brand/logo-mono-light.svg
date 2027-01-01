@@ -1,10 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-label="BeePlayer">
   <defs>
-    <mask id="beeplayer-stripes">
+    <mask id="bp-mono-cut">
       <rect width="256" height="256" fill="white"/>
-      <path d="M126,18 Q94,128 126,238" fill="none" stroke="black" stroke-width="22"/>
-      <path d="M174,38 Q144,128 174,218" fill="none" stroke="black" stroke-width="21"/>
+      <circle cx="114" cy="222" r="144" fill="none" stroke="black" stroke-width="11"/>
+      <circle cx="152" cy="256" r="122" fill="none" stroke="black" stroke-width="16"/>
+      <path d="M70.58 70.93 A14.385 14.385 0 0 1 92.51 58.681 L195.71 122.251 A14.385 14.385 0 0 1 195.71 146.749 L92.51 210.319 A14.385 14.385 0 0 1 70.58 198.07 Z" fill="black"/>
     </mask>
   </defs>
-  <path d="M46,56 C46,35 69,21.8 87.4,32.5 L206,101.2 C224.4,111.9 224.4,138.1 206,148.8 L87.4,217.5 C69,228.2 46,215 46,194 Z" fill="#151515" mask="url(#beeplayer-stripes)"/>
+  <rect x="8" y="8" width="240" height="240" rx="54" fill="#151515" mask="url(#bp-mono-cut)"/>
 </svg>

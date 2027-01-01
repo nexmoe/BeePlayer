@@ -20,7 +20,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
 
-// SubChooseWindow implements IINA's SubChooseViewController for choosing and
+// SubChooseWindow offers controls for choosing and
 // downloading online subtitle candidates into player.Core.
 type SubChooseWindow struct {
 	core     *player.Core
@@ -176,6 +176,8 @@ func (w *SubChooseWindow) Show() *mygo.Window {
 		win.Focus()
 		return win
 	}
+	w.mu.Unlock()
+
 	win := mygo.NewWindow(mygo.WindowOptions{
 		Title:     i18n.T("win.subChooser.title"),
 		Width:     620,
@@ -185,6 +187,7 @@ func (w *SubChooseWindow) Show() *mygo.Window {
 		StateKey:  "beeplayer.subchoose",
 		Content:   ui.View(w.View),
 	})
+	w.mu.Lock()
 	w.win = win
 	w.mu.Unlock()
 

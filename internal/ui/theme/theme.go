@@ -11,7 +11,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/config"
 )
 
-// Palette defines IINA-faithful semantic colors matching macOS dark/light player aesthetics.
+// Palette defines semantic player colors for dark and light themes.
 type Palette struct {
 	WindowBg          s.Color
 	SurfaceBg         s.Color
@@ -162,7 +162,7 @@ type Metrics struct {
 	PadLG           float32
 }
 
-// ResolveMetrics returns standard or compact IINA layout metrics.
+// ResolveMetrics returns standard or compact player layout metrics.
 func ResolveMetrics(compact bool) Metrics {
 	if compact {
 		return Metrics{
@@ -327,6 +327,7 @@ var iconCtors = map[string]func() *line.Icon{
 	"shuffle":    line.Shuffle,
 	"menu":       line.Menu,
 	"close":      line.CircleX,
+	"rotate-cw":  line.RotateCw,
 	"x":          line.X,
 	"star":       line.Star,
 	"git-branch": line.GitBranch,

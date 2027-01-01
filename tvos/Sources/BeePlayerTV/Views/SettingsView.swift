@@ -10,8 +10,8 @@ public struct SettingsView: View {
         case videoHDR = "Video & HDR"
         case audioPassthrough = "Audio & Passthrough"
         case subtitles = "Subtitles"
-        case sync = "Cloud Sync"
         case playback = "Playback & Remote"
+        case sync = "Cloud Sync"
 
         var id: String { rawValue }
         var icon: String {
@@ -19,8 +19,8 @@ public struct SettingsView: View {
             case .videoHDR: return "tv.fill"
             case .audioPassthrough: return "hifispeaker.2.fill"
             case .subtitles: return "captions.bubble.fill"
-            case .sync: return "icloud.and.arrow.up.fill"
             case .playback: return "appletvremote.gen4.fill"
+            case .sync: return "icloud"
             }
         }
     }
@@ -99,10 +99,10 @@ public struct SettingsView: View {
                     audioSection
                 case .subtitles:
                     subtitlesSection
-                case .sync:
-                    syncSection
                 case .playback:
                     playbackSection
+                case .sync:
+                    syncSection
                 }
             }
             .padding(.bottom, 40)
@@ -262,30 +262,88 @@ public struct SettingsView: View {
     // MARK: - Sync
 
     private var syncSection: some View {
-        VStack(spacing: 16) {
+        VStack(alignment: .leading, spacing: 16) {
             standardToggleRow(
-                title: "Auto Cloud Sync on Launch",
-                subtitle: "Synchronizes watch progress, favorites, and sources via BeePlayer internal/sync v1.",
-                isOn: Binding(
-                    get: { appState.settings.autoCloudSync },
-                    set: { appState.settings.autoCloudSync = $0; appState.persistState() }
-                )
+                title: "iCloud Cloud Sync",
+                isOn: Binding(get: { appState.settings.autoCloudSync }, set: appState.setAutomaticSync)
             )
 
-            standardToggleRow(
-                title: "iCloud CloudKit + Keychain Recovery",
-                subtitle: "Automatically restores credentials and progress if tvOS purges Library/Caches.",
-                isOn: Binding(
-                    get: { appState.settings.cloudKitBackupEnabled },
-                    set: { appState.settings.cloudKitBackupEnabled = $0; appState.persistState() }
-                )
-            )
+            HStack(alignment: .top, spacing: 20) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(syncStatusTitle)
+                        .font(.system(size: 25, weight: .semibold))
+                        .foregroundStyle(CinemaTheme.textPrimary)
 
-            infoRow(
-                title: "Installation Device ID",
-                subtitle: "\(appState.deviceID) · Last sync: \(appState.syncStatusMessage)"
-            )
+                    if let date = appState.syncStatus.lastSyncedAt {
+                        Text("Last synced \(date.formatted(date: .abbreviated, time: .shortened))")
+                    }
+                    if appState.syncStatus.pendingCount > 0 {
+                        Text("\(appState.syncStatus.pendingCount) pending changes")
+                    }
+                    if appState.settings.autoCloudSync {
+                        if let error = syncError {
+                            Text(error)
+                        }
+                        if appState.syncStatus.clockDriftWarning {
+                            Text("A device’s clock is ahead. Check its date and time.")
+                        }
+                    }
+                    Label("End-to-End Encrypted (Keychain)", systemImage: "lock.shield")
+                        .font(.system(size: 18, weight: .semibold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(CinemaTheme.elevatedSurface, in: Capsule())
+                }
+                .font(.system(size: 19))
+                .foregroundStyle(CinemaTheme.textSecondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                Button("Sync Now") { Task { await appState.performCloudSync() } }
+                    .buttonStyle(CinemaPillButtonStyle())
+                    .disabled(!appState.settings.autoCloudSync || appState.syncStatus.syncing)
+            }
+            .padding(24)
+            .background(CinemaTheme.surface, in: RoundedRectangle(cornerRadius: 20))
+
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Synced Devices")
+                    .font(.system(size: 23, weight: .semibold))
+                    .foregroundStyle(CinemaTheme.textPrimary)
+
+                if appState.syncStatus.devices.isEmpty {
+                    Text("No devices synced yet.")
+                }
+                ForEach(appState.syncStatus.devices, id: \.deviceId) { device in
+                    HStack(spacing: 16) {
+                        Text(device.name.isEmpty ? device.platform : device.name)
+                        Spacer()
+                        if device.deviceId == appState.deviceID {
+                            Text("This Apple TV")
+                        } else if device.lastSeenAt > 0 {
+                            let lastSeen = Date(timeIntervalSince1970: Double(device.lastSeenAt) / 1_000)
+                            Text(lastSeen.formatted(date: .abbreviated, time: .shortened))
+                        }
+                    }
+                }
+            }
+            .font(.system(size: 19))
+            .foregroundStyle(CinemaTheme.textSecondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(24)
+            .background(CinemaTheme.surface, in: RoundedRectangle(cornerRadius: 20))
         }
+    }
+
+    private var syncError: String? {
+        appState.syncSetupError ?? appState.syncStatus.lastError
+    }
+
+    private var syncStatusTitle: String {
+        if !appState.settings.autoCloudSync { return "Cloud Sync Off" }
+        if appState.syncStatus.syncing { return "Syncing with iCloud…" }
+        if syncError != nil { return appState.syncStatus.iCloudAvailable ? "Sync Needs Attention" : "iCloud Unavailable" }
+        if appState.syncStatus.iCloudAvailable { return "iCloud Available" }
+        return "Checking iCloud…"
     }
 
     // MARK: - Playback & Remote
@@ -422,7 +480,7 @@ public struct SettingsView: View {
         .buttonStyle(CinemaCardButtonStyle(cornerRadius: 20, scaleFactor: 1.02))
     }
 
-    private func standardToggleRow(title: String, subtitle: String, isOn: Binding<Bool>) -> some View {
+    private func standardToggleRow(title: String, subtitle: String? = nil, isOn: Binding<Bool>) -> some View {
         Button {
             isOn.wrappedValue.toggle()
         } label: {
@@ -431,9 +489,11 @@ public struct SettingsView: View {
                     Text(title)
                         .font(.system(size: 23, weight: .semibold))
                         .foregroundStyle(CinemaTheme.textPrimary)
-                    Text(subtitle)
-                        .font(.system(size: 18))
-                        .foregroundStyle(CinemaTheme.textSecondary)
+                    if let subtitle {
+                        Text(subtitle)
+                            .font(.system(size: 18))
+                            .foregroundStyle(CinemaTheme.textSecondary)
+                    }
                 }
                 Spacer()
                 Text(isOn.wrappedValue ? "ON" : "OFF")

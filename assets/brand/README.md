@@ -2,25 +2,28 @@
 
 BeePlayer shares the Bee product family visual language (VidBee, DayBee, MetriBee, ClipBee):
 
-- **Primary accent**: Honey Gold `#f5b400`
+- **Primary accent**: Honey Gold `#f5b400` / Sunlit Mango `#fdd525`
 - **Light ink / dark ink**: `#151515` on light surfaces, `#fafafa` / `#ffffff` on dark surfaces
-- **Graphic mark**: A sculpted satin honey-gold Play triangle with two recessed leftward-curving matte obsidian bee bands (`logo.png`, `logo.svg`), a pure black (`#000000`) rounded-rectangle macOS app icon (`app-icon.png`), and pure-vector monochrome silhouettes (`logo-mono-light.svg`, `logo-mono-dark.svg`).
-- **Wordmark & lettering**: Uses the Bee family's shared `112`-unit horizontal wordmark geometry (`iconHeight = 96`, `iconTop = 5`, icon optical center `y = 53`, `textTop = 10`, baseline `y = 89.81`, icon-to-letter gap `16`, horizontal clear space `4`). Horizontal wordmarks pair the rounded-rectangle BeePlayer icon with the custom `BeePlayer` lettering (`Bee` reuses canonical Bee-family outlines in `#f5b400`; `Player` uses matching `14`-unit geometric strokes and circular counters).
+- **Graphic mark (`R4-C`)**: Deep matte velvety obsidian (`#0b0b0d`) with a sweeping airbrushed sunlit honey-gold bee dome and organic dark velvet stripe, overlapped by an optically dead-centered luminous frosted milk-ivory Play triangle (`▶`) that softly diffuses the golden curve and stripe beneath it.
+- **Wordmark & lettering**: Uses the Bee family's shared `112`-unit horizontal wordmark geometry (`iconHeight = 96`, `iconTop = 5`, icon optical center `y = 53`, `textTop = 10`, baseline `y = 89.81`, icon-to-letter gap `16`, horizontal clear space `4`). Horizontal wordmarks pair the rounded-squircle BeePlayer icon with the custom `BeePlayer` lettering (`Bee` reuses canonical Bee-family outlines in `#f5b400`; `Player` uses matching `14`-unit geometric strokes and circular counters).
 
 ## Files
 
 | Asset | Purpose | Format / Size |
 | --- | --- | --- |
-| `AppIcon.icon` | Apple Icon Composer source for the macOS Liquid Glass icon. Xcode 26+ compiles it into `Assets.car` and `AppIcon.icns`. | Icon Composer bundle with vector SVG |
-| `app-icon.png` | Flattened counterpart with rounded corners. Its copy at `internal/app/assets/beeplayer.png` supplies Windows, Linux, and the macOS fallback. | 1024×1024 PNG |
-| `logo.png` / `logo.svg` | Standalone transparent D6 satin bee-striped Play mark | 1024×1024 PNG / 256×256 SVG |
-| `logo-mono-light.{svg,png}` / `logo-mono-dark.{svg,png}` | Single-color vector mark for light & dark surfaces | Vector SVG / 1024×1024 PNG |
-| `source-tile.png` | Full-bleed D6 source artwork | 1024×1024 PNG |
-| `lettering.svg` | Theme-adaptive text-only wordmark (`currentColor` + `#f5b400`) | 508×112 SVG |
-| `lettering-light.{svg,png}` / `lettering-dark.{svg,png}` | Standalone text wordmarks for light & dark surfaces | 508×112 SVG / 2032×448 PNG (4×) |
-| `wordmark.{svg,png}` / `wordmark-dark.{svg,png}` | Horizontal color lockups (rounded-rectangle icon + `BeePlayer`) | 620×112 SVG / 2480×448 PNG (4×) |
-| `wordmark-mono-light.{svg,png}` / `wordmark-mono-dark.{svg,png}` | Pure-vector monochrome horizontal lockups (rounded-rectangle icon + `BeePlayer`) | 620×112 SVG / 2480×448 PNG (4×) |
+| `AppIcon.icon` | Layered macOS icon with the R4-C bee artwork and a separate Liquid Glass Play symbol. Xcode compiles it into `Assets.car` and `AppIcon.icns`. | Icon Composer bundle |
+| `source-tile.png` | Full-bleed opaque `R4-C` master artwork (used directly by iOS/mobile packaging). | 1024×1024 PNG |
+| `app-icon.png` | Flattened macOS squircle counterpart with top specular sheen and soft contact shadow. Its copy at `internal/app/assets/beeplayer.png` supplies Windows, Linux, and the macOS fallback. | 1024×1024 PNG |
+| `logo.png` / `logo.svg` | Tight squircle standalone mark (also used as Android adaptive icon foreground) and SVG compatibility export. | 1024×1024 PNG / 256×256 SVG |
+| `logo-mono-light.{svg,png}` / `logo-mono-dark.{svg,png}` | Single-color pure-vector silhouette for light & dark surfaces. | Vector SVG / 1024×1024 PNG |
+| `lettering.svg` | Theme-adaptive text-only wordmark (`currentColor` + `#f5b400`). | 508×112 SVG |
+| `lettering-light.{svg,png}` / `lettering-dark.{svg,png}` | Standalone text wordmarks for light & dark surfaces. | 508×112 SVG / 2032×448 PNG (4×) |
+| `wordmark.{svg,png}` / `wordmark-dark.{svg,png}` | Horizontal color lockups (rounded-squircle `R4-C` icon + `BeePlayer`). | 620×112 SVG / 2480×448 PNG (4×) |
+| `wordmark-mono-light.{svg,png}` / `wordmark-mono-dark.{svg,png}` | Pure-vector monochrome horizontal lockups. | 620×112 SVG / 2480×448 PNG (4×) |
+| `tv-banner.png` | Android TV Leanback banner featuring the dark horizontal wordmark on `#0b0c10`. | 320×180 PNG |
 
 ## macOS icon
 
-Open `AppIcon.icon` in Icon Composer. Keep both Default and Dark fills solid black (`#000000`). The honey-gold Play layer in `Assets/Play.svg` uses two transparent curved gaps so the bee stripes survive Clear and Tinted appearances. macOS supplies the outer mask, lighting, and shadow. Keep the rounded background of `app-icon.png` out of the vector layer.
+Open `AppIcon.icon` in Icon Composer. The Bee group uses `Assets/BeePlayer.png` for the airbrushed dome, stripe, and glow. Its transparent sky reveals the `#0B0B0D` background. The artwork continues underneath the Play symbol, so substituting the flattened `source-tile.png` would duplicate the triangle.
+
+The Play silhouette in `Assets/Play.svg` is enlarged 1.20× around the center of its 1024×1024 canvas, then shifted 26 px downward for optical centering (`dy = +26`). Icon Composer places the baked path at 100% scale with zero translation. Liquid Glass applies automatic specular lighting, 14% blur, 52% translucency, and an 82% neutral shadow. Default and Dark use separate ivory gradients. To inspect Clear and Tinted in Icon Composer 27, select Mono and open its tint options. Both use a white Play symbol and 62% opacity for the bee artwork.

@@ -54,17 +54,17 @@ func TestSidebarTopLevelPluginTabsAndLegacyCoexistence(t *testing.T) {
 	cfg := openTestConfig(t)
 	core := newTestCore()
 
-	// Install one legacy IINA plugin declaring sidebarTab to verify 100% coexistence.
+	// Install one existing plugin declaring sidebarTab to verify 100% coexistence.
 	pm, err := plugin.NewManager(t.TempDir(), plugin.InstanceOptions{})
 	if err != nil {
 		t.Fatalf("plugin.NewManager: %v", err)
 	}
 	t.Cleanup(func() { _ = pm.Close() })
-	legacyPkg := packSidebarTestPlugin(t, "io.iina.legacy-tab", "Legacy Panel", "LegacyTab", `// no-op`)
+	legacyPkg := packSidebarTestPlugin(t, "example.plugin.legacy-tab", "Legacy Panel", "LegacyTab", `// no-op`)
 	if _, err := pm.InstallPackage(legacyPkg); err != nil {
 		t.Fatalf("InstallPackage: %v", err)
 	}
-	if err := pm.Enable("io.iina.legacy-tab"); err != nil {
+	if err := pm.Enable("example.plugin.legacy-tab"); err != nil {
 		t.Fatalf("Enable legacy plugin: %v", err)
 	}
 
@@ -150,12 +150,12 @@ func TestSidebarTopLevelPluginTabsAndLegacyCoexistence(t *testing.T) {
 		t.Fatalf("expected send-bullet ActionEvent, got %+v", got)
 	}
 
-	// Switch to legacy Plugins tab -> legacy IINA sidebarTab still works!
+	// Switch to legacy Plugins tab -> existing sidebarTab still works!
 	if err := tt.Click("Plugins"); err != nil {
 		t.Fatalf("click legacy Plugins tab: %v", err)
 	}
 	if !tt.HasText("LegacyTab") {
-		t.Fatalf("expected legacy IINA sidebarTab 'LegacyTab' inside Plugins pane, texts=%v", tt.Texts())
+		t.Fatalf("expected existing sidebarTab 'LegacyTab' inside Plugins pane, texts=%v", tt.Texts())
 	}
 
 	// Re-open Danmaku tab and click its Close button -> closes tab and falls back to Transcript.
@@ -210,18 +210,18 @@ func TestPlaylistContextMenuPluginBuildPlaylistMenuAndTimeoutGuard(t *testing.T)
 	}
 	t.Cleanup(func() { _ = pm.Close() })
 
-	pkg := packSidebarTestPlugin(t, "io.iina.plmenu", "PL Menu", "", `
+	pkg := packSidebarTestPlugin(t, "example.plugin.plmenu", "PL Menu", "", `
 		beeplayer.playlist.registerMenuItemBuilder(index => [
-			{ title: "IINA Inspect #" + (index + 1), enabled: true, action: "inspect-pl" }
+			{ title: "Inspect Episode #" + (index + 1), enabled: true, action: "inspect-pl" }
 		]);
 	`)
 	if _, err := pm.InstallPackage(pkg); err != nil {
 		t.Fatalf("InstallPackage: %v", err)
 	}
-	if err := pm.Enable("io.iina.plmenu"); err != nil {
+	if err := pm.Enable("example.plugin.plmenu"); err != nil {
 		t.Fatalf("Enable: %v", err)
 	}
-	if err := pm.AddPlayer("io.iina.plmenu", core); err != nil {
+	if err := pm.AddPlayer("example.plugin.plmenu", core); err != nil {
 		t.Fatalf("AddPlayer: %v", err)
 	}
 
@@ -260,23 +260,23 @@ func TestPlaylistContextMenuPluginBuildPlaylistMenuAndTimeoutGuard(t *testing.T)
 		t.Fatalf("expected playlist row badge BGM, texts=%v", tt.Texts())
 	}
 
-	// Right-click Episode 1 row -> verify BOTH IINA BuildPlaylistMenu item AND SlotRegistry item appear!
+	// Right-click Episode 1 row -> verify BOTH plugin playlist menu item AND SlotRegistry item appear!
 	if err := tt.RightClick("Episode 1"); err != nil {
 		t.Fatalf("RightClick Episode 1: %v", err)
 	}
 	menuLabels := tt.Menu()
-	hasIINA := false
+	hasPluginItem := false
 	hasSlot := false
 	for _, lbl := range menuLabels {
-		if strings.Contains(lbl, "IINA Inspect #1") {
-			hasIINA = true
+		if strings.Contains(lbl, "Inspect Episode #1") {
+			hasPluginItem = true
 		}
 		if strings.Contains(lbl, "Fetch Episode Info") {
 			hasSlot = true
 		}
 	}
-	if !hasIINA {
-		t.Fatalf("expected IINA BuildPlaylistMenu item 'IINA Inspect #1' in context menu, got %v", menuLabels)
+	if !hasPluginItem {
+		t.Fatalf("expected plugin playlist menu item 'Inspect Episode #1' in context menu, got %v", menuLabels)
 	}
 	if !hasSlot {
 		t.Fatalf("expected SlotRegistry item 'Fetch Episode Info' in context menu, got %v", menuLabels)

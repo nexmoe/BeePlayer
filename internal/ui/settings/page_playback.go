@@ -9,6 +9,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
+	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
 
 func (w *SettingsWindow) buildPagePlayback() *Page {
@@ -40,12 +41,23 @@ func (w *SettingsWindow) buildPagePlayback() *Page {
 		IntOpt(4, "4 Mbps"),
 	}
 
-	geoRow := CustomRow(i18n.T("settings.ui.initialGeometry"),
-		i18n.T("settings.ui.initialGeometryDesc"),
-		func(rc *renderCtx) { w.renderGeometryEditor(rc) },
-		"geometry", "initial size", "initial window size", "initial position",
-	).WithIcon("layout").desktopOnly()
-	geoRow.PrefKey = config.KeyInitialWindowSizePosition
+	geoRow := ModalEditRow(ModalEditRowOptions{
+		Title:          i18n.T("settings.ui.initialGeometry"),
+		Icon:           "layout",
+		PrefKey:        config.KeyInitialWindowSizePosition,
+		DialogSubtitle: i18n.T("settings.ui.initialGeometryDesc"),
+		DialogWidth:    460,
+		Keywords:       []string{"geometry", "initial size", "initial window size", "initial position"},
+		Summary: func() string {
+			if raw := cfg.String(config.KeyInitialWindowSizePosition); raw != "" {
+				return raw
+			}
+			return i18n.T("common.default")
+		},
+		RenderBody: func(rc *renderCtx, _ func()) {
+			w.renderGeometryEditor(rc)
+		},
+	}).desktopOnly()
 
 	secUnit := i18n.T("settings.playback.unitSec")
 	mediumLabel := i18n.T("settings.playback.seekMediumCtrl")
@@ -399,28 +411,19 @@ func boolSelectRow(cfg *config.Store, key config.Key, title, desc, trueLabel, fa
 			},
 		)
 		values := []string{"true", "false"}
-		renderRowShell(rc, it.Icon, title, desc, key, func() {
-			sel := settingsSelectNamed(rc, sig, values, func(v string) string {
-				if v == "true" {
-					return trueLabel
-				}
-				return falseLabel
-			}).Label(title)
-			if rc.isCompact() {
-				sel.Style(s.Width(s.Fill), s.MinWidth(0))
-			} else {
-				sel.Style(s.MinWidth(208), s.MaxWidth(260))
+		renderSelectOrDrawerRow(rc, it.Icon, title, desc, key, sig, values, func(v string) string {
+			if v == "true" {
+				return trueLabel
 			}
-			if rc.disabled != nil {
-				sel.Disabled(rc.disabled)
-			}
-		})
+			return falseLabel
+		}, 208, 260)
 	}
 	return it
 }
 
-// floatWithDefaultRow binds a float64 preference to a compact tabular NumberInput,
-// unit suffix, and a secondary Default reset button aligned cleanly on the right rail.
+// floatWithDefaultRow binds a float64 preference in clean browse mode (clickable row
+// with formatted value summary + chevron) and edits inside the unified dialog/drawer
+// with a NumberInput and a Default reset action.
 func floatWithDefaultRow(
 	cfg *config.Store,
 	key config.Key,
@@ -440,34 +443,62 @@ func floatWithDefaultRow(
 			func() float64 { return cfg.Float(key) },
 			func(v float64) { _ = cfg.Set(key, v) },
 		)
-		renderRowShell(rc, it.Icon, title, desc, key, func() {
-			num := ui.NumberInput(sig, minVal, maxVal, step, ui.NumberInputOptions{KeepPrecision: true}).
-				Label(title).
-				Style(s.Height(30), s.FontFeatures("tnum"))
-			if rc.disabled != nil {
-				num.Disabled(rc.disabled)
-			}
-			if unit != "" {
-				ui.Text(unit).Style(
-					s.FontSize(12),
-					s.FontWeight(s.Medium),
-					s.MinWidth(18),
-					s.FontFeatures("tnum"),
-					s.Dynamic(func() s.Attr {
-						return s.TextColor(rc.sc().textSecondary)
-					}),
-				)
-			}
-			resetBtn := ui.Button(i18n.T("settings.playback.defaultBtn")).
-				Label(i18n.Tf("settings.playback.resetDefault", map[string]any{"name": title})).
-				Style(kubaiSecondaryBtnStyle(rc.sc), s.Padding(0, 10)).
-				OnClick(func() {
+		draft := ui.NewSignal(sig.Peek())
+		save := func(closeFn func()) {
+			sig.Set(draft.Peek())
+			closeFn()
+		}
+
+		row := ModalEditRow(ModalEditRowOptions{
+			Title:          title,
+			Icon:           it.Icon,
+			PrefKey:        key,
+			DialogTitle:    title,
+			DialogSubtitle: desc,
+			DialogWidth:    420,
+			Summary: func() string {
+				return formatNumberValue(sig.Get(), unit)
+			},
+			OnOpen: func() {
+				draft.Set(sig.Peek())
+			},
+			RenderBody: func(rc *renderCtx, _ func()) {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
+					num := ui.NumberInput(draft, minVal, maxVal, step, ui.NumberInputOptions{KeepPrecision: true}).
+						Label(title + " Input").
+						Style(s.Grow(1), s.Height(38), s.MinHeight(38), s.FontFeatures("tnum"))
+					if rc.disabled != nil {
+						num.Disabled(rc.disabled)
+					}
+					if unit != "" {
+						ui.Text(unit).Style(
+							s.FontSize(13),
+							s.FontWeight(s.Medium),
+							s.NoShrink(true),
+							s.FontFeatures("tnum"),
+							s.Dynamic(func() s.Attr {
+								return s.TextColor(rc.sc().textSecondary)
+							}),
+						)
+					}
+				})
+			},
+			RenderFooterLeading: func(rc *renderCtx, _ func()) {
+				resetBtn := studio.Button(i18n.T("settings.playback.defaultBtn"), studio.ButtonGhost, rc.studioColors, func() {
+					draft.Set(defaultVal)
 					sig.Set(defaultVal)
 				})
-			if rc.disabled != nil {
-				resetBtn.Disabled(rc.disabled)
-			}
+				resetBtn.Label(i18n.Tf("settings.playback.resetDefault", map[string]any{"name": title}))
+				if rc.disabled != nil {
+					resetBtn.Disabled(rc.disabled)
+				}
+			},
+			RenderFooter: func(rc *renderCtx, closeFn func()) {
+				studio.Button(i18n.T("common.cancel"), studio.ButtonSecondary, rc.studioColors, closeFn)
+				studio.Button(i18n.T("common.save"), studio.ButtonPrimary, rc.studioColors, func() { save(closeFn) })
+			},
 		})
+		row.Render(rc)
 	}
 	return it
 }

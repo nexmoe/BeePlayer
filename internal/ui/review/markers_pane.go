@@ -50,7 +50,7 @@ func reviewMarkersEmptyIllustration() *ui.SVG {
     <line x1="-3.5" y1="-3.6" x2="8" y2="-3.6" stroke="#5393FF" stroke-opacity="0.65" stroke-width="1.7" stroke-linecap="round"/>
   </g>
 </svg>`
-		reviewMarkersSVG = ui.MustParseSVG([]byte(raw))
+		reviewMarkersSVG = emptystate.ParseIllustration(raw)
 	})
 	return reviewMarkersSVG
 }
@@ -83,7 +83,7 @@ func reviewMarkersFilterEmptyIllustration() *ui.SVG {
     <line x1="-8.8" y1="-3" x2="0.8" y2="-3" stroke="#5393FF" stroke-width="2.1" stroke-linecap="round"/>
   </g>
 </svg>`
-		reviewMarkersFilterSVG = ui.MustParseSVG([]byte(raw))
+		reviewMarkersFilterSVG = emptystate.ParseIllustration(raw)
 	})
 	return reviewMarkersFilterSVG
 }
@@ -115,7 +115,7 @@ func reviewSubclipsEmptyIllustration() *ui.SVG {
     <line x1="-5" y1="0" x2="5" y2="0" stroke="#5393FF" stroke-opacity="0.72" stroke-width="2" stroke-linecap="round"/>
   </g>
 </svg>`
-		reviewSubclipsSVG = ui.MustParseSVG([]byte(raw))
+		reviewSubclipsSVG = emptystate.ParseIllustration(raw)
 	})
 	return reviewSubclipsSVG
 }

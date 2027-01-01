@@ -1,11 +1,13 @@
 package studio
 
 import (
+	"bytes"
 	"math"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/kubai087/kubai-icons/packages/mygo/kubai"
@@ -312,6 +314,123 @@ func TestBrandWordmarkAndSidebarHeader(t *testing.T) {
 	if _, ok := tt.Find("BeePlayer Brand Logo"); !ok {
 		t.Fatal("BeePlayer Brand Logo missing after switching to dark theme")
 	}
+
+	appBmp := BrandAppIconBitmap()
+	if appBmp == nil {
+		t.Fatal("BrandAppIconBitmap returned nil")
+	}
+	if aw, ah := appBmp.Size(); aw == 0 || ah == 0 {
+		t.Fatalf("BrandAppIconBitmap size = %dx%d, want non-zero", aw, ah)
+	}
+	appTester := ui.NewTester(func() {
+		ui.Themed(DarkUITheme).Style(s.Width(80), s.Height(80), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+			BrandAppIcon(40)
+		})
+	}, 80, 80)
+	t.Cleanup(appTester.Close)
+	appTester.Frame()
+	appLogo, ok := appTester.Find("BeePlayer Brand Logo")
+	if !ok {
+		t.Fatal("BrandAppIcon BeePlayer Brand Logo not found")
+	}
+	assertNear(t, "appLogo.W", appLogo.W, 40, tol)
+	assertNear(t, "appLogo.H", appLogo.H, 40, tol)
+
+	lightLettering := BrandLetteringBitmap(false)
+	darkLettering := BrandLetteringBitmap(true)
+	if lightLettering == nil || darkLettering == nil {
+		t.Fatal("BrandLetteringBitmap returned nil")
+	}
+	if lw, lh := lightLettering.Size(); lw == 0 || lh == 0 {
+		t.Fatalf("light BrandLetteringBitmap size = %dx%d, want non-zero", lw, lh)
+	}
+	if dw, dh := darkLettering.Size(); dw == 0 || dh == 0 {
+		t.Fatalf("dark BrandLetteringBitmap size = %dx%d, want non-zero", dw, dh)
+	}
+	if lightLettering == darkLettering {
+		t.Fatal("expected distinct bitmaps for light and dark lettering")
+	}
+
+	letterTester := ui.NewTester(func() {
+		ui.Themed(LightUITheme).Style(s.Width(200), s.Height(40), s.Align(s.Center), s.Justify(s.Start)).Children(func() {
+			BrandLettering(colors, 24)
+		})
+	}, 200, 40)
+	t.Cleanup(letterTester.Close)
+	isDark.Set(false)
+	letterTester.Frame()
+	letterRect, ok := letterTester.Find("BeePlayer Brand Lettering")
+	if !ok {
+		t.Fatal("BrandLettering BeePlayer Brand Lettering not found")
+	}
+	assertNear(t, "lettering.H", letterRect.H, 24, tol)
+	assertNear(t, "lettering.W", letterRect.W, 24*brandLetteringAspect, tol)
+	isDark.Set(true)
+	letterTester.Frame()
+	if _, ok := letterTester.Find("BeePlayer Brand Lettering"); !ok {
+		t.Fatal("BeePlayer Brand Lettering missing after switching to dark theme")
+	}
+}
+
+func TestBrandLetteringWithShadow(t *testing.T) {
+	const tol float32 = 0.5
+	shadowBmp := BrandLetteringShadowBitmap()
+	if shadowBmp == nil {
+		t.Fatal("BrandLetteringShadowBitmap returned nil")
+	}
+	sw, sh := shadowBmp.Size()
+	wantW := brandLetteringMaskW + 2*brandLetteringShadowPad
+	wantH := brandLetteringMaskH + 2*brandLetteringShadowPad
+	if sw != wantW || sh != wantH {
+		t.Fatalf("BrandLetteringShadowBitmap size = %dx%d, want %dx%d", sw, sh, wantW, wantH)
+	}
+
+	isDark := ui.NewSignal(true)
+	showShadow := ui.NewSignal(false)
+	colors := func() Colors {
+		if isDark.Get() {
+			return DarkColors
+		}
+		return LightColors
+	}
+
+	tt := ui.NewTester(func() {
+		ui.Themed(DarkUITheme).Style(s.Width(200), s.Height(48), s.Background(s.Hex("#FFFFFF")), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+			BrandLetteringWithShadow(colors, 24, showShadow.Get)
+		})
+	}, 200, 48)
+	t.Cleanup(tt.Close)
+
+	tt.Frame()
+	rectOff, ok := tt.Find("BeePlayer Brand Lettering")
+	if !ok {
+		t.Fatal("BeePlayer Brand Lettering not found with shadow disabled")
+	}
+	assertNear(t, "lettering.H", rectOff.H, 24, tol)
+	assertNear(t, "lettering.W", rectOff.W, 24*brandLetteringAspect, tol)
+	noShadowPix := append([]byte(nil), tt.Image().Pix...)
+
+	showShadow.Set(true)
+	tt.Frame()
+	rectOn, ok := tt.Find("BeePlayer Brand Lettering")
+	if !ok {
+		t.Fatal("BeePlayer Brand Lettering not found with shadow enabled")
+	}
+	assertNear(t, "lettering.shadow.H", rectOn.H, 24, tol)
+	assertNear(t, "lettering.shadow.W", rectOn.W, 24*brandLetteringAspect, tol)
+	if bytes.Equal(noShadowPix, tt.Image().Pix) {
+		t.Fatal("expected shadow pixels around BrandLettering when shadow is enabled in dark mode")
+	}
+
+	// Verify light mode toggle renders cleanly and toggling shadow off restores baseline pixels.
+	isDark.Set(false)
+	tt.Frame()
+	isDark.Set(true)
+	showShadow.Set(false)
+	tt.Frame()
+	if !bytes.Equal(noShadowPix, tt.Image().Pix) {
+		t.Fatal("expected pixels to match baseline after disabling shadow")
+	}
 }
 
 func TestWindowsTitleBarInsetsAndShortcuts(t *testing.T) {
@@ -373,6 +492,27 @@ func TestWindowsTitleBarInsetsAndShortcuts(t *testing.T) {
 		t.Fatal("Win Search not found")
 	}
 	assertNear(t, "win standalone sidebar search.Top", searchRect.Y, DefaultControlsLeft, 0.5)
+}
+
+func TestCustomWindowControlsBeforeWindowIsAvailable(t *testing.T) {
+	tt := ui.NewTester(func() {
+		WindowControls(WindowControlsOptions{
+			Window:    func() *mygo.Window { return nil },
+			ForceShow: true,
+		})
+	}, 480, 120)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+
+	for _, label := range []string{"Minimize Window", "Close Window", "Maximize Window"} {
+		if err := tt.Click(label); err != nil {
+			t.Fatalf("click %s: %v", label, err)
+		}
+	}
+	tt.Frame()
+	if _, ok := tt.Find("Maximize Window"); !ok {
+		t.Fatal("the button switched to Restore even though no window was maximized")
+	}
 }
 
 func TestCustomWindowControlsBehaviorAndSnapLayout(t *testing.T) {

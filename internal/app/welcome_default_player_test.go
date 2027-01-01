@@ -9,18 +9,12 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/platform"
 )
 
-type mockDefaultPlayerExtras struct {
+type desktopAssociations struct {
 	platform.PlatformExtras
 	defaults map[string]bool
-	applied  []platform.FileAssociationRequest
-	applyErr error
 }
 
-func (m *mockDefaultPlayerExtras) ApplyFileAssociations(req platform.FileAssociationRequest) error {
-	m.applied = append(m.applied, req)
-	if m.applyErr != nil {
-		return m.applyErr
-	}
+func (m *desktopAssociations) ApplyFileAssociations(req platform.FileAssociationRequest) error {
 	if m.defaults == nil {
 		m.defaults = make(map[string]bool)
 	}
@@ -30,9 +24,9 @@ func (m *mockDefaultPlayerExtras) ApplyFileAssociations(req platform.FileAssocia
 	return nil
 }
 
-func (m *mockDefaultPlayerExtras) RefreshFileIcons() error        { return nil }
-func (m *mockDefaultPlayerExtras) OpenDefaultAppsSettings() error { return nil }
-func (m *mockDefaultPlayerExtras) QueryDefaultExtensions(exts []string) map[string]bool {
+func (m *desktopAssociations) RefreshFileIcons() error        { return nil }
+func (m *desktopAssociations) OpenDefaultAppsSettings() error { return nil }
+func (m *desktopAssociations) QueryDefaultExtensions(exts []string) map[string]bool {
 	out := make(map[string]bool, len(exts))
 	for _, ext := range exts {
 		out[ext] = m.defaults[ext]
@@ -59,30 +53,35 @@ func TestWelcomeDefaultPlayerBridge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("config.OpenStore: %v", err)
 	}
-	extras := &mockDefaultPlayerExtras{
+	extras := &desktopAssociations{
 		defaults: map[string]bool{"mp4": false, "mkv": false, "mov": false},
 	}
 	a := &Application{Config: cfg, Extras: extras}
 	dp := welcomeDefaultPlayer{app: a}
 
-	if dp.IsDefaultVideoPlayer() {
-		t.Fatal("expected IsDefaultVideoPlayer = false when no core video extension is default")
-	}
+	t.Run("user changes MKV without changing any other file types", func(t *testing.T) {
+		// Given MP4 already opens in BeePlayer and MOV opens elsewhere.
+		extras.defaults["mp4"] = true
+		if got, total := dp.DefaultVideoFormats(); !slices.Equal(got, []string{"mp4"}) || total < 3 {
+			t.Fatalf("initial defaults = %v", got)
+		}
+		// When the user selects MKV on Home.
+		if err := dp.SetAsDefaultVideoPlayer("mkv"); err != nil {
+			t.Fatal(err)
+		}
+		// Then MP4 and MKV use BeePlayer and every other format is unchanged.
+		if !extras.defaults["mp4"] || !extras.defaults["mkv"] || extras.defaults["mov"] || len(extras.defaults) != 3 {
+			t.Fatalf("unexpected file defaults: %v", extras.defaults)
+		}
+	})
 
-	// If user already manually set a common video format (e.g. mp4) to BeePlayer, do not keep prompting.
-	extras.defaults["mp4"] = true
-	if !dp.IsDefaultVideoPlayer() {
-		t.Fatal("expected IsDefaultVideoPlayer = true when a core video extension is already default")
-	}
-
-	extras.defaults["mp4"] = false
-	if err := dp.SetAsDefaultVideoPlayer(); err != nil {
-		t.Fatalf("SetAsDefaultVideoPlayer: %v", err)
-	}
-	if len(extras.applied) != 1 {
-		t.Fatalf("ApplyFileAssociations calls = %d, want 1", len(extras.applied))
-	}
-	if !dp.IsDefaultVideoPlayer() {
-		t.Fatal("expected IsDefaultVideoPlayer = true after SetAsDefaultVideoPlayer")
-	}
+	t.Run("user cannot accidentally associate images from Home", func(t *testing.T) {
+		// Given the user has not selected an image viewer.
+		// When a non-video extension is supplied to the Home action.
+		err := dp.SetAsDefaultVideoPlayer("gif")
+		// Then the file is left alone.
+		if err == nil || extras.defaults["gif"] {
+			t.Fatalf("unexpected GIF association: %v, %v", extras.defaults, err)
+		}
+	})
 }

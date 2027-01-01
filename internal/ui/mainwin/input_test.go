@@ -26,7 +26,7 @@ func TestUserPluginStageInput(t *testing.T) {
 	t.Run("user can intercept stage gestures and let other events fall through", func(t *testing.T) {
 		// Given a player with real JavaScript listeners and a configured click action.
 		dir := t.TempDir()
-		root := filepath.Join(dir, "stage.iinaplugin")
+		root := filepath.Join(dir, "stage.beeplugin")
 		write := func(name, content string) {
 			t.Helper()
 			if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0600); err != nil {

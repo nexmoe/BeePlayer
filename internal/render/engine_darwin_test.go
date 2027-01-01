@@ -1,4 +1,4 @@
-//go:build darwin
+//go:build darwin && !ios
 
 package render
 
@@ -403,7 +403,7 @@ func offscreenEngine(t *testing.T) (*mpv.Controller, *MPVRenderEngine) {
 	t.Helper()
 	const path = "../../deps/darwin-" + runtime.GOARCH + "/libmpv.2.dylib"
 	if _, err := os.Stat(path); os.IsNotExist(err) {
-		t.Skip("IINA's libmpv is unavailable")
+		t.Skip("libmpv is unavailable")
 	}
 	lib, err := mpv.LoadLibrary(path)
 	if err != nil {

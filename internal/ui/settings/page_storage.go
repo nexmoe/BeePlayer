@@ -3,6 +3,7 @@ package settings
 import (
 	"errors"
 	"os"
+	"strings"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -10,10 +11,12 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/player"
+	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
 
 // StoragePageState holds live feedback messages for storage folder and cache actions.
 type StoragePageState struct {
+	w            *SettingsWindow
 	status       *ui.Signal[storageFeedback]
 	folderStatus *ui.Signal[storageFeedback]
 }
@@ -38,8 +41,9 @@ func (f storageFeedback) text() string {
 	return i18n.Tf(f.key, map[string]any{"path": f.path, "error": f.detail})
 }
 
-func newStoragePageState() *StoragePageState {
+func newStoragePageState(w *SettingsWindow) *StoragePageState {
 	return &StoragePageState{
+		w:            w,
 		status:       ui.NewSignal(storageFeedback{}),
 		folderStatus: ui.NewSignal(storageFeedback{}),
 	}
@@ -47,6 +51,26 @@ func newStoragePageState() *StoragePageState {
 
 func (st *StoragePageState) setMessage(msg string, isErr bool) {
 	st.status.Set(storageFeedback{textOverride: msg, isErr: isErr})
+	if msg == "" {
+		return
+	}
+	if isErr {
+		st.w.toastError(msg)
+		return
+	}
+	st.w.toastSuccess(msg)
+}
+
+func (st *StoragePageState) setFolderStatus(fb storageFeedback) {
+	st.folderStatus.Set(fb)
+	if !fb.active() {
+		return
+	}
+	if fb.isErr {
+		st.w.toastError(fb.text())
+		return
+	}
+	st.w.toastSuccess(fb.text())
 }
 
 func storageFolderKey(kind config.StorageFolderKind) config.Key {
@@ -76,21 +100,20 @@ func storageFolderKey(kind config.StorageFolderKind) config.Key {
 
 func (w *SettingsWindow) openStorageFolder(kind config.StorageFolderKind, folderKey string) error {
 	dir := config.ConfiguredStorageFolder(w.deps.Config, kind)
-	status := w.storageState.folderStatus
 	if dir == "" {
 		feedback := storageFeedback{key: "settings.storage.noFolder", folderKey: folderKey, isErr: true}
-		status.Set(feedback)
+		w.storageState.setFolderStatus(feedback)
 		return errors.New(feedback.text())
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		status.Set(storageFeedback{key: "settings.storage.createFailed", path: dir, detail: err.Error(), isErr: true})
+		w.storageState.setFolderStatus(storageFeedback{key: "settings.storage.createFailed", path: dir, detail: err.Error(), isErr: true})
 		return err
 	}
 	if err := w.deps.Extras.OpenInFileManager(dir); err != nil {
-		status.Set(storageFeedback{key: "settings.storage.openFailed", path: dir, detail: err.Error(), isErr: true})
+		w.storageState.setFolderStatus(storageFeedback{key: "settings.storage.openFailed", path: dir, detail: err.Error(), isErr: true})
 		return err
 	}
-	status.Set(storageFeedback{})
+	w.storageState.setFolderStatus(storageFeedback{})
 	return nil
 }
 
@@ -100,132 +123,105 @@ func (w *SettingsWindow) storageFolderRow(kind config.StorageFolderKind, titleKe
 	defaultDir := config.DefaultStorageFolder(kind)
 
 	title := i18n.T(titleKey)
-	it := CustomRow(title, desc, func(rc *renderCtx) {
+	it := &Item{
+		Title:    title,
+		Icon:     icon,
+		Keywords: []string{"storage", "folder", "directory", "path", string(kind)},
+		PrefKey:  key,
+	}
+	it.Render = func(rc *renderCtx) {
 		sig := bindPref(cfg, key,
 			func() string { return cfg.String(key) },
 			func(v string) { _ = cfg.Set(key, v) },
 		)
-		rowStyle := []s.Attr{s.Width(s.Fill), s.Align(s.Center), s.Gap(6)}
-		inpMinW := float32(0)
-		if rc.isCompact() {
-			rowStyle = append(rowStyle, s.Wrap(true))
-			inpMinW = 160
+		draft := ui.NewSignal(sig.Peek())
+
+		save := func(closeFn func()) {
+			_ = cfg.Set(key, strings.TrimSpace(draft.Peek()))
+			closeFn()
 		}
-		ui.Row().Style(rowStyle...).Children(func() {
-			inp := ui.TextInput(sig).
-				Placeholder(defaultDir).
-				Label(i18n.Tf("settings.storage.folderPath", map[string]any{"folder": title})).
-				Style(s.Grow(1), s.MinWidth(inpMinW), kubaiInputStyle(rc.sc))
 
-			chooseBtn := ui.Button(i18n.T("common.choose")).
-				Label(i18n.Tf("settings.storage.chooseFolder", map[string]any{"folder": title})).
-				Style(kubaiSecondaryBtnStyle(rc.sc), s.NoShrink(true)).
-				OnClick(func() {
-					if !mygo.App.IsReady() {
-						return
-					}
-					go func() {
-						paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-							Parent:    w.Window(),
-							Title:     title,
-							Directory: true,
+		row := ModalEditRow(ModalEditRowOptions{
+			Title:          title,
+			Icon:           it.Icon,
+			PrefKey:        key,
+			DialogTitle:    title,
+			DialogSubtitle: desc,
+			DialogWidth:    460,
+			Summary: func() string {
+				if v := strings.TrimSpace(sig.Get()); v != "" {
+					return v
+				}
+				return i18n.T("common.default")
+			},
+			OnOpen: func() {
+				draft.Set(sig.Peek())
+			},
+			RenderBody: func(rc *renderCtx, closeFn func()) {
+				inp := studio.TextInput(draft, rc.studioColors).
+					Placeholder(defaultDir).
+					OnSubmit(func() { save(closeFn) })
+				inp.Label(i18n.Tf("settings.storage.folderPath", map[string]any{"folder": title}))
+				inp.Style(s.Width(s.Fill))
+
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
+					chooseBtn := ui.Button(i18n.T("common.choose")).
+						Label(i18n.Tf("settings.storage.chooseFolder", map[string]any{"folder": title})).
+						Style(kubaiSecondaryBtnStyle(rc.sc), s.NoShrink(true)).
+						OnClick(func() {
+							if !mygo.App.IsReady() {
+								return
+							}
+							go func() {
+								paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+									Parent:    w.Window(),
+									Title:     title,
+									Directory: true,
+								})
+								if err == nil && len(paths) > 0 && paths[0] != "" {
+									w.postMain(func() { draft.Set(paths[0]) })
+								}
+							}()
 						})
-						if err == nil && len(paths) > 0 && paths[0] != "" {
-							_ = cfg.Set(key, paths[0])
-						}
-					}()
-				})
 
-			openBtn := ui.Button(i18n.T("common.open")).
-				Label(i18n.Tf("settings.storage.openFolder", map[string]any{"folder": title})).
-				Tooltip(i18n.T("settings.storage.revealFolder")).
-				Style(kubaiSecondaryBtnStyle(rc.sc), s.NoShrink(true)).
-				OnClick(func() {
-					_ = w.openStorageFolder(kind, titleKey)
-				})
+					openBtn := ui.Button(i18n.T("common.open")).
+						Label(i18n.Tf("settings.storage.openFolder", map[string]any{"folder": title})).
+						Tooltip(i18n.T("settings.storage.revealFolder")).
+						Style(kubaiSecondaryBtnStyle(rc.sc), s.NoShrink(true)).
+						OnClick(func() {
+							_ = w.openStorageFolder(kind, titleKey)
+						})
 
-			resetBtn := ui.Button(i18n.T("common.reset")).
-				Label(i18n.Tf("settings.storage.resetFolder", map[string]any{"folder": title})).
-				Tooltip(i18n.T("settings.storage.restoreFolder")).
-				Style(kubaiSecondaryBtnStyle(rc.sc), s.NoShrink(true)).
-				OnClick(func() {
+					if rc.disabled != nil {
+						inp.Disabled(rc.disabled)
+						chooseBtn.Disabled(rc.disabled)
+						openBtn.Disabled(rc.disabled)
+					}
+				})
+			},
+			RenderFooterLeading: func(rc *renderCtx, closeFn func()) {
+				resetBtn := studio.Button(i18n.T("common.reset"), studio.ButtonGhost, rc.studioColors, func() {
 					if err := config.ResetStorageFolder(cfg, kind); err != nil {
-						w.storageState.folderStatus.Set(storageFeedback{key: "settings.storage.resetFailed", detail: err.Error(), isErr: true})
+						w.storageState.setFolderStatus(storageFeedback{key: "settings.storage.resetFailed", detail: err.Error(), isErr: true})
 						return
 					}
-					w.storageState.folderStatus.Set(storageFeedback{})
+					draft.Set("")
+					w.storageState.setFolderStatus(storageFeedback{})
 				})
-
-			if rc.disabled != nil {
-				inp.Disabled(rc.disabled)
-				chooseBtn.Disabled(rc.disabled)
-				openBtn.Disabled(rc.disabled)
-				resetBtn.Disabled(rc.disabled)
-			}
+				resetBtn.Label(i18n.Tf("settings.storage.resetFolder", map[string]any{"folder": title}))
+			},
+			RenderFooter: func(rc *renderCtx, closeFn func()) {
+				studio.Button(i18n.T("common.cancel"), studio.ButtonSecondary, rc.studioColors, closeFn)
+				studio.Button(i18n.T("common.save"), studio.ButtonPrimary, rc.studioColors, func() { save(closeFn) })
+			},
 		})
-	}, "storage", "folder", "directory", "path", string(kind)).WithIcon(icon)
+		row.Render(rc)
+	}
 
-	it.PrefKey = key
 	if len(nested) > 0 {
 		it.WithNested(nested...)
 	}
 	return it
-}
-
-func renderStorageStatusBanner(rc *renderCtx, label string, sig *ui.Signal[storageFeedback]) {
-	ui.Row().
-		Label(label).
-		Style(
-			s.Width(s.Fill),
-			s.Padding(10, 14),
-			s.Radius(10),
-			s.BorderWidth(1),
-			s.Align(s.Center),
-			s.Gap(10),
-			s.Dynamic(func() s.Attr {
-				sc := rc.sc()
-				if sig.Get().isErr {
-					return s.Of(
-						s.Background(sc.danger.Alpha(0.10)),
-						s.BorderColor(sc.danger.Alpha(0.32)),
-					)
-				}
-				return s.Of(
-					s.Background(sc.positive.Alpha(0.10)),
-					s.BorderColor(sc.positive.Alpha(0.32)),
-				)
-			}),
-		).Children(func() {
-		ui.Text(func() string { return sig.Get().text() }).Style(
-			s.Grow(1),
-			s.MinWidth(0),
-			s.FontSize(12),
-			s.FontWeight(s.Medium),
-			s.Dynamic(func() s.Attr {
-				sc := rc.sc()
-				if sig.Get().isErr {
-					return s.TextColor(sc.danger)
-				}
-				return s.TextColor(sc.positive)
-			}),
-		)
-		ui.ButtonBase().
-			Label(i18n.T("settings.storage.dismissStatus")).
-			OnClick(func() { sig.Set(storageFeedback{}) }).
-			Style(
-				s.Width(20),
-				s.Height(20),
-				s.Radius(10),
-				s.Align(s.Center),
-				s.Justify(s.Center),
-				s.Cursor(s.CursorPointer),
-				s.Dynamic(func() s.Attr {
-					return s.Hover(s.Background(rc.sc().hoverBg))
-				}),
-			).Children(func() {
-			kubaiLineIconView("circle-x", 14, 1.75, kubaiSubtleIconColor)
-		})
-	})
 }
 
 func (w *SettingsWindow) buildPageStorage() *Page {
@@ -236,6 +232,16 @@ func (w *SettingsWindow) buildPageStorage() *Page {
 		cacheBadgeMinW    = float32(72)
 		cacheClearBtnMinW = float32(68)
 	)
+	cacheSizeTextStyle := func(rc *renderCtx) s.Attr {
+		return s.Of(
+			s.FontSize(13),
+			s.FontFeatures("tnum"),
+			s.MinWidth(cacheBadgeMinW),
+			s.TextAlign(s.End),
+			s.NoShrink(true),
+			s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
+		)
+	}
 
 	return &Page{
 		ID:              PageStorage,
@@ -251,7 +257,7 @@ func (w *SettingsWindow) buildPageStorage() *Page {
 						i18n.T("settings.storage.artworkCache"),
 						i18n.T("settings.storage.artworkCacheDesc"),
 						func(rc *renderCtx) {
-							ui.Badge(us.artworkCacheMB).Style(kubaiBadgeStyle(rc.sc, ""), s.MinWidth(cacheBadgeMinW))
+							ui.Text(us.artworkCacheMB).Style(cacheSizeTextStyle(rc))
 							ui.Button(i18n.T("common.clear")).
 								Label(i18n.T("settings.storage.clearArtworkLabel")).
 								Style(kubaiSecondaryBtnStyle(rc.sc), s.MinWidth(cacheClearBtnMinW)).
@@ -269,7 +275,7 @@ func (w *SettingsWindow) buildPageStorage() *Page {
 					InlineRow(i18n.T("settings.utilities.thumbCache"),
 						i18n.T("settings.utilities.thumbCacheDesc"),
 						func(rc *renderCtx) {
-							ui.Badge(us.thumbCacheMB).Style(kubaiBadgeStyle(rc.sc, ""), s.MinWidth(cacheBadgeMinW))
+							ui.Text(us.thumbCacheMB).Style(cacheSizeTextStyle(rc))
 							ui.Button(i18n.T("common.clear")).
 								Label(i18n.T("settings.utilities.clearThumbLabel")).
 								Style(kubaiSecondaryBtnStyle(rc.sc), s.MinWidth(cacheClearBtnMinW)).
@@ -289,7 +295,7 @@ func (w *SettingsWindow) buildPageStorage() *Page {
 					InlineRow(i18n.T("settings.utilities.subCache"),
 						i18n.T("settings.utilities.subCacheDesc"),
 						func(rc *renderCtx) {
-							ui.Badge(us.subCacheMB).Style(kubaiBadgeStyle(rc.sc, ""), s.MinWidth(cacheBadgeMinW))
+							ui.Text(us.subCacheMB).Style(cacheSizeTextStyle(rc))
 							ui.Button(i18n.T("common.clear")).
 								Label(i18n.T("settings.utilities.clearSubLabel")).
 								Style(kubaiSecondaryBtnStyle(rc.sc), s.MinWidth(cacheClearBtnMinW)).
@@ -308,7 +314,7 @@ func (w *SettingsWindow) buildPageStorage() *Page {
 						i18n.T("settings.storage.pluginTempCache"),
 						i18n.T("settings.storage.pluginTempCacheDesc"),
 						func(rc *renderCtx) {
-							ui.Badge(us.pluginTempCacheMB).Style(kubaiBadgeStyle(rc.sc, ""), s.MinWidth(cacheBadgeMinW))
+							ui.Text(us.pluginTempCacheMB).Style(cacheSizeTextStyle(rc))
 							ui.Button(i18n.T("common.clear")).
 								Label(i18n.T("settings.storage.clearPluginTempLabel")).
 								Style(kubaiSecondaryBtnStyle(rc.sc), s.MinWidth(cacheClearBtnMinW)).
@@ -327,7 +333,7 @@ func (w *SettingsWindow) buildPageStorage() *Page {
 						i18n.T("settings.storage.streamSegments"),
 						i18n.T("settings.storage.streamSegmentsDesc"),
 						func(rc *renderCtx) {
-							ui.Badge(us.segmentMB).Style(kubaiBadgeStyle(rc.sc, ""), s.MinWidth(cacheBadgeMinW))
+							ui.Text(us.segmentMB).Style(cacheSizeTextStyle(rc))
 							ui.Button(i18n.T("common.clear")).
 								Label(i18n.T("settings.storage.clearSegments")).
 								Style(kubaiSecondaryBtnStyle(rc.sc), s.MinWidth(cacheClearBtnMinW)).
@@ -346,7 +352,7 @@ func (w *SettingsWindow) buildPageStorage() *Page {
 						i18n.T("settings.storage.clearAllCaches"),
 						i18n.T("settings.storage.clearAllCachesDesc"),
 						func(rc *renderCtx) {
-							ui.Badge(us.totalCacheMB).Style(kubaiBadgeStyle(rc.sc, ""), s.MinWidth(cacheBadgeMinW))
+							ui.Text(us.totalCacheMB).Style(cacheSizeTextStyle(rc))
 							ui.Button(i18n.T("settings.storage.clearAllBtn")).
 								Label(i18n.T("settings.storage.clearAllCachesLabel")).
 								Style(kubaiSecondaryBtnStyle(rc.sc), s.MinWidth(cacheClearBtnMinW)).
@@ -383,18 +389,6 @@ func (w *SettingsWindow) buildPageStorage() *Page {
 						},
 						"history", "clear", "clear playback history",
 					).WithIcon("trash"),
-				},
-			},
-			{
-				ID:        sectionID(PageStorage, "Status"),
-				Frameless: true,
-				Visible:   func() bool { return st.status.Get().active() },
-				Items: []*Item{
-					{
-						Render: func(rc *renderCtx) {
-							renderStorageStatusBanner(rc, "Storage Status Banner", st.status)
-						},
-					},
 				},
 			},
 			{
@@ -485,9 +479,10 @@ func (w *SettingsWindow) buildPageStorage() *Page {
 						},
 						"png", "jpg", "webp", "jxl", "avif",
 					).WithIcon("video"),
-					StringRow(cfg, config.KeyScreenshotTemplate,
+					TextModalRow(cfg, config.KeyScreenshotTemplate,
 						i18n.T("settings.general.screenshotTemplate"),
-						i18n.T("settings.general.screenshotTemplateDesc"),
+						"",
+						config.DefaultScreenshotTemplate,
 						config.DefaultScreenshotTemplate,
 						"screenshot", "template",
 					).WithIcon("text"),
@@ -600,18 +595,6 @@ func (w *SettingsWindow) buildPageStorage() *Page {
 						i18n.T("settings.storage.recordLiveDesc"),
 						"wifi",
 					),
-				},
-			},
-			{
-				ID:        sectionID(PageStorage, "Folder Status"),
-				Frameless: true,
-				Visible:   func() bool { return st.folderStatus.Get().active() },
-				Items: []*Item{
-					{
-						Render: func(rc *renderCtx) {
-							renderStorageStatusBanner(rc, "Storage Folder Status Banner", st.folderStatus)
-						},
-					},
 				},
 			},
 		},

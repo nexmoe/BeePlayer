@@ -29,10 +29,18 @@ type TrackedSubtitle struct {
 // progress sink and optional scraped library metadata. Callbacks run on the
 // player event path and must return promptly.
 type TrackedMedia struct {
-	Routes          *SourceRoutes
-	routePaused     *bool // a source change continues the current playback state, ignoring pause-on-open
-	URL             string
-	PlaylistKey     string
+	Routes      *SourceRoutes
+	routePaused *bool // a source change continues the current playback state, ignoring pause-on-open
+	URL         string
+	// MediaKey is the stable identity for this media across route switches,
+	// signed URL refreshes, loopback proxy restarts, and offline copies.
+	MediaKey    string
+	PlaylistKey string
+	// HistoryURL is the stable source location to reopen after this stream expires.
+	HistoryURL      string
+	HistoryName     string
+	HistorySource   string
+	HistoryAliases  []string
 	Title           string
 	Subtitle        string
 	ArtworkKey      string
@@ -41,6 +49,7 @@ type TrackedMedia struct {
 	ScopeKey        string
 	Loopback        bool
 	DirectStream    bool
+	SourcePinned    bool
 	HLS             bool
 	PreserveReferer bool
 	AdFilter        *hls.AdFilter
@@ -63,18 +72,19 @@ type TrackedMedia struct {
 // Remote items resolve lazily in mpv's on_load hook so large series never open
 // network streams ahead of time while still supporting next/prev/random jumps.
 type TrackedPlaylistItem struct {
-	PlaylistKey string
-	Title       string
-	Subtitle    string
-	ArtworkKey  string
-	SeriesID    string
-	EpisodeID   string
-	ScopeKey    string
-	Duration    float64
-	Progress    float64
-	Watched     bool
-	IsNetwork   bool
-	Resolve     func(ctx context.Context) (TrackedMedia, error)
+	PlaylistKey  string
+	Title        string
+	Subtitle     string
+	ArtworkKey   string
+	SeriesID     string
+	EpisodeID    string
+	ScopeKey     string
+	Duration     float64
+	Progress     float64
+	Watched      bool
+	IsNetwork    bool
+	SourcePinned func() bool
+	Resolve      func(ctx context.Context) (TrackedMedia, error)
 }
 
 type TrackedProgress struct {
@@ -89,6 +99,19 @@ func (m *TrackedMedia) Close() {
 	if m.Release != nil {
 		m.Release()
 	}
+}
+
+func (m *TrackedMedia) stableMediaKey() string {
+	if m == nil {
+		return ""
+	}
+	if m.MediaKey != "" {
+		return m.MediaKey
+	}
+	if m.HistoryURL != "" {
+		return m.HistoryURL
+	}
+	return ""
 }
 
 type trackedPlaylistState struct {
@@ -374,6 +397,10 @@ func (c *Core) resolveTrackedPlaylistOnLoad() *TrackedMedia {
 			return nil
 		}
 	}
+	if media.routePaused != nil && media.Routes != nil && media.Routes.onSelected != nil {
+		media.Routes.onSelected()
+		c.cancelEpisodePreload()
+	}
 
 	c.setPendingMedia(&media)
 	return &media
@@ -503,6 +530,8 @@ func (c *Core) OpenTrackedPlaylist(items []TrackedPlaylistItem, startIndex int, 
 	c.Info.SetThumbnails(nil, 0)
 	c.Info.Update(func(s *Snapshot) {
 		s.CurrentURL = initial.URL
+		s.MediaKey = initial.stableMediaKey()
+		s.SeriesID, s.EpisodeID = initial.SeriesID, initial.EpisodeID
 		s.State = model.StateLoading
 		s.PlaybackFailure = nil
 		s.ActiveSegment = nil
@@ -530,8 +559,10 @@ func (c *Core) OpenTrackedPlaylist(items []TrackedPlaylistItem, startIndex int, 
 		}
 		c.Info.Update(func(s *Snapshot) {
 			s.CurrentURL = previous.CurrentURL
+			s.MediaKey = previous.MediaKey
+			s.SeriesID, s.EpisodeID = previous.SeriesID, previous.EpisodeID
 			s.PlaybackFailure = previous.PlaybackFailure
-			s.Title, s.catalogTitle = previous.Title, previous.catalogTitle
+			s.Title, s.catalogTitle, s.catalogShow = previous.Title, previous.catalogTitle, previous.catalogShow
 			s.MediaTitle = previous.MediaTitle
 			s.IsNetworkResource = previous.IsNetworkResource
 			s.ActiveSegment = previous.ActiveSegment

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -24,47 +25,54 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
-	syncpkg "github.com/nexmoe/BeePlayer/internal/sync"
+	"github.com/nexmoe/BeePlayer/internal/syncv2"
+	"github.com/nexmoe/BeePlayer/internal/ui/welcome"
 	"github.com/nexmoe/BeePlayer/internal/vfs"
 )
 
 type mediaPlatform struct {
-	catalog         catalogState
-	detailScrapes   sync.Map
-	once            sync.Once
-	mu              sync.Mutex
-	err             error
-	closed          bool
-	ctx             context.Context
-	cancel          context.CancelFunc
-	work            sync.WaitGroup
-	sources         vfs.Registry
-	scrapers        library.ScraperRegistry
-	tmdbMu          sync.Mutex
-	omdbMu          sync.Mutex
-	builtinMu       sync.Mutex
-	sourceMu        sync.Mutex
-	syncDeviceMu    sync.Mutex
-	liveSources     map[string]library.Source
-	activity        chan struct{}
-	sourceErrors    map[string]error
-	scans           map[string]*sourceScan
-	scanProgress    map[string]library.ScanProgress
-	scanTimes       map[string]time.Time
-	globalScrape    *library.ScanProgress
-	globalScrapeRun *pendingScrapeRun
-	settingsOff     []func()
-	extensionsMu    sync.Mutex
-	extOnce         sync.Once
-	extManager      *extman.Manager
-	extErr          error
-	playing         bool
-	changes         mediaChanges
-	welcomeIndex    welcomeIndexCache
-	downloadRates   downloadRateTracker
-	pluginMu        sync.RWMutex
-	danmaku         map[string]plugin.DanmakuProvider
-	details         map[string]plugin.DetailSection
+	comparisons        sourceComparisons
+	catalog            catalogState
+	workSyncPending    atomic.Bool
+	activatingScrapers atomic.Bool
+	once               sync.Once
+	mu                 sync.Mutex
+	err                error
+	closed             bool
+	ctx                context.Context
+	cancel             context.CancelFunc
+	work               sync.WaitGroup
+	sources            vfs.Registry
+	scrapers           library.ScraperRegistry
+	tmdbMu             sync.Mutex
+	omdbMu             sync.Mutex
+	builtinMu          sync.Mutex
+	sourceMu           sync.Mutex
+	syncDeviceMu       sync.Mutex
+	localDeviceOnce    sync.Once
+	localDeviceName    string
+	localPlayingSig    string
+	liveSources        map[string]library.Source
+	activity           chan struct{}
+	sourceErrors       map[string]error
+	scans              map[string]*sourceScan
+	deletingSources    map[string]bool
+	scanProgress       map[string]library.ScanProgress
+	scanTimes          map[string]time.Time
+	globalScrape       *library.ScanProgress
+	globalScrapeRun    *pendingScrapeRun
+	settingsOff        []func()
+	streamPosterSlot   chan struct{}
+
+	extOnce       sync.Once
+	extManager    *extman.Manager
+	extErr        error
+	changes       mediaChanges
+	welcomeIndex  welcomeIndexCache
+	downloadRates downloadRateTracker
+	pluginMu      sync.RWMutex
+	danmaku       map[string]plugin.DanmakuProvider
+	details       map[string]plugin.DetailSection
 }
 
 type pendingScrapeRun struct {
@@ -134,13 +142,33 @@ func (a *Application) openMediaPlatform() (err error) {
 	}
 	// Bound simultaneous FFmpeg decodes for visible library thumbnails.
 	artworkSlot := make(chan struct{}, max(2, min(4, runtime.NumCPU()/2)))
+	m.streamPosterSlot = make(chan struct{}, 2)
 	loadArtwork := func(ctx context.Context, sourceID, name string, embedded bool) ([]byte, error) {
 		p, err := a.sourceProvider(ctx, sourceID)
 		if err != nil {
 			return nil, err
 		}
-		local, ok := p.(*vfs.Local)
-		if !ok || a.FFmpeg == nil {
+		if a.FFmpeg == nil {
+			return nil, fs.ErrInvalid
+		}
+		if local, ok := p.(*vfs.Local); ok {
+			select {
+			case artworkSlot <- struct{}{}:
+				defer func() { <-artworkSlot }()
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			path, err := local.PlaybackPath(ctx, name)
+			if err != nil {
+				return nil, err
+			}
+			if embedded {
+				data, _, err := a.FFmpeg.ReadArtwork(ctx, path)
+				return data, err
+			}
+			return a.FFmpeg.ExtractPosterJPEG(ctx, path, 1600, 2)
+		}
+		if embedded {
 			return nil, fs.ErrInvalid
 		}
 		select {
@@ -149,15 +177,14 @@ func (a *Application) openMediaPlatform() (err error) {
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
-		path, err := local.PlaybackPath(ctx, name)
+		extractCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		defer cancel()
+		streamURL, release, err := a.openPosterStreamURL(extractCtx, p, nil, name)
 		if err != nil {
 			return nil, err
 		}
-		if embedded {
-			data, _, err := a.FFmpeg.ReadArtwork(ctx, path)
-			return data, err
-		}
-		return a.FFmpeg.ExtractPosterJPEG(ctx, path, 1600, 2)
+		defer release()
+		return a.FFmpeg.ExtractStreamPosterJPEG(extractCtx, streamURL, 1280, 5)
 	}
 	artwork, err := library.OpenArtworkCache(library.ArtworkOptions{
 		Directory: filepath.Join(a.dataDir, "artwork"), Sources: &m.sources,
@@ -172,15 +199,12 @@ func (a *Application) openMediaPlatform() (err error) {
 	if err != nil {
 		return err
 	}
-	manager, err := a.extensionManager()
-	if err != nil {
-		return err
-	}
 	dir := a.Config.String(config.KeyDownloadDir)
 	if dir == "" {
 		dir = a.defaultDownloadDir()
 	}
 	downloads, err := download.NewManager(ctx, db, &m.sources, download.Options{
+		OnFinished: m.changes.notify, OnProgress: m.changes.notifyProgress,
 		Root: dir, MaxConcurrent: a.Config.Int(config.KeyDownloadConcurrency),
 		GlobalBytesPerSecond: a.downloadRate(),
 		PlaybackActive:       a.playbackActive() && a.Config.Bool(config.KeyDownloadPauseDuringPlayback),
@@ -194,17 +218,21 @@ func (a *Application) openMediaPlatform() (err error) {
 	m.sourceErrors = make(map[string]error)
 	m.liveSources = make(map[string]library.Source)
 	m.scans = make(map[string]*sourceScan)
+	m.deletingSources = make(map[string]bool)
 	m.scanProgress = make(map[string]library.ScanProgress)
 	m.scanTimes = make(map[string]time.Time)
 	m.sourceMu.Unlock()
-	a.VFSRegistry, a.LibraryDB, a.ExtMan, a.Downloads = &m.sources, db, manager, downloads
+	a.VFSRegistry, a.LibraryDB, a.Downloads = &m.sources, db, downloads
 	a.Library = library.NewService(db, a.VFSRegistry, &m.scrapers, artwork, library.ScrapeQueueOptions{
 		LanguageFunc: a.scrapeLanguage,
 		PriorityFunc: a.scraperPriority,
 	})
 	a.Library.Scanner.Probe = a.probeLibraryMedia
 	a.DownloadResolver = &download.Resolver{DB: db}
-	a.CloudSync = syncpkg.NewService(db, a.VFSRegistry, device)
+	a.SyncV2, err = newSyncV2Manager(a, device, a.syncFactory)
+	if err != nil {
+		return err
+	}
 	for _, key := range []config.Key{config.KeyTmdbMirrorURL, config.KeyTmdbImageMirrorURL, config.KeyAppLanguage} {
 		m.settingsOff = append(m.settingsOff, a.Config.Subscribe(key, func(config.Key, any) {
 			if mygo.App.IsReady() {
@@ -274,18 +302,20 @@ func (a *Application) openMediaPlatform() (err error) {
 	if m.welcomeIndex.useAsync(a) {
 		m.welcomeIndex.scheduleRebuild(a, true)
 	}
+	if a.SyncV2.online() {
+		m.work.Go(a.SyncV2.requestSync)
+	}
 	m.work.Go(a.runMediaPlatform)
 	return nil
 }
 
 func (a *Application) effectiveLocale() string {
-	choice := strings.TrimSpace(a.Config.String(config.KeyAppLanguage))
-	switch strings.ToLower(choice) {
-	case "", "system", "auto":
-		return i18n.Locale()
-	default:
-		return choice
+	if a.Config != nil {
+		if choice := i18n.NormalizeChoice(a.Config.String(config.KeyAppLanguage)); choice != i18n.LangSystem {
+			return choice
+		}
 	}
+	return i18n.Match(i18n.Locale())
 }
 
 func (a *Application) scrapeLanguage() string {
@@ -371,6 +401,7 @@ func (a *Application) configureTMDB() bool {
 
 // reloadTMDB also handles credential changes saved directly by Settings.
 func (a *Application) reloadTMDB() {
+	a.syncChanged(syncv2.DomainSecrets)
 	if a.configureTMDB() {
 		a.mediaBackground(func(ctx context.Context) {
 			mediaWarning("scrape pending media", a.scrapePendingAll(ctx, true))
@@ -468,6 +499,7 @@ func (a *Application) configureOMDb() bool {
 }
 
 func (a *Application) reloadOMDb() {
+	a.syncChanged(syncv2.DomainSecrets)
 	if a.configureOMDb() {
 		a.mediaBackground(func(ctx context.Context) {
 			mediaWarning("scrape pending media", a.scrapePendingAll(ctx, true))
@@ -547,6 +579,10 @@ func (a *Application) ActiveScraperNames() []string {
 	if a.Plugins != nil {
 		_ = a.Plugins.TriggerActivation("onScraperNeeded")
 	}
+	return a.registeredScraperNames()
+}
+
+func (a *Application) registeredScraperNames() []string {
 	if a.ensureMediaPlatform() != nil {
 		return nil
 	}
@@ -560,6 +596,70 @@ func (a *Application) ActiveScraperNames() []string {
 	return names
 }
 
+func (a *Application) activateScrapersInBackground() {
+	const event = "onScraperNeeded"
+	busy := &a.media.activatingScrapers
+	if a.Plugins == nil || !a.Plugins.HasPendingActivation(event) || !busy.CompareAndSwap(false, true) {
+		return
+	}
+	ctx, done, err := a.startMediaWork()
+	if err != nil {
+		busy.Store(false)
+		return
+	}
+	go func() {
+		defer done()
+		defer busy.Store(false)
+		if ctx.Err() == nil {
+			_ = a.Plugins.TriggerActivation(event)
+		}
+		if ctx.Err() == nil {
+			a.media.changes.notifyUI()
+		}
+	}()
+}
+
+// A season and several providers may finish together. Publish the work
+// immediately to open windows and coalesce the expensive sync projection.
+func (a *Application) workChanged() {
+	a.media.changes.notify()
+	if a.SyncV2 == nil || !a.media.workSyncPending.CompareAndSwap(false, true) {
+		return
+	}
+	a.mediaBackground(func(ctx context.Context) {
+		defer a.media.workSyncPending.Store(false)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(350 * time.Millisecond):
+		}
+		a.syncChanged(syncv2.DomainLibrary)
+	})
+}
+
+// Explicit catalog links and unambiguous provider IDs may share a user
+// correction. A title/year match is sufficient for display, never for editing
+// another library record.
+func (b welcomeLibrary) rematchTarget(id string) string {
+	if !strings.HasPrefix(id, "catalog:") {
+		return id
+	}
+	idx := b.indexPtr()
+	if linked := idx.personal.Indexed[id]; linked != "" && idx.itemByID[linked] != nil {
+		return linked
+	}
+	if v, ok := b.catalogView(id); ok && !v.record.Card.Live {
+		target := catalogDetailIdentity(v)
+		matches := idx.matchingDetailItems(target, id, "")
+		if len(matches) == 1 {
+			if _, shared := target.match(itemDetailIdentity(matches[0].row)); shared {
+				return matches[0].row.ID
+			}
+		}
+	}
+	return id
+}
+
 func (a *Application) SearchRematchCandidates(ctx context.Context, itemID, query string) ([]library.RematchCandidate, error) {
 	ctx, done, err := a.mediaContext(ctx)
 	if err != nil {
@@ -568,6 +668,11 @@ func (a *Application) SearchRematchCandidates(ctx context.Context, itemID, query
 	defer done()
 	if a.Plugins != nil {
 		_ = a.Plugins.TriggerActivation("onScraperNeeded")
+	}
+	b := welcomeLibrary{welcomeBridge{app: a}}
+	itemID = b.rematchTarget(itemID)
+	if strings.HasPrefix(itemID, "catalog:") {
+		return b.searchCatalogRematch(ctx, itemID, query)
 	}
 	return a.Library.SearchMetadata(ctx, itemID, query)
 }
@@ -579,11 +684,56 @@ func (a *Application) ApplyRematch(ctx context.Context, itemID, providerID, exte
 	}
 	defer done()
 	defer a.media.changes.notify()
+	b := welcomeLibrary{welcomeBridge{app: a}}
+	itemID = b.rematchTarget(itemID)
+	if strings.HasPrefix(itemID, "catalog:") {
+		return b.applyCatalogRematch(ctx, itemID, providerID, externalID, lock)
+	}
+	a.SyncV2.BeginLibraryScan()
+	var edited []string
+	defer func() { a.SyncV2.endScans(edited) }()
 	if err := a.Library.Rematch(ctx, itemID, providerID, externalID, lock); err != nil {
 		return err
 	}
-	a.media.detailScrapes.Delete(itemID)
+	a.cancelDetailScrapes(itemID)
+	edited, err = a.rematchedSources(ctx, itemID)
+	mediaWarning("locate rematched sources", err)
 	return nil
+}
+
+// A manual match can affect multiple versions of a movie, or a series whose
+// episodes live on different shares. Only publish indexes for those shares.
+func (a *Application) rematchedSources(ctx context.Context, itemID string) ([]string, error) {
+	files, err := a.LibraryDB.ListAllMediaFiles(ctx)
+	if err != nil {
+		return nil, err
+	}
+	series, err := a.LibraryDB.ListSeriesMediaFiles(ctx, itemID)
+	if err != nil {
+		return nil, err
+	}
+	sources, err := a.LibraryDB.ListSources(ctx)
+	if err != nil {
+		return nil, err
+	}
+	affected := make(map[string]bool)
+	for _, f := range files {
+		if !f.IsLocalCopy && f.ItemID == itemID {
+			affected[f.SourceID] = true
+		}
+	}
+	for _, f := range series {
+		if !f.IsLocalCopy {
+			affected[f.SourceID] = true
+		}
+	}
+	var ids []string
+	for _, source := range sources {
+		if affected[source.ID] && library.IsIndexSyncableSourceKind(source.Kind) {
+			ids = append(ids, source.ID)
+		}
+	}
+	return ids, nil
 }
 
 func (a *Application) ScrapePendingAll(ctx context.Context) error {
@@ -618,6 +768,23 @@ func (a *Application) scrapePendingAll(ctx context.Context, afterCredentialChang
 	run := &pendingScrapeRun{done: make(chan struct{})}
 	m.globalScrapeRun = run
 	m.sourceMu.Unlock()
+	a.SyncV2.BeginLibraryScan()
+	var scraped bool
+	defer func() {
+		if !scraped {
+			a.SyncV2.EndLibraryScan("")
+			return
+		}
+		var ids []string
+		if rows, e := a.LibraryDB.ListSources(ctx); e == nil {
+			for _, row := range rows {
+				if library.IsIndexSyncableSourceKind(row.Kind) {
+					ids = append(ids, row.ID)
+				}
+			}
+		}
+		a.SyncV2.endScans(ids)
+	}()
 	defer func() {
 		m.sourceMu.Lock()
 		run.err = err
@@ -630,6 +797,7 @@ func (a *Application) scrapePendingAll(ctx context.Context, afterCredentialChang
 	return a.Library.ScrapePending(ctx, "", func(progress library.ScanProgress) {
 		m.sourceMu.Lock()
 		m.globalScrape = &progress
+		scraped = scraped || progress.ScrapeDone > 0
 		m.sourceMu.Unlock()
 		now := time.Now()
 		if progress.ScrapeDone == progress.ScrapeTotal {
@@ -655,11 +823,10 @@ func (a *Application) GlobalScrapeProgress() (library.ScanProgress, bool) {
 func (a *Application) runMediaPlatform() {
 	m := &a.media
 	a.refreshPlaybackActivity()
-	a.refreshExtensions()
-	a.mediaBackground(func(ctx context.Context) { a.restoreSources(ctx, true) })
+	a.mediaBackground(func(ctx context.Context) { a.restoreSources(ctx, a.automaticScanAllowed()) })
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
-	var syncTime time.Time
+
 	for {
 		select {
 		case <-m.ctx.Done():
@@ -668,15 +835,6 @@ func (a *Application) runMediaPlatform() {
 			a.refreshPlaybackActivity()
 		case <-ticker.C:
 			a.refreshPlaybackActivity()
-			if !a.media.playing {
-				a.refreshExtensions()
-			}
-			if a.Config.Bool(config.KeyCloudSyncEnabled) && time.Since(syncTime) >= 5*time.Minute {
-				syncTime = time.Now()
-				a.mediaBackground(func(ctx context.Context) {
-					mediaWarning("cloud sync", a.syncCloud(ctx))
-				})
-			}
 		}
 	}
 }
@@ -702,19 +860,171 @@ func (a *Application) playbackActive() bool {
 	return false
 }
 
+func (a *Application) localDeviceIdentity() (deviceID, deviceName, platformName string) {
+	a.media.mu.Lock()
+	syncMgr := a.SyncV2
+	a.media.mu.Unlock()
+	if syncMgr != nil {
+		dev := syncMgr.LocalDevice()
+		name := strings.TrimSpace(dev.Name)
+		if name == "" {
+			name = formatSyncPlatformName(dev.Platform)
+		}
+		return dev.DeviceID, name, dev.Platform
+	}
+	a.media.localDeviceOnce.Do(func() {
+		a.media.localDeviceName = friendlyDeviceName()
+	})
+	name := strings.TrimSpace(a.media.localDeviceName)
+	if name == "" {
+		name = formatSyncPlatformName(runtime.GOOS)
+	}
+	return "local", name, runtime.GOOS
+}
+
+func (a *Application) collectLocalPlayingSessions() []welcome.ActivePlaybackSession {
+	if a.Players == nil {
+		return nil
+	}
+	cores := a.Players.All()
+	if len(cores) == 0 {
+		return nil
+	}
+	activeCore := a.Players.Active()
+	if activeCore != nil && len(cores) > 1 {
+		for i, c := range cores {
+			if c == activeCore && i > 0 {
+				cores[0], cores[i] = cores[i], cores[0]
+				break
+			}
+		}
+	}
+	deviceID, deviceName, plat := a.localDeviceIdentity()
+	now := time.Now()
+	var out []welcome.ActivePlaybackSession
+	for _, core := range cores {
+		if core == nil {
+			continue
+		}
+		s := core.Info.Snapshot()
+		if s.State != model.StatePlaying && s.State != model.StatePaused {
+			continue
+		}
+		if s.MediaKey == "" && s.CurrentURL == "" {
+			continue
+		}
+		sess := welcome.ActivePlaybackSession{
+			MediaKey:        s.MediaKey,
+			MediaID:         s.SeriesID,
+			EpisodeID:       s.EpisodeID,
+			URL:             s.CurrentURL,
+			Title:           firstNonempty(s.Title, s.MediaTitle),
+			Position:        mediaDuration(s.Position),
+			Duration:        mediaDuration(s.Duration),
+			DeviceID:        deviceID,
+			DeviceName:      deviceName,
+			Platform:        plat,
+			IsCurrentDevice: true,
+			UpdatedAt:       now,
+		}
+		if lp, ok := localFilePathForURL(s.CurrentURL); ok {
+			sess.LocalPath = lp
+		} else if s.MediaKey != "" && filepath.IsAbs(s.MediaKey) {
+			sess.LocalPath = s.MediaKey
+		}
+		out = append(out, sess)
+	}
+	return out
+}
+
+func localPlayingSignature(sessions []welcome.ActivePlaybackSession) string {
+	if len(sessions) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for i, s := range sessions {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(s.MediaKey)
+		b.WriteByte('\x00')
+		b.WriteString(s.MediaID)
+		b.WriteByte('\x00')
+		b.WriteString(s.EpisodeID)
+		b.WriteByte('\x00')
+		b.WriteString(s.URL)
+	}
+	return b.String()
+}
+
+func (a *Application) syncLocalNowPlaying(ctx context.Context, sessions []welcome.ActivePlaybackSession) {
+	a.media.mu.Lock()
+	syncMgr := a.SyncV2
+	db := a.LibraryDB
+	a.media.mu.Unlock()
+	if syncMgr == nil || !a.Config.Bool(config.KeySyncV2DomainPlayback) {
+		return
+	}
+	var payload *syncv2.NowPlayingPayload
+	for _, s := range sessions {
+		key := strings.TrimSpace(s.MediaKey)
+		if key == "" || strings.ContainsAny(key, "/\\\x00") {
+			continue
+		}
+		mediaID, episodeID := s.MediaID, s.EpisodeID
+		if db != nil && (mediaID == "" || episodeID == "") {
+			if file, err := db.GetMediaFile(ctx, key); err == nil {
+				if episodeID == "" {
+					episodeID = file.EpisodeID
+				}
+				if mediaID == "" {
+					mediaID = file.ItemID
+				}
+				if mediaID == "" && episodeID != "" {
+					if ep, err := db.GetEpisode(ctx, episodeID); err == nil {
+						mediaID = ep.SeriesID
+					}
+				}
+			}
+		}
+		payload = &syncv2.NowPlayingPayload{
+			MediaKey:    key,
+			MediaID:     mediaID,
+			EpisodeID:   episodeID,
+			Title:       s.Title,
+			PositionSec: s.Position.Seconds(),
+			DurationSec: s.Duration.Seconds(),
+			UpdatedAt:   s.UpdatedAt.UnixMilli(),
+		}
+		break
+	}
+	mediaWarning("sync now playing", syncMgr.UpdateNowPlaying(ctx, payload))
+}
+
 func (a *Application) refreshPlaybackActivity() {
 	playing := a.playbackActive()
 	a.Downloads.SetPlaybackActive(playing && a.Config.Bool(config.KeyDownloadPauseDuringPlayback))
-	a.media.extensionsMu.Lock()
-	defer a.media.extensionsMu.Unlock()
-	if playing != a.media.playing {
-		a.media.playing = playing
-		if err := a.ExtMan.SetPlaybackActive(playing); err != nil {
-			mediaWarning("activate extension updates", err)
+
+	sessions := a.collectLocalPlayingSessions()
+	sig := localPlayingSignature(sessions)
+	a.media.mu.Lock()
+	changed := sig != a.media.localPlayingSig
+	if changed {
+		a.media.localPlayingSig = sig
+	}
+	syncMgr := a.SyncV2
+	ctx := a.media.ctx
+	a.media.mu.Unlock()
+	if changed {
+		a.media.changes.notifyUI()
+	}
+	if syncMgr != nil && (changed || (len(sessions) == 0 && syncMgr.hasStaleSelfPlaying())) {
+		if ctx == nil {
+			ctx = context.Background()
 		}
-		if !playing {
-			a.refreshExtensionsLocked()
-		}
+		syncCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		a.syncLocalNowPlaying(syncCtx, sessions)
+		cancel()
 	}
 }
 
@@ -780,23 +1090,11 @@ func (a *Application) SyncCloud(ctx context.Context) error {
 		return err
 	}
 	defer done()
-	return a.syncCloud(ctx)
+	return a.SyncV2.SyncNow(ctx)
 }
 
-func (a *Application) syncCloud(ctx context.Context) error {
-	if !a.Config.Bool(config.KeyCloudSyncEnabled) {
-		return errors.New("cloud sync is disabled")
-	}
-	id := a.Config.String(config.KeyCloudSyncSourceID)
-	if _, err := a.sourceProvider(ctx, id); err != nil {
-		return err
-	}
-	if err := a.CloudSync.Sync(ctx, id, a.Config.String(config.KeyCloudSyncPath)); err != nil {
-		return err
-	}
-	a.restoreSources(ctx, false)
-	a.media.changes.notify()
-	return nil
+func (a *Application) automaticScanAllowed() bool {
+	return !a.Config.Bool(config.KeySyncV2DesktopScanOnly) || platform.DeviceForm(0, 0) == platform.FormDesktop
 }
 
 func (a *Application) syncDeviceID() (string, error) {
@@ -844,6 +1142,9 @@ func (a *Application) closeMediaPlatform() error {
 	m.mu.Unlock()
 	m.catalog.clear()
 	m.work.Wait()
+	if a.SyncV2 != nil {
+		a.SyncV2.close()
+	}
 	for _, off := range m.settingsOff {
 		off()
 	}

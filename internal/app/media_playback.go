@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"path"
 	"path/filepath"
 	"slices"
@@ -19,11 +20,17 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/player"
+	"github.com/nexmoe/BeePlayer/internal/syncv2"
 	"github.com/nexmoe/BeePlayer/internal/vfs"
 )
 
 type mediaOrigin struct {
 	catalog           *library.CatalogPlayback
+	playbackURL       string
+	paused            bool
+	workWatched       bool
+	workKey           string
+	languageKeys      []string
 	source, name, key string
 	server            vfs.MediaServerProvider
 	serverItem        string
@@ -69,9 +76,22 @@ func (a *Application) playMediaFile(ctx context.Context, file library.MediaFile)
 	}
 	defer done()
 	file = a.hydrateLibraryMediaFile(ctx, file)
+	choice := sourceChoiceFromContext(ctx)
+	choice.sourceID = file.SourceID
+	indexedSelection := &playbackSelection{choice: choice}
+	ctx = context.WithValue(ctx, indexedSourceSelectionKey{}, indexedSelection)
 	if p, live := a.VFSRegistry.Get(file.SourceID); file.SourceID != "" && (!live || p.Kind() == vfs.SourcePlugin) {
 		if err := a.prepareExistingSource(ctx, file.SourceID); err != nil {
-			return err
+			name, cleanErr := vfs.CleanPath(file.Path)
+			choice, _ := ctx.Value(playbackSourceKey{}).(string)
+			if cleanErr != nil || a.DownloadResolver == nil ||
+				ctx.Value(playbackRetryKey{}) != nil || ctx.Value(manualSourceKey{}) != nil {
+				return err
+			}
+			local, resolveErr := a.DownloadResolver.ResolveRoute(ctx, file.SourceID, name, file.ID, choice)
+			if resolveErr != nil || local.LocalPath == "" {
+				return errors.Join(err, resolveErr)
+			}
 		}
 	}
 	media, err := a.buildTrackedMedia(ctx, file)
@@ -79,6 +99,18 @@ func (a *Application) playMediaFile(ctx context.Context, file library.MediaFile)
 		return err
 	}
 	playlistItems, startIdx := a.buildSeriesPlaylist(ctx, file)
+	keepSource := media.SourcePinned || media.Routes.HasChoices()
+	if len(playlistItems) == 0 && keepSource && (media.DirectStream || media.Loopback) {
+		playlistItems = []player.TrackedPlaylistItem{{
+			PlaylistKey: media.HistoryURL, Title: media.Title, IsNetwork: true,
+			SourcePinned: func() bool { return indexedSelection.get().pinned },
+			Resolve: func(ctx context.Context) (player.TrackedMedia, error) {
+				ctx = context.WithValue(ctx, indexedSourceSelectionKey{}, indexedSelection)
+				return a.buildTrackedMedia(indexedSelection.get().playbackContext(ctx), file)
+			},
+		}}
+		startIdx = 0
+	}
 	if len(playlistItems) > 0 && startIdx >= 0 && startIdx < len(playlistItems) {
 		item := playlistItems[startIdx]
 		media.PlaylistKey = item.PlaylistKey
@@ -97,63 +129,78 @@ func (a *Application) playMediaFile(ctx context.Context, file library.MediaFile)
 		if media.EpisodeID == "" {
 			media.EpisodeID = item.EpisodeID
 		}
-		if media.ScopeKey == "" {
+		if strings.HasPrefix(item.ScopeKey, "series:work:") {
+			media.ScopeKey, media.Title, media.Subtitle, media.ArtworkKey = item.ScopeKey, item.Title, item.Subtitle, item.ArtworkKey
+		} else if media.ScopeKey == "" {
 			media.ScopeKey = item.ScopeKey
 		}
 	}
-	open := func() {
-		if err = ctx.Err(); err != nil {
-			return
+	preparedCore, _ := ctx.Value(welcomePlaybackCoreKey{}).(*player.Core)
+	if preparedCore != nil && ctx.Err() == nil {
+		if err := preparedCore.Start(); err != nil {
+			media.Close()
+			return err
 		}
-		if a.closing.Load() {
-			err = fs.ErrClosed
-			return
+	}
+	err = a.commitPlayback(ctx, func() error {
+		core := preparedCore
+		if core == nil {
+			core = a.Players.ActiveOrNewForMenuAction(a.Config.Bool(config.KeyAlwaysOpenInNewWindow) && !platform.IsSingleWindow())
+			if a.uiReady {
+				if session := a.Sessions[core.ID]; session != nil {
+					session.Main.CancelPlaybackPreparation()
+				}
+			}
 		}
-		core := a.Players.ActiveOrNewForMenuAction(a.Config.Bool(config.KeyAlwaysOpenInNewWindow) && !platform.IsSingleWindow())
-		if (len(playlistItems) > 1 || ctx.Value(catalogPlaybackKey{}) != nil) && startIdx >= 0 && startIdx < len(playlistItems) {
-			err = core.OpenTrackedPlaylist(playlistItems, startIdx, media)
+		var openErr error
+		if (len(playlistItems) > 1 || ctx.Value(catalogPlaybackKey{}) != nil || keepSource) && startIdx >= 0 && startIdx < len(playlistItems) {
+			openErr = core.OpenTrackedPlaylist(playlistItems, startIdx, media)
 		} else {
-			err = core.OpenTrackedMedia(media)
+			openErr = core.OpenTrackedMedia(media)
 		}
-		if err == nil && a.uiReady {
+		if openErr == nil && a.uiReady && preparedCore == nil {
 			if session := a.Sessions[core.ID]; session != nil && !core.Info.Snapshot().InMiniPlayer {
 				a.presentPlayer(session)
 			}
 		}
-	}
-	if a.uiReady {
-		result := make(chan error, 1)
-		var claimed atomic.Bool
-		mygo.App.WhenReady(func() {
-			if claimed.Swap(true) {
-				return
-			}
-			open()
-			result <- err
-		})
-		var openErr error
-		select {
-		case openErr = <-result:
-		case <-ctx.Done():
-			// Once the UI has claimed the media, wait for the real outcome.
-			// It may already be presenting a player that owns the streams.
-			if !claimed.Swap(true) {
-				media.Close()
-				return ctx.Err()
-			}
-			openErr = <-result
-		}
-		if openErr != nil {
-			media.Close()
-		}
 		return openErr
-	} else {
-		open()
-	}
+	})
 	if err != nil {
 		media.Close()
 	}
 	return err
+}
+
+func (a *Application) commitPlayback(ctx context.Context, open func() error) error {
+	commit := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if a.closing.Load() {
+			return fs.ErrClosed
+		}
+		return open()
+	}
+	if !a.uiReady {
+		return commit()
+	}
+	result := make(chan error, 1)
+	var claimed atomic.Bool
+	mygo.App.WhenReady(func() {
+		if !claimed.Swap(true) {
+			result <- commit()
+		}
+	})
+	select {
+	case err := <-result:
+		return err
+	case <-ctx.Done():
+		// Once the UI has claimed the media, it may already own the streams.
+		if claimed.Swap(true) {
+			return <-result
+		}
+		return ctx.Err()
+	}
 }
 
 func (a *Application) hydrateLibraryMediaFile(ctx context.Context, file library.MediaFile) library.MediaFile {
@@ -193,14 +240,55 @@ func (a *Application) buildTrackedMedia(ctx context.Context, file library.MediaF
 	if err != nil {
 		return player.TrackedMedia{}, err
 	}
+	media.SourcePinned = sourceChoiceFromContext(ctx).pinned
+	if src, err := a.LibraryDB.GetSource(ctx, origin.source); err == nil {
+		media.HistorySource = src.Name
+	}
+	var workProgress library.WatchProgress
+	var previousHistoryURL string
 	if play, ok := ctx.Value(catalogPlaybackKey{}).(*library.CatalogPlayback); ok && play.Record.SourceID == origin.source && play.Episode.Path == origin.name {
-		origin.catalog = play
-		item := catalogPlaylistItem(play.Record, play.Episode)
+		display := *play
+		if !play.Record.Card.Live {
+			idx := (welcomeLibrary{welcomeBridge{app: a}}).catalogDetailIndex(ctx)
+			var view catalogView
+			if session, ok := ctx.Value(catalogSessionKey{}).(*catalogPlaybackSession); ok {
+				view = session.view
+			}
+			workProgress = catalogEpisodeWatch(play.Record.Card.MediaKind, play.Episode, idx.catalogWatchProgress(play.Record, view))
+			origin.languageKeys = idx.languagePreferenceKeys(personalCatalogMedia(*play), origin.key)
+			record, rows := a.catalogDisplay(idx, play.Record, []vfs.CatalogEpisode{play.Episode})
+			display.Record, display.Episode = record, rows[0]
+		}
+		origin.catalog = &display
+		item := catalogPlaylistItem(display.Record, display.Episode)
+		media.HistoryURL = item.PlaylistKey
 		media.Title, media.Subtitle, media.ArtworkKey = item.Title, item.Subtitle, item.ArtworkKey
 		media.SeriesID, media.EpisodeID, media.ScopeKey = item.SeriesID, item.EpisodeID, item.ScopeKey
 		media.Live = play.Record.Card.Live
+	} else if file.ItemID != "" || file.EpisodeID != "" {
+		idx := (welcomeLibrary{welcomeBridge{app: a}}).catalogDetailIndex(ctx)
+		workProgress = idx.indexedWatchForFile(file)
+		personal := idx.indexedPersonalMedia(file.ItemID, firstNonempty(file.EpisodeID, file.ID))
+		origin.languageKeys = idx.languagePreferenceKeys(personal, origin.key)
+		previousHistoryURL = media.HistoryURL
+		media.HistoryURL = historyURLWithWork(previousHistoryURL, personal)
+		if ep := idx.episodeByID[file.EpisodeID]; ep != nil {
+			origin.workKey = ep.ID
+		} else if item := idx.itemByID[file.ItemID]; item != nil && item.Kind == "movie" {
+			origin.workKey = item.ID
+		}
+	}
+	if workProgress.MediaKey != "" {
+		own, _ := a.LibraryDB.GetWatchProgress(ctx, origin.key)
+		p := mergeWatchProgress(own, workProgress)
+		media.Resume = 0
+		if !model.IsPlaylistProgressWatched(p.PositionSec, p.DurationSec, p.Watched) {
+			media.Resume = p.PositionSec
+		}
+		origin.workWatched = p.Watched
 	}
 	closeStreams := media.Release
+	origin.playbackURL = media.URL
 	write, closeProgress, err := a.trackMediaProgress(origin)
 	if err != nil {
 		media.Close()
@@ -216,6 +304,13 @@ func (a *Application) buildTrackedMedia(ctx context.Context, file library.MediaF
 	}
 	if origin.catalog == nil {
 		a.attachLibraryMetadata(ctx, file, origin, &media)
+	}
+	media.HistoryAliases = []string{filePlayURL(library.MediaFile{ID: origin.key})}
+	if previousHistoryURL != "" && previousHistoryURL != media.HistoryURL {
+		media.HistoryAliases = append(media.HistoryAliases, previousHistoryURL)
+	}
+	if media.OfflineCopy && media.HistoryURL != media.URL {
+		media.HistoryAliases = append(media.HistoryAliases, media.URL)
 	}
 	if media.Live {
 		media.Resume = 0
@@ -237,6 +332,10 @@ func (a *Application) attachLibraryMetadata(ctx context.Context, file library.Me
 			media.Title = formatEpisodePlaylistTitle(ep, file)
 			if ep.SeriesID != "" {
 				if series, err := a.LibraryDB.GetMediaItem(ctx, ep.SeriesID); err == nil {
+					row := (welcomeLibrary{welcomeBridge{app: a}}).indexPtr().displayPlayback(library.PlaybackEntry{Item: series, Episode: &ep})
+					ep = *row.Episode
+					series = row.Item
+					media.Title = formatEpisodePlaylistTitle(ep, file)
 					media.Subtitle = series.Title
 					media.ArtworkKey = firstNonempty(ep.StillKey, series.BackdropKey, series.PosterKey)
 				}
@@ -249,6 +348,7 @@ func (a *Application) attachLibraryMetadata(ctx context.Context, file library.Me
 	}
 	if file.ItemID != "" {
 		if item, err := a.LibraryDB.GetMediaItem(ctx, file.ItemID); err == nil {
+			item = (welcomeLibrary{welcomeBridge{app: a}}).indexPtr().displayPlayback(library.PlaybackEntry{Item: item}).Item
 			media.Title = firstNonempty(item.Title, file.DisplayName)
 			media.ArtworkKey = firstNonempty(item.BackdropKey, item.PosterKey)
 			media.Live = !media.OfflineCopy && library.DecodeMediaMetadata(item.MetadataJSON).Live
@@ -308,122 +408,59 @@ func (a *Application) buildSeriesPlaylist(ctx context.Context, file library.Medi
 	if a.LibraryDB == nil || file.EpisodeID == "" {
 		return nil, -1
 	}
-	ep, err := a.LibraryDB.GetEpisode(ctx, file.EpisodeID)
-	if err != nil || ep.SeriesID == "" {
+	idx := (welcomeLibrary{welcomeBridge{app: a}}).catalogDetailIndex(ctx)
+	ep := idx.episodeByID[file.EpisodeID]
+	if ep == nil || idx.itemByID[ep.SeriesID] == nil {
 		return nil, -1
 	}
-	episodes, err := a.LibraryDB.ListEpisodes(ctx, ep.SeriesID)
-	if err != nil || len(episodes) == 0 {
-		return nil, -1
-	}
-	series, _ := a.LibraryDB.GetMediaItem(ctx, ep.SeriesID)
-	seriesFiles, err := a.LibraryDB.ListSeriesMediaFiles(ctx, ep.SeriesID)
-	if err != nil {
-		return nil, -1
-	}
-	filesByEpisode := make(map[string][]library.MediaFile, len(episodes))
-	for _, f := range seriesFiles {
-		if !f.IsLocalCopy && f.EpisodeID != "" {
-			filesByEpisode[f.EpisodeID] = append(filesByEpisode[f.EpisodeID], f)
-		}
-	}
-	sourcesByID := make(map[string]library.Source)
-	if srcs, err := a.LibraryDB.ListSources(ctx); err == nil {
-		for _, src := range srcs {
-			sourcesByID[src.ID] = src
-		}
-	}
-	progressByKey := make(map[string]library.WatchProgress)
-	if rows, err := a.LibraryDB.ListWatchProgress(ctx); err == nil {
-		for _, row := range rows {
-			progressByKey[row.MediaKey] = row
-		}
+	series := *idx.itemByID[ep.SeriesID]
+	target := idx.workIdentity(series.ID, itemDetailIdentity(series))
+	matches := idx.matchingDetailItems(target, series.ID, "")
+	matches = append(matches, detailMatch{row: series, meta: library.DecodeMediaMetadata(series.MetadataJSON)})
+	selection, _ := ctx.Value(indexedSourceSelectionKey{}).(*playbackSelection)
+	if selection == nil {
+		selection = &playbackSelection{choice: sourceChoiceFromContext(ctx)}
 	}
 
-	items := make([]player.TrackedPlaylistItem, 0, len(episodes))
-	startIndex := -1
-	scopeKey := "series:" + ep.SeriesID
-
-	for _, e := range episodes {
-		var chosen library.MediaFile
+	queue := newWorkPlaylist(idx, series.ID, selection, idx.detailWatchProgress(target, matches))
+	for _, e := range idx.episodes[series.ID] {
 		if e.ID == file.EpisodeID {
-			chosen = file
-		} else {
-			cand, ok := pickMatchingEpisodeFile(filesByEpisode[e.ID], file)
-			if !ok {
-				continue
-			}
-			chosen = cand
-		}
-
-		cleanName, err := vfs.CleanPath(chosen.Path)
-		if err != nil || cleanName == "" {
+			queue.addIndexed(ctx, a, e, file, series, true)
 			continue
 		}
-		if chosen.ID == "" {
-			chosen.ID = library.MediaFileID(chosen.SourceID, cleanName)
-		}
-
-		playlistKey := filePlayURL(chosen)
-		isNetwork := true
-		if a.DownloadResolver != nil {
-			if out, err := a.DownloadResolver.Resolve(ctx, chosen.SourceID, cleanName, chosen.ID); err == nil && out.LocalPath != "" {
-				playlistKey = out.LocalPath
-				isNetwork = false
+		var candidates []library.MediaFile
+		for _, f := range idx.files[e.ID] {
+			if !f.IsLocalCopy && (!selection.get().pinned || f.SourceID == file.SourceID) {
+				candidates = append(candidates, f)
 			}
 		}
-		if isNetwork {
-			if src, ok := sourcesByID[chosen.SourceID]; ok && src.Kind == "local" {
-				if local := localFilePlaybackPath(src, cleanName); local != "" {
-					playlistKey = local
-					isNetwork = false
-				}
-			}
+		if chosen, ok := pickMatchingEpisodeFile(candidates, file); ok {
+			queue.addIndexed(ctx, a, e, chosen, series, false)
 		}
-
-		originKey := firstNonempty(chosen.OriginFileID, chosen.ID)
-		prog := progressByKey[originKey]
-		if prog.MediaKey == "" {
-			prog = progressByKey[e.ID]
-		}
-		dur := chosen.DurationSec
-		if dur <= 0 {
-			dur = e.RuntimeSec
-		}
-		if dur <= 0 {
-			dur = prog.DurationSec
-		}
-
-		epFile := chosen
-		if e.ID == file.EpisodeID {
-			startIndex = len(items)
-		}
-		items = append(items, player.TrackedPlaylistItem{
-			PlaylistKey: playlistKey,
-			Title:       formatEpisodePlaylistTitle(e, chosen),
-			Subtitle:    series.Title,
-			ArtworkKey:  firstNonempty(e.StillKey, series.BackdropKey, series.PosterKey),
-			SeriesID:    ep.SeriesID,
-			EpisodeID:   e.ID,
-			ScopeKey:    scopeKey,
-			Duration:    dur,
-			Progress:    prog.PositionSec,
-			Watched:     prog.Watched,
-			IsNetwork:   isNetwork,
-			Resolve: func(resolveCtx context.Context) (player.TrackedMedia, error) {
-				return a.buildTrackedMedia(resolveCtx, epFile)
-			},
-		})
 	}
-	if startIndex < 0 {
-		return nil, -1
-	}
-	return items, startIndex
+	return queue.build(ctx, a, 0)
 }
 
 func (a *Application) resolveVFSPlayback(ctx context.Context, file library.MediaFile) (player.TrackedMedia, mediaOrigin, error) {
 	var media player.TrackedMedia
 	var origin mediaOrigin
+	if file.IsLocalCopy && file.OriginFileID == "" && file.SourceID == "beeplayer.offline" {
+		local, err := a.DownloadResolver.DetachedCopy(ctx, file)
+		if err != nil {
+			return media, origin, err
+		}
+		origin = mediaOrigin{source: file.SourceID, name: file.Path, key: file.ID}
+		media = player.TrackedMedia{
+			URL: local, MediaKey: file.ID, HistoryURL: filePlayURL(file), OfflineCopy: true,
+			HistoryName: firstNonempty(file.DisplayName, filepath.Base(local)), Subtitles: localSidecars(ctx, local),
+			Release: func() {},
+		}
+		if p, err := a.LibraryDB.GetWatchProgress(ctx, file.ID); err == nil &&
+			!model.IsPlaylistProgressWatched(p.PositionSec, p.DurationSec, p.Watched) {
+			media.Resume = p.PositionSec
+		}
+		return media, origin, nil
+	}
 	if file.IsLocalCopy {
 		var err error
 		file, err = a.LibraryDB.GetMediaFile(ctx, file.OriginFileID)
@@ -435,13 +472,14 @@ func (a *Application) resolveVFSPlayback(ctx context.Context, file library.Media
 	if err != nil || name == "" {
 		return media, origin, fs.ErrInvalid
 	}
-	out, err := a.DownloadResolver.Resolve(ctx, file.SourceID, name, file.ID)
+	choice, _ := ctx.Value(playbackSourceKey{}).(string)
+	out, err := a.DownloadResolver.ResolveRoute(ctx, file.SourceID, name, file.ID, choice)
 	if err != nil {
 		return media, origin, err
 	}
-	choice, _ := ctx.Value(playbackSourceKey{}).(string)
-	forceStream := choice != "" || ctx.Value(playbackRetryKey{}) != nil || ctx.Value(manualSourceKey{}) != nil
-	if forceStream {
+	reselect := ctx.Value(playbackRetryKey{}) != nil || ctx.Value(manualSourceKey{}) != nil
+	forceStream := choice != "" || reselect
+	if reselect {
 		out.LocalPath = ""
 	}
 	var providerErr error
@@ -450,6 +488,8 @@ func (a *Application) resolveVFSPlayback(ctx context.Context, file library.Media
 		p, providerErr = a.sourceProvider(ctx, file.SourceID)
 	}
 	origin = mediaOrigin{source: file.SourceID, name: name, key: out.OriginFileID}
+	media.HistoryURL = sourcePlayURL(origin.source, origin.name)
+	media.HistoryName = firstNonempty(file.DisplayName, path.Base(name))
 	if server, ok := p.(vfs.MediaServerProvider); ok {
 		origin.server = server
 		origin.serverItem, _, _ = strings.Cut(name, "/")
@@ -468,6 +508,11 @@ func (a *Application) resolveVFSPlayback(ctx context.Context, file library.Media
 			}
 		}
 	}
+	media.MediaKey = origin.key
+	if progress, err := a.LibraryDB.GetWatchProgress(ctx, origin.key); err == nil &&
+		!model.IsPlaylistProgressWatched(progress.PositionSec, progress.DurationSec, progress.Watched) {
+		media.Resume = progress.PositionSec
+	}
 	var streams []*vfs.StreamSession
 	media.Release = func() {
 		for _, s := range streams {
@@ -479,8 +524,12 @@ func (a *Application) resolveVFSPlayback(ctx context.Context, file library.Media
 		media.URL, media.OfflineCopy = out.LocalPath, true
 		media.Subtitles = localSidecars(ctx, media.URL)
 		if local, ok := p.(*vfs.Local); ok {
-			if origPath, err := local.PlaybackPath(ctx, name); err == nil && origPath != media.URL {
-				media.Subtitles = mergeTrackedSubtitles(media.Subtitles, localSidecars(ctx, origPath))
+			if origPath, err := local.PlaybackPath(ctx, name); err == nil {
+				media.HistoryURL = origPath
+				media.MediaKey = origPath
+				if origPath != media.URL {
+					media.Subtitles = mergeTrackedSubtitles(media.Subtitles, localSidecars(ctx, origPath))
+				}
 			}
 		}
 	case providerErr != nil:
@@ -491,17 +540,31 @@ func (a *Application) resolveVFSPlayback(ctx context.Context, file library.Media
 			if err != nil {
 				return media, origin, err
 			}
+			media.HistoryURL = media.URL
+			media.MediaKey = media.URL
 			media.Subtitles = localSidecars(ctx, media.URL)
 			break
 		}
 		// Plugin sources returning direct/HLS/DASH streams play straight through mpv
 		// with their validated HTTP headers instead of forcing single-file Range proxying.
 		if ps, ok := p.(*vfs.PluginSource); ok {
-			resolved, routes, rerr := a.playbackStream(ctx, file, name, choice, ps)
-			if forceStream {
-				if rerr != nil {
-					return media, origin, rerr
+			play, _ := ctx.Value(catalogPlaybackKey{}).(*library.CatalogPlayback)
+			session, _ := ctx.Value(catalogSessionKey{}).(*catalogPlaybackSession)
+			if session != nil && play != nil && play.Record.SourceID == file.SourceID && play.Episode.Path == name &&
+				len(play.Episode.Sources) == 0 && !sourceChoiceFromContext(ctx).pinned && ctx.Value(playbackRetryKey{}) == nil {
+				ep, err := session.playbackEpisode(ctx, a, play.Episode)
+				if err != nil {
+					return media, origin, err
 				}
+				ctx = session.withEpisode(ctx, ep, "")
+			}
+			resolved, routes, rerr := a.playbackStream(ctx, file, name, choice, ps, media.Resume)
+			if rerr != nil && (forceStream || ctx.Value(catalogPlaybackKey{}) != nil) {
+				// The Range gateway would call the same resolver later.
+				// Surface a catalog resolution error before accepting the route.
+				return media, origin, rerr
+			}
+			if forceStream {
 				if !resolved.Direct {
 					return media, origin, errors.New("selected source requires direct playback")
 				}
@@ -516,7 +579,7 @@ func (a *Application) resolveVFSPlayback(ctx context.Context, file library.Media
 			}
 			if rerr == nil && resolved.Direct {
 				media.URL = resolved.URL
-				media.Routes = a.bindPlaybackChoices(ctx, ps, file, choice, routes)
+				media.Routes = a.bindPlaybackChoices(ctx, ps, file, choice, routes, resolved.sites)
 				media.DirectStream = true
 				media.HTTPHeaders = resolved.Headers
 				media.HLS = strings.EqualFold(resolved.Format, "hls") || strings.EqualFold(resolved.Format, "m3u8")
@@ -550,6 +613,9 @@ func (a *Application) resolveVFSPlayback(ctx context.Context, file library.Media
 		}
 		streams = append(streams, stream)
 		media.URL, media.Loopback = stream.URL, true
+		if filename, err := url.PathUnescape(path.Base(stream.URL)); err == nil && file.DisplayName == "" {
+			media.HistoryName = filename
+		}
 		subCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		subs, err := gw.OpenSidecars(subCtx, p, name)
 		cancel()
@@ -561,10 +627,6 @@ func (a *Application) resolveVFSPlayback(ctx context.Context, file library.Media
 			media.Subtitles = append(media.Subtitles, player.TrackedSubtitle{URL: sub.URL, Title: sub.Entry.Name,
 				Language: sub.Language, Default: sub.Default || sub.Forced})
 		}
-	}
-	if progress, err := a.LibraryDB.GetWatchProgress(ctx, origin.key); err == nil &&
-		!model.IsPlaylistProgressWatched(progress.PositionSec, progress.DurationSec, progress.Watched) {
-		media.Resume = progress.PositionSec
 	}
 	return media, origin, nil
 }
@@ -618,7 +680,7 @@ func (a *Application) isMediaServer(ctx context.Context, id string) bool {
 		return false
 	}
 	switch vfs.SourceKind(row.Kind) {
-	case vfs.SourceJellyfin, vfs.SourceEmby, vfs.SourcePlex:
+	case vfs.SourceJellyfin, vfs.SourceEmby, vfs.SourcePlex, vfs.SourceFnOS:
 		return true
 	}
 	return false
@@ -691,7 +753,7 @@ func (a *Application) trackMediaProgress(origin mediaOrigin) (func(player.Tracke
 	write := func(p player.TrackedProgress) {
 		mu.Lock()
 		if !closed {
-			if n := len(pending); n != 0 && !pending[n-1].Final {
+			if n := len(pending); n != 0 && !pending[n-1].Final && pending[n-1].Paused == p.Paused {
 				p.Watched = p.Watched || pending[n-1].Watched
 				p.Started = p.Started || pending[n-1].Started
 				pending[n-1] = p
@@ -723,6 +785,7 @@ func (a *Application) trackMediaProgress(origin mediaOrigin) (func(player.Tracke
 			for _, p := range batch {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				err := a.writeMediaProgress(ctx, origin, p)
+				origin.paused = p.Paused
 				if err == nil {
 					origin.catalog = nil
 				} // The episode mapping is stored with the first successful checkpoint.
@@ -744,7 +807,7 @@ func (a *Application) writeMediaProgress(ctx context.Context, origin mediaOrigin
 	if err != nil && !firstEntry {
 		return err
 	}
-	watched := !p.Live && (p.Watched || previous.Watched)
+	watched := !p.Live && (p.Watched || previous.Watched || origin.workWatched)
 	playedAt := p.RecordedAt
 	if playedAt.IsZero() {
 		playedAt = now
@@ -753,11 +816,56 @@ func (a *Application) writeMediaProgress(ctx context.Context, origin mediaOrigin
 		DurationSec: p.Duration, Watched: watched, LastPlayedAt: playedAt, UpdatedAt: now}
 	if origin.catalog != nil {
 		err = a.LibraryDB.PutCatalogProgress(ctx, *origin.catalog, progress)
+	} else if origin.workKey != "" && !p.Live {
+		err = a.LibraryDB.PutIndexedWatchProgress(ctx, progress, origin.workKey)
 	} else {
 		err = a.LibraryDB.PutWatchProgress(ctx, progress)
 	}
 	if err != nil {
 		return err
+	}
+	if p.Started && !p.Final && !p.Live && a.SyncV2 != nil && origin.playbackURL != "" {
+		a.restoreTrackLanguages(origin, a.SyncV2.preferredTrackLanguages(ctx, origin.languageKeys, origin.key))
+	}
+	// Only the first paused checkpoint is an event. Subsequent paused
+	// time-pos updates are seeks. A final checkpoint closes the old episode
+	// before a playlist switch, or ends playback entirely.
+	if a.SyncV2 != nil && (p.Final || p.Paused && !origin.paused && !p.Started) {
+		event := syncv2.PlaybackPause
+		if p.Final {
+			event = syncv2.PlaybackExit
+		}
+		for _, core := range a.Players.All() {
+			snapshot := core.Info.Snapshot()
+			if origin.playbackURL == "" || snapshot.CurrentURL != origin.playbackURL {
+				continue
+			}
+			if snapshot.Seeking && !p.Final {
+				event = ""
+				break
+			}
+			langs := watchLanguages{}
+			for _, track := range snapshot.AudioTracks {
+				if track.ID == snapshot.AID {
+					langs.Audio = track.Lang
+				}
+			}
+			for _, track := range snapshot.SubTracks {
+				if track.ID == snapshot.SID {
+					langs.Sub = track.Lang
+				}
+			}
+			if !p.Live && langs != (watchLanguages{}) {
+				mediaWarning("remember track languages", a.SyncV2.remember(ctx, origin.key, langs))
+				if origin.workKey != "" && origin.workKey != origin.key {
+					mediaWarning("remember episode track languages", a.SyncV2.remember(ctx, origin.workKey, langs))
+				}
+			}
+			break
+		}
+		if event != "" && a.Config.Bool(config.KeySyncV2DomainPlayback) {
+			a.SyncV2.playbackChanged(ctx, origin.key, event)
+		}
 	}
 	// Routine 5-second playing checkpoints persist to SQLite without forcing a
 	// full WelcomeWindow rebuild on the shared main UI thread.
@@ -780,11 +888,51 @@ func (a *Application) writeMediaProgress(ctx context.Context, origin mediaOrigin
 	} else {
 		err = nil
 	}
-	if origin.server != nil {
+	if origin.server != nil && origin.server.Kind() != vfs.SourceFnOS {
 		err = errors.Join(err, origin.server.ReportProgress(ctx, origin.serverItem, p.Position, p.Duration, p.Paused))
 		if p.Watched && !previous.Watched {
 			err = errors.Join(err, origin.server.MarkWatched(ctx, origin.serverItem, true))
 		}
 	}
 	return err
+}
+
+// Track IDs are file-local. Prefer an existing selection in the right
+// language and leave disabled subtitles and the secondary slot alone.
+func matchingLanguage(tracks []model.Track, lang string, current, excluded int) int {
+	if lang == "" {
+		return 0
+	}
+	match := 0
+	for _, track := range tracks {
+		if track.ID <= 0 || track.ID == excluded || !strings.EqualFold(track.Lang, lang) {
+			continue
+		}
+		if track.ID == current {
+			return 0
+		}
+		if match == 0 {
+			match = track.ID
+		}
+	}
+	return match
+}
+
+func (a *Application) restoreTrackLanguages(origin mediaOrigin, langs watchLanguages) {
+	if langs == (watchLanguages{}) {
+		return
+	}
+	for _, core := range a.Players.All() {
+		s := core.Info.Snapshot()
+		if s.CurrentURL != origin.playbackURL {
+			continue
+		}
+		if id := matchingLanguage(s.AudioTracks, langs.Audio, s.AID, 0); id > 0 {
+			mediaWarning("restore audio language", core.SetTrack(model.TrackAudio, id))
+		}
+		if id := matchingLanguage(s.SubTracks, langs.Sub, s.SID, s.SecondSID); id > 0 && s.SID > 0 && s.SubVisible {
+			mediaWarning("restore subtitle language", core.SetTrack(model.TrackSub, id))
+		}
+		return
+	}
 }

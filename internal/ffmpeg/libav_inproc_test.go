@@ -156,6 +156,28 @@ func TestInProcessMedia(t *testing.T) {
 		if cfg, e := jpeg.DecodeConfig(bytes.NewReader(data)); e != nil || cfg.Width != 64 || cfg.Height != 36 {
 			t.Fatalf("JPEG: %v %v", cfg, e)
 		}
+		// Stream poster extraction over HTTP (including out-of-range seek fallback to 0).
+		streamSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.ServeFile(w, r, path)
+		}))
+		defer streamSrv.Close()
+		sThumb, sBatch, sErr := c.ExtractStreamPoster(ctx, streamSrv.URL+"/movie.mp4", 64, 999)
+		if sErr != nil {
+			if !strings.Contains(sErr.Error(), "Protocol not found") {
+				t.Fatalf("ExtractStreamPoster: %v", sErr)
+			}
+		} else {
+			if sThumb.Width != 64 || sThumb.Height != 36 || len(sBatch.frames) != 1 {
+				t.Fatalf("stream poster = (%dx%d, frames=%d)", sThumb.Width, sThumb.Height, len(sBatch.frames))
+			}
+			sJPEG, jErr := c.ExtractStreamPosterJPEG(ctx, streamSrv.URL+"/movie.mp4", 64, 0.25)
+			if jErr != nil {
+				t.Fatalf("ExtractStreamPosterJPEG: %v", jErr)
+			}
+			if cfg, e := jpeg.DecodeConfig(bytes.NewReader(sJPEG)); e != nil || cfg.Width != 64 || cfg.Height != 36 {
+				t.Fatalf("stream JPEG: %v %v", cfg, e)
+			}
+		}
 		for _, selector := range []string{"0:1", "0:s:0", "0:s:1"} {
 			vtt, err := c.ExtractSubtitleWebVTT(ctx, path, selector)
 			if err != nil || string(vtt) != "WEBVTT\n\n00:00:00.125 --> 00:00:00.375\nHello, 世界\nnext line\n\n00:00:00.500 --> 00:00:00.750\nSecond\n\n" {

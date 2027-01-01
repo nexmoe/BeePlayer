@@ -1,13 +1,15 @@
-// Package keybind reads and writes mpv input.conf with IINA's command extension.
+// Package keybind reads and writes mpv input.conf with application command support.
 package keybind
 
 import (
 	"encoding/json"
 	"strconv"
 	"strings"
+
+	"github.com/nexmoe/BeePlayer/internal/compat"
 )
 
-const iinaFilePrefix = "#@iina"
+const AppCommandPrefix = "#@beeplayer"
 
 type KeyMapping struct {
 	RawKey        string
@@ -15,7 +17,7 @@ type KeyMapping struct {
 	RawAction     string
 	Action        []string
 	Comment       string
-	IsIINACommand bool
+	IsAppCommand  bool
 	// Section mirrors the optional leading {section}, also retained in Action.
 	Section string
 }
@@ -24,9 +26,13 @@ func ParseInputConf(text string) []KeyMapping {
 	var mappings []KeyMapping
 	for line := range strings.SplitSeq(strings.TrimPrefix(text, "\ufeff"), "\n") {
 		line = strings.TrimSpace(line)
-		isIINA := false
-		if rest, ok := strings.CutPrefix(line, iinaFilePrefix); ok && len(rest) > 0 && isSpace(rest[0]) {
-			line, isIINA = strings.TrimSpace(rest), true
+		appCommand := false
+		rest, marked := strings.CutPrefix(line, AppCommandPrefix)
+		if !marked {
+			rest, marked = strings.CutPrefix(line, compat.LegacyBindingPrefix)
+		}
+		if marked && len(rest) > 0 && isSpace(rest[0]) {
+			line, appCommand = strings.TrimSpace(rest), true
 		} else if strings.HasPrefix(line, "#") {
 			continue
 		}
@@ -49,7 +55,7 @@ func ParseInputConf(text string) []KeyMapping {
 		}
 		mappings = append(mappings, KeyMapping{
 			RawKey: key, NormalizedKey: NormalizeKey(key), RawAction: strings.TrimSpace(raw[:end]),
-			Action: args, Comment: comment, IsIINACommand: isIINA, Section: section,
+			Action: args, Comment: comment, IsAppCommand: appCommand, Section: section,
 		})
 	}
 	return mappings
@@ -162,8 +168,8 @@ func FormatInputConf(mappings []KeyMapping) string {
 		if key == "" || action == "" {
 			continue
 		}
-		if m.IsIINACommand {
-			b.WriteString(iinaFilePrefix + " ")
+		if m.IsAppCommand {
+			b.WriteString(AppCommandPrefix + " ")
 		}
 		b.WriteString(key + " " + action)
 		if m.Comment != "" {

@@ -210,21 +210,25 @@ func TestTouchGestureHorizontalSeekPreviewCommitAndCancel(t *testing.T) {
 		t.Fatalf("expected drag below 12 DIP threshold not to activate HUD, got %+v", mw.TouchHUD())
 	}
 
-	// 2. Dragging +96 DIP horizontally -> +24s preview (+0:24 / 00:14:32) and axis locked even with later vertical drift.
+	// 2. Dragging +96 DIP horizontally on a 400 DIP stage -> proportional seek preview (+0:22 / 00:14:30)
+	// and axis locked even with later vertical drift.
 	mw.handleStagePointer(ui.PointerEvent{Kind: ui.PointerMove, Button: 0, Window: ui.Point{X: 296, Y: 302}})
 	hud := mw.TouchHUD()
 	if !hud.Active || hud.Kind != touchGestureSeek {
 		t.Fatalf("expected active seek HUD, got %+v", hud)
 	}
-	if got := FormatTouchSeekOffset(hud.DeltaSec); got != "+0:24" {
-		t.Fatalf("seek offset = %q, want +0:24", got)
+	wantDelta := 96 * TouchSeekSecPerDIP(400)
+	wantOffset := FormatTouchSeekOffset(wantDelta)
+	wantTarget := FormatTouchSeekTarget(848 + wantDelta)
+	if got := FormatTouchSeekOffset(hud.DeltaSec); got != wantOffset {
+		t.Fatalf("seek offset = %q, want %s", got, wantOffset)
 	}
-	if got := FormatTouchSeekTarget(hud.TargetSec); got != "00:14:32" {
-		t.Fatalf("seek target = %q, want 00:14:32", got)
+	if got := FormatTouchSeekTarget(hud.TargetSec); got != wantTarget {
+		t.Fatalf("seek target = %q, want %s", got, wantTarget)
 	}
 	tt.Frame()
-	if !tt.HasText("+0:24") || !tt.HasText("00:14:32") {
-		t.Fatalf("expected seek preview HUD text +0:24 and 00:14:32, texts=%v", tt.Texts())
+	if !tt.HasText(wantOffset) || !tt.HasText(wantTarget) {
+		t.Fatalf("expected seek preview HUD text %s and %s, texts=%v", wantOffset, wantTarget, tt.Texts())
 	}
 
 	// Vertical drift after horizontal axis lock must stay in seek mode (not switch to brightness/volume).
@@ -245,8 +249,8 @@ func TestTouchGestureHorizontalSeekPreviewCommitAndCancel(t *testing.T) {
 	if len(seeks) != 1 {
 		t.Fatalf("expected exactly 1 committed seek, got %d (%v)", len(seeks), seeks)
 	}
-	if !strings.HasPrefix(seeks[0][1], "24") {
-		t.Fatalf("expected +24s seek command, got %v", seeks[0])
+	if !strings.HasPrefix(seeks[0][1], "21.6") {
+		t.Fatalf("expected +21.6s seek command, got %v", seeks[0])
 	}
 
 	// 3. PointerCancel must cancel safely without committing another seek.
@@ -298,8 +302,13 @@ func TestTouchGestureVerticalBrightnessAndVolumeZones(t *testing.T) {
 		t.Fatalf("expected brightness > 0.5 after upward drag, got %.2f (calls=%d)", gotBrightness, brightnessCalls)
 	}
 	tt.Frame()
-	if !tt.HasText("Brightness") {
-		t.Fatalf("expected Brightness HUD pill rendered, texts=%v", tt.Texts())
+	if rect, ok := tt.Find("Touch Brightness HUD"); !ok {
+		t.Fatalf("expected compact Touch Brightness HUD pill rendered")
+	} else if rect.H > 40 {
+		t.Fatalf("expected slim single-line Brightness HUD pill (H <= 40), got %+v", rect)
+	}
+	if tt.HasText("%") {
+		t.Fatalf("expected minimal icon+bar Brightness HUD without verbose percentage text, texts=%v", tt.Texts())
 	}
 	// Axis stays locked to brightness even on subsequent horizontal drift.
 	mw.handleStagePointer(ui.PointerEvent{Kind: ui.PointerMove, Button: 0, Window: ui.Point{X: 240, Y: 260}})
@@ -323,8 +332,13 @@ func TestTouchGestureVerticalBrightnessAndVolumeZones(t *testing.T) {
 		t.Fatalf("expected volume > 50 after upward drag, got %.1f", volFloat)
 	}
 	tt.Frame()
-	if !tt.HasText("Volume") {
-		t.Fatalf("expected Volume HUD pill rendered, texts=%v", tt.Texts())
+	if rect, ok := tt.Find("Touch Volume HUD"); !ok {
+		t.Fatalf("expected compact Touch Volume HUD pill rendered")
+	} else if rect.H > 40 {
+		t.Fatalf("expected slim single-line Volume HUD pill (H <= 40), got %+v", rect)
+	}
+	if tt.HasText("%") {
+		t.Fatalf("expected minimal icon+bar Volume HUD without verbose percentage text, texts=%v", tt.Texts())
 	}
 	mw.handleStagePointer(ui.PointerEvent{Kind: ui.PointerRelease, Button: 0, Window: ui.Point{X: 340, Y: 240}})
 
@@ -370,4 +384,499 @@ func TestTouchGesturePreservesExistingDoubleTapZones(t *testing.T) {
 		t.Fatalf("expected local brightness fallback to update level, got %+v", mw.TouchHUD())
 	}
 	mw.handleStagePointer(ui.PointerEvent{Kind: ui.PointerRelease, Button: 0, Window: ui.Point{X: 50, Y: 260}})
+}
+
+func TestTouchGestureDoubleTapAccumulation(t *testing.T) {
+	mw, _, backend := newEmbeddedTestPlayer(t)
+	tt := ui.NewTester(mw.View, 400, 600)
+	defer tt.Close()
+	tt.Frame()
+
+	tap := func(x, y float32, clicks int) {
+		mw.handleStagePointer(ui.PointerEvent{Kind: ui.PointerPress, Button: 0, Clicks: clicks, Window: ui.Point{X: x, Y: y}})
+		mw.handleStagePointer(ui.PointerEvent{Kind: ui.PointerRelease, Button: 0, Clicks: clicks, Window: ui.Point{X: x, Y: y}})
+	}
+
+	// Left double-tap (< 30%) accumulates -10s -> -20s -> -30s within 650ms without side prompt overlays.
+	tap(60, 300, 2)
+	tt.Advance(200 * time.Millisecond)
+	tap(60, 300, 1)
+	tt.Advance(200 * time.Millisecond)
+	tap(60, 300, 1)
+	if st := mw.TouchDoubleTapHUD(); !st.Active || st.Side != -1 || st.AccumSec != -30 {
+		t.Fatalf("expected -30s left accumulated state, got %+v", st)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("Double Tap Seek Feedback"); ok {
+		t.Fatal("did not expect left/right side Double Tap Seek Feedback overlay")
+	}
+
+	// Wait past 650ms accumulation window for auto-clear.
+	tt.Advance(700 * time.Millisecond)
+	tt.Frame()
+	if mw.TouchDoubleTapHUD().Active {
+		t.Fatalf("expected double-tap state cleared after 650ms window")
+	}
+
+	// Right double-tap (> 70%) starts fresh at +10s -> +20s without side prompt overlays.
+	tap(340, 300, 2)
+	tt.Advance(200 * time.Millisecond)
+	tap(340, 300, 2)
+	if st := mw.TouchDoubleTapHUD(); !st.Active || st.Side != +1 || st.AccumSec != 20 {
+		t.Fatalf("expected +20s right accumulated state, got %+v", st)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("Double Tap Seek Feedback"); ok {
+		t.Fatal("did not expect right side Double Tap Seek Feedback overlay")
+	}
+	seeks := backend.waitSeekCount(t, 5)
+	if len(seeks) != 5 {
+		t.Fatalf("expected 5 cumulative seek commands (-10x3, +10x2), got %d", len(seeks))
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned writes: %v", ow)
+	}
+}
+
+func TestTouchGestureLongPressTemp2xSpeedAndMutualExclusionWithDrag(t *testing.T) {
+	mw, core, _ := newEmbeddedTestPlayer(t)
+	core.Info.Update(func(s *player.Snapshot) { s.Speed = 1.25 })
+	tt := ui.NewTester(mw.View, 400, 700)
+	defer tt.Close()
+	tt.Frame()
+
+	// 1. Holding finger still (< 10 DIP) for 420ms engages temporary 2x speed.
+	mw.handleStagePointer(ui.PointerEvent{Kind: ui.PointerPress, Button: 0, Clicks: 1, Window: ui.Point{X: 200, Y: 320}})
+	mw.handleStagePointer(ui.PointerEvent{Kind: ui.PointerMove, Button: 0, Window: ui.Point{X: 205, Y: 324}}) // ~6.4 DIP < 10 DIP
+	tt.Advance(300 * time.Millisecond)
+	if mw.IsTouchTempSpeed2xActive() {
+		t.Fatal("expected 2x speed NOT to engage before 420ms")
+	}
+
+	tt.Advance(150 * time.Millisecond)
+	tt.Frame()
+	if !mw.IsTouchTempSpeed2xActive() {
+		t.Fatal("expected temporary 2x speed active after 420ms hold")
+	}
+	if got := core.Info.Snapshot().Speed; math.Abs(got-2.0) > 0.01 {
+		t.Fatalf("playback speed during long-press = %.2f, want 2.0", got)
+	}
+	if !tt.HasText("2x >>") {
+		t.Fatalf("expected frosted 2x >> capsule rendered, texts=%v", tt.Texts())
+	}
+
+	// Mutual exclusion: once 2x is active, dragging across the stage must NOT activate seek HUD.
+	mw.handleStagePointer(ui.PointerEvent{Kind: ui.PointerMove, Button: 0, Window: ui.Point{X: 340, Y: 324}})
+	if mw.TouchHUD().Active {
+		t.Fatalf("expected drag ignored while temporary 2x speed is active, got HUD=%+v", mw.TouchHUD())
+	}
+
+	// Releasing finger immediately restores prior speed (1.25x).
+	mw.handleStagePointer(ui.PointerEvent{Kind: ui.PointerRelease, Button: 0, Window: ui.Point{X: 340, Y: 324}})
+	tt.Frame()
+	if mw.IsTouchTempSpeed2xActive() {
+		t.Fatal("expected temporary 2x speed ended on PointerRelease")
+	}
+	if got := core.Info.Snapshot().Speed; math.Abs(got-1.25) > 0.01 {
+		t.Fatalf("restored playback speed = %.2f, want 1.25", got)
+	}
+
+	// 2. Mutual exclusion in the other direction: once drag engages (>= 12 DIP), pending long-press is cancelled.
+	mw.handleStagePointer(ui.PointerEvent{Kind: ui.PointerPress, Button: 0, Clicks: 1, Window: ui.Point{X: 200, Y: 320}})
+	mw.handleStagePointer(ui.PointerEvent{Kind: ui.PointerMove, Button: 0, Window: ui.Point{X: 260, Y: 320}})
+	if !mw.TouchHUD().Active || mw.TouchHUD().Kind != touchGestureSeek {
+		t.Fatalf("expected horizontal drag to engage seek HUD, got %+v", mw.TouchHUD())
+	}
+	tt.Advance(500 * time.Millisecond)
+	if mw.IsTouchTempSpeed2xActive() {
+		t.Fatal("expected drag engagement to cancel pending long-press 2x timer")
+	}
+	mw.handleStagePointer(ui.PointerEvent{Kind: ui.PointerCancel, Button: 0, Window: ui.Point{X: 260, Y: 320}})
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned writes: %v", ow)
+	}
+}
+
+func TestTouchGestureScreenLockBlocksStageAndUnlocksCleanly(t *testing.T) {
+	mw, core, backend := newEmbeddedTestPlayer(t)
+	tt := ui.NewTester(mw.View, 390, 844)
+	defer tt.Close()
+	tt.Frame()
+
+	// Lock via right-center Lock Screen button.
+	lockRect, okLock := tt.Find("Lock Screen")
+	if !okLock {
+		t.Fatal("expected right-center Lock Screen button")
+	}
+	if math.Abs(float64((lockRect.Y+lockRect.H/2)-422)) > 4.0 {
+		t.Fatalf("expected Lock Screen vertically centered around Y=422, got %+v", lockRect)
+	}
+	if err := tt.Click("Lock Screen"); err != nil {
+		t.Fatalf("click Lock Screen: %v", err)
+	}
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+	if !mw.IsTouchLocked() {
+		t.Fatal("expected Screen Lock active after clicking Lock Screen")
+	}
+	if mw.shouldShowFadeableControls() {
+		t.Fatal("expected OSC/titlebar hidden while Screen Lock is active")
+	}
+	if !mw.IsUnlockPromptVisible() {
+		t.Fatal("expected Unlock icon briefly visible immediately after locking")
+	}
+	unlockRect, okUnlock := tt.Find("Unlock Screen")
+	if !okUnlock {
+		t.Fatal("expected Unlock Screen icon button rendered")
+	}
+	if unlockRect.W < 44 || unlockRect.H < 44 {
+		t.Fatalf("Unlock Screen touch target too small: %+v (want >= 44x44)", unlockRect)
+	}
+	if math.Abs(float64(unlockRect.X-lockRect.X)) > 2.0 || math.Abs(float64(unlockRect.Y-lockRect.Y)) > 2.0 {
+		t.Fatalf("expected Unlock Screen at same right-center slot as Lock Screen: lock=%+v unlock=%+v", lockRect, unlockRect)
+	}
+
+	// Unlock prompt auto-hides after 3s.
+	tt.Advance(3100 * time.Millisecond)
+	tt.Frame()
+	if mw.IsUnlockPromptVisible() {
+		t.Fatal("expected Unlock capsule to auto-hide after 3s")
+	}
+
+	// While locked: drag, double-tap, and long-press on stage are completely blocked.
+	mw.handleStagePointer(ui.PointerEvent{Kind: ui.PointerPress, Button: 0, Window: ui.Point{X: 200, Y: 400}})
+	mw.handleStagePointer(ui.PointerEvent{Kind: ui.PointerMove, Button: 0, Window: ui.Point{X: 320, Y: 400}})
+	tt.Advance(500 * time.Millisecond)
+	if mw.TouchHUD().Active || mw.IsTouchTempSpeed2xActive() {
+		t.Fatalf("expected drag and long-press blocked while locked, hud=%+v 2x=%v", mw.TouchHUD(), mw.IsTouchTempSpeed2xActive())
+	}
+	mw.handleStagePointer(ui.PointerEvent{Kind: ui.PointerRelease, Button: 0, Window: ui.Point{X: 320, Y: 400}})
+
+	// Double-tap left side while locked must NOT seek.
+	mw.handleStagePointer(ui.PointerEvent{Kind: ui.PointerPress, Button: 0, Clicks: 2, Window: ui.Point{X: 60, Y: 400}})
+	mw.handleStagePointer(ui.PointerEvent{Kind: ui.PointerRelease, Button: 0, Clicks: 2, Window: ui.Point{X: 60, Y: 400}})
+	tt.Frame()
+	if len(backend.seekCommands()) != 0 {
+		t.Fatalf("expected zero seeks while locked, got %v", backend.seekCommands())
+	}
+	if core.Info.Snapshot().State != model.StatePlaying {
+		t.Fatalf("expected playback state unchanged while locked, got %v", core.Info.Snapshot().State)
+	}
+	// Tapping the locked screen reveals ONLY the Unlock capsule (OSC stays hidden).
+	if !mw.IsUnlockPromptVisible() {
+		t.Fatal("expected tapping locked stage to reveal Unlock capsule")
+	}
+	if mw.shouldShowFadeableControls() {
+		t.Fatal("expected OSC/titlebar to remain hidden when tapping locked screen")
+	}
+
+	// Clicking Unlock Screen cleanly unlocks and restores controls.
+	if err := tt.Click("Unlock Screen"); err != nil {
+		t.Fatalf("click Unlock Screen: %v", err)
+	}
+	tt.Frame()
+	if mw.IsTouchLocked() {
+		t.Fatal("expected Screen Lock disabled after clicking Unlock Screen")
+	}
+	if !mw.shouldShowFadeableControls() {
+		t.Fatal("expected controls revealed after unlocking")
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned writes: %v", ow)
+	}
+}
+
+func TestTouchGestureSwipeDownDoesNotMinimizeEmbeddedPlayer(t *testing.T) {
+	mw, _, _ := newEmbeddedTestPlayer(t)
+	minimized := 0
+	mw.SetEmbeddedHost(nil, nil, func() { minimized++ })
+
+	tt := ui.NewTester(mw.View, 390, 844)
+	defer tt.Close()
+	tt.Frame()
+
+	// Downward swipe starting in the top header band must NOT minimize the player
+	// (collapse/minimize-to-MiniPlayer is deprecated on mobile).
+	mw.handleStagePointer(ui.PointerEvent{Kind: ui.PointerPress, Button: 0, Window: ui.Point{X: 195, Y: 60}})
+	mw.handleStagePointer(ui.PointerEvent{Kind: ui.PointerMove, Button: 0, Window: ui.Point{X: 195, Y: 180}})
+	mw.handleStagePointer(ui.PointerEvent{Kind: ui.PointerRelease, Button: 0, Window: ui.Point{X: 195, Y: 180}})
+	if minimized != 0 {
+		t.Fatalf("expected swipe-down not to minimize player, got %d", minimized)
+	}
+
+	// Downward swipe starting mid-screen must also not minimize the player.
+	mw.handleStagePointer(ui.PointerEvent{Kind: ui.PointerPress, Button: 0, Window: ui.Point{X: 195, Y: 200}})
+	mw.handleStagePointer(ui.PointerEvent{Kind: ui.PointerMove, Button: 0, Window: ui.Point{X: 195, Y: 340}})
+	mw.handleStagePointer(ui.PointerEvent{Kind: ui.PointerRelease, Button: 0, Window: ui.Point{X: 195, Y: 340}})
+	if minimized != 0 {
+		t.Fatalf("expected mid-screen swipe down not to minimize player, got %d", minimized)
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+}
+
+func TestMobilePointerMoveNeverShowsControlsAndTapTogglesCleanly(t *testing.T) {
+	mw, _, _ := newEmbeddedTestPlayer(t)
+	mw.goos = "ios"
+	_ = mw.cfg.Set(config.KeyEnableControlBarAutoHide, true)
+	_ = mw.cfg.Set(config.KeyControlBarAutoHideTimeout, 1.5) // short desktop timeout must clamp to >= 4.5s on mobile
+
+	tt := ui.NewTester(mw.EmbeddedView(), 402, 874)
+	defer tt.Close()
+	tt.Frame()
+
+	// Start with controls hidden.
+	mw.FadeOutControls()
+	tt.Frame()
+	if mw.controlsVisible.Peek() {
+		t.Fatal("expected controls hidden after FadeOutControls")
+	}
+
+	// 1. Pointer movement / hover on mobile stage MUST NOT call FadeInControls or set cursorMovedOnStage.
+	tt.MoveTo(ui.Point{X: 201, Y: 437})
+	tt.MoveTo(ui.Point{X: 390, Y: 437})
+	tt.Frame()
+	if mw.controlsVisible.Peek() {
+		t.Fatal("expected mobile stage OnPointerMove NOT to reveal controls")
+	}
+	if mw.cursorMovedOnStage {
+		t.Fatal("expected mobile stage OnPointerMove NOT to set cursorMovedOnStage")
+	}
+
+	// 2. Touch drags (horizontal seek, vertical brightness) and long-press 2x MUST NOT pop open controls.
+	mw.handleStagePointer(ui.PointerEvent{Kind: ui.PointerPress, Button: 0, Window: ui.Point{X: 160, Y: 400}})
+	mw.handleStagePointer(ui.PointerEvent{Kind: ui.PointerMove, Button: 0, Window: ui.Point{X: 260, Y: 400}})
+	tt.Frame()
+	if !mw.TouchHUD().Active || mw.controlsVisible.Peek() {
+		t.Fatalf("expected seek HUD active with controls hidden during drag, hud=%+v vis=%v", mw.TouchHUD(), mw.controlsVisible.Peek())
+	}
+	mw.handleStagePointer(ui.PointerEvent{Kind: ui.PointerRelease, Button: 0, Window: ui.Point{X: 260, Y: 400}})
+	tt.Frame()
+	if mw.controlsVisible.Peek() {
+		t.Fatal("expected controls to remain hidden after completing seek drag")
+	}
+
+	// Long-press 2x speed while controls hidden must show ONLY 2x pill, not OSC.
+	mw.handleStagePointer(ui.PointerEvent{Kind: ui.PointerPress, Button: 0, Clicks: 1, Window: ui.Point{X: 201, Y: 400}})
+	tt.Advance(450 * time.Millisecond)
+	tt.Frame()
+	if !mw.IsTouchTempSpeed2xActive() || mw.controlsVisible.Peek() {
+		t.Fatalf("expected 2x capsule active with controls hidden, 2x=%v vis=%v", mw.IsTouchTempSpeed2xActive(), mw.controlsVisible.Peek())
+	}
+	mw.handleStagePointer(ui.PointerEvent{Kind: ui.PointerRelease, Button: 0, Window: ui.Point{X: 201, Y: 400}})
+	tt.Frame()
+	if mw.controlsVisible.Peek() {
+		t.Fatal("expected controls to remain hidden after ending 2x long-press")
+	}
+
+	// 3. Single tap cleanly toggles controls ON within snappy 180ms disambiguation window.
+	tapStage := func() {
+		mw.handleStagePointer(ui.PointerEvent{Kind: ui.PointerPress, Button: 0, Clicks: 1, Window: ui.Point{X: 201, Y: 400}})
+		mw.handleStagePointer(ui.PointerEvent{Kind: ui.PointerRelease, Button: 0, Clicks: 1, Window: ui.Point{X: 201, Y: 400}})
+	}
+	tapStage()
+	tt.Advance(200 * time.Millisecond) // < 250ms desktop delay, > 180ms mobile delay
+	tt.Frame()
+	if !mw.controlsVisible.Peek() {
+		t.Fatal("expected mobile single tap to reveal controls within 180ms")
+	}
+
+	// 4. Single tap while visible cleanly hides controls, and subsequent pointer move keeps them hidden.
+	tapStage()
+	tt.Advance(200 * time.Millisecond)
+	tt.Frame()
+	if mw.controlsVisible.Peek() {
+		t.Fatal("expected mobile single tap while visible to hide controls")
+	}
+	tt.MoveTo(ui.Point{X: 220, Y: 420})
+	tt.Frame()
+	if mw.controlsVisible.Peek() {
+		t.Fatal("expected pointer move after tap-to-hide NOT to re-reveal controls")
+	}
+
+	// 5. While playing, controls stay visible past desktop's 1.5s timeout and auto-hide cleanly after 4.5s.
+	tapStage()
+	tt.Advance(200 * time.Millisecond)
+	tt.Frame()
+	if !mw.controlsVisible.Peek() {
+		t.Fatal("expected controls visible after tap")
+	}
+	tt.Advance(3500 * time.Millisecond)
+	tt.Frame()
+	if !mw.controlsVisible.Peek() {
+		t.Fatal("expected mobile controls still visible at 3.5s (calm 4.5s timeout)")
+	}
+	// Tapping a mobile button resets the 4.5s timer while playing.
+	if err := tt.Click("Full Screen"); err != nil {
+		t.Fatalf("click Full Screen: %v", err)
+	}
+	tt.Advance(3500 * time.Millisecond)
+	tt.Frame()
+	if !mw.controlsVisible.Peek() {
+		t.Fatal("expected tapping Full Screen to reset 4.5s mobile auto-hide timer")
+	}
+	tt.Advance(1500 * time.Millisecond)
+	tt.Frame()
+	if mw.controlsVisible.Peek() {
+		t.Fatal("expected mobile controls to auto-hide after 4.5s idle")
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned writes: %v", ow)
+	}
+}
+
+func TestMobileLandscapeUniformOuterMarginsAndSingleItemChrome(t *testing.T) {
+	mw, core, _ := newEmbeddedTestPlayer(t)
+	mw.goos = "ios"
+	core.Info.Update(func(s *player.Snapshot) {
+		s.IsNetworkResource = true
+		s.CacheSpeed = 0
+		s.Buffering = false
+		s.PausedForCache = false
+		s.Playlist = []model.PlaylistItem{{Filename: "/solo.mkv", Title: "Solo Video", IsCurrent: true, IsPlaying: true}}
+		s.CurrentPlaylistIndex = 0
+	})
+
+	tt := ui.NewTester(mw.EmbeddedView(), 951, 669)
+	defer tt.Close()
+	tt.SetInsets(0, 88, 21, 0)
+	tt.SetReserved(ui.Reserved{Occlusions: []ui.Rect{{X: 851, Y: 0, W: 100, H: 669}}})
+	tt.Frame()
+	tt.Frame()
+
+	backRect, okBack := tt.Find("Back")
+	lockRect, okLock := tt.Find("Lock Screen")
+	sliderRect, okSlider := tt.Find("Playback Position")
+	oscRow, okRow := tt.Find("Bottom Controls Row")
+	if !okBack || !okLock || !okSlider || !okRow {
+		t.Fatalf("missing player chrome: back=%v lock=%v slider=%v row=%v", okBack, okLock, okSlider, okRow)
+	}
+	topGap := backRect.Y
+	leftGap := backRect.X
+	rightGap := 951 - (lockRect.X + lockRect.W)
+	bottomGap := 669 - (oscRow.Y + oscRow.H)
+	if math.Abs(float64(topGap-20)) > 1 || math.Abs(float64(rightGap-20)) > 1 ||
+		math.Abs(float64(bottomGap-20)) > 1 || math.Abs(float64(leftGap-20)) > 1 {
+		t.Fatalf("landscape 951x669 outer margins = (T=%.1f R=%.1f B=%.1f L=%.1f), want uniform (20, 20, 20, 20)",
+			topGap, rightGap, bottomGap, leftGap)
+	}
+	if math.Abs(float64(sliderRect.X-20)) > 1 {
+		t.Fatalf("PlaySlider should start at left outer margin 20, got %+v", sliderRect)
+	}
+	netRect, okNet := tt.Find("Network Info")
+	if !okNet {
+		t.Fatalf("expected steady Network Info button on active network stream, texts=%v", tt.Texts())
+	}
+	if rightGap := 951 - (netRect.X + netRect.W); math.Abs(float64(rightGap-20)) > 1 {
+		t.Fatalf("network speed button right edge should align at outer margin 20, got rightGap=%.1f rect=%+v", rightGap, netRect)
+	}
+	if _, hasPrev := tt.Find("Previous Item"); hasPrev {
+		t.Fatal("did not expect Previous Item button for single-item playlist")
+	}
+	if _, hasNext := tt.Find("Next Item"); hasNext {
+		t.Fatal("did not expect Next Item button for single-item playlist")
+	}
+	if _, hasSidebar := tt.Find("Toggle Sidebar"); hasSidebar {
+		t.Fatal("did not expect desktop Toggle Sidebar button on mobile player")
+	}
+	if !tt.HasText("0 B/s") {
+		t.Fatalf("expected steady network speed indicator on active network stream, texts=%v", tt.Texts())
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned writes: %v", ow)
+	}
+}
+
+func TestTouchLongPressSpeedSyncsWithDesktopConfigAndShowsSingleIndicator(t *testing.T) {
+	mw, core, _ := newEmbeddedTestPlayer(t)
+	mw.goos = "ios"
+	_ = mw.cfg.Set(config.KeyEnableOSD, true)
+	_ = mw.cfg.Set(config.KeyArrowHoldSpeedEnabled, true)
+	_ = mw.cfg.Set(config.KeyArrowHoldSpeedForward, 3.0)
+	core.Info.Update(func(s *player.Snapshot) { s.Speed = 1.0 })
+
+	tt := ui.NewTester(mw.EmbeddedView(), 402, 874)
+	defer tt.Close()
+	tt.Frame()
+
+	// 1. Long-press uses desktop's configured KeyArrowHoldSpeedForward (3.0x)
+	//    and shows ONLY ONE top-center speed indicator (no duplicate OSD Toast).
+	mw.handleStagePointer(ui.PointerEvent{Kind: ui.PointerPress, Button: 0, Clicks: 1, Window: ui.Point{X: 201, Y: 420}})
+	tt.Advance(450 * time.Millisecond)
+	tt.Frame()
+
+	if !mw.IsTouchTempSpeed2xActive() {
+		t.Fatal("expected mobile long-press temporary speed active")
+	}
+	if got := core.Info.Snapshot().Speed; math.Abs(got-3.0) > 0.01 {
+		t.Fatalf("playback speed during long-press = %.2f, want synced desktop config 3.0", got)
+	}
+	if !tt.HasText("3x >>") {
+		t.Fatalf("expected synced '3x >>' capsule rendered, texts=%v", tt.Texts())
+	}
+	if _, hasDupOSD := tt.Find("OSD Toast"); hasDupOSD {
+		t.Fatalf("expected NO duplicate OSD Toast alongside mobile temporary speed capsule, texts=%v", tt.Texts())
+	}
+	capsuleRect, okCap := tt.Find("Touch Temporary 2x Speed Capsule")
+	if !okCap {
+		t.Fatal("expected Touch Temporary 2x Speed Capsule visible")
+	}
+	if math.Abs(float64((capsuleRect.X+capsuleRect.W/2)-201)) > 2.0 {
+		t.Fatalf("expected speed capsule horizontally centered at 201, got rect=%+v", capsuleRect)
+	}
+
+	// 2. Releasing restores 1.0x and suppresses the redundant restore-speed OSD toast.
+	mw.handleStagePointer(ui.PointerEvent{Kind: ui.PointerRelease, Button: 0, Window: ui.Point{X: 201, Y: 420}})
+	tt.Frame()
+	if mw.IsTouchTempSpeed2xActive() {
+		t.Fatal("expected temporary speed ended on release")
+	}
+	if got := core.Info.Snapshot().Speed; math.Abs(got-1.0) > 0.01 {
+		t.Fatalf("restored speed = %.2f, want 1.0", got)
+	}
+	if _, hasRestoreOSD := tt.Find("OSD Toast"); hasRestoreOSD {
+		t.Fatalf("expected no duplicate speed restore OSD toast after releasing mobile long-press, texts=%v", tt.Texts())
+	}
+
+	// 3. Disabling desktop's KeyArrowHoldSpeedEnabled disables mobile long-press speed too.
+	_ = mw.cfg.Set(config.KeyArrowHoldSpeedEnabled, false)
+	mw.handleStagePointer(ui.PointerEvent{Kind: ui.PointerPress, Button: 0, Clicks: 1, Window: ui.Point{X: 201, Y: 420}})
+	tt.Advance(500 * time.Millisecond)
+	tt.Frame()
+	if mw.IsTouchTempSpeed2xActive() {
+		t.Fatal("expected mobile long-press speed disabled when KeyArrowHoldSpeedEnabled is false")
+	}
+	if got := core.Info.Snapshot().Speed; math.Abs(got-1.0) > 0.01 {
+		t.Fatalf("speed should remain 1.0 when disabled, got %.2f", got)
+	}
+	mw.handleStagePointer(ui.PointerEvent{Kind: ui.PointerRelease, Button: 0, Window: ui.Point{X: 201, Y: 420}})
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned writes: %v", ow)
+	}
 }

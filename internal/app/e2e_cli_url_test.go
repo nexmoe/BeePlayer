@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nexmoe/BeePlayer/internal/compat"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/ipc"
 	"github.com/nexmoe/BeePlayer/internal/player"
@@ -267,7 +268,7 @@ func buildE2ECLI(t *testing.T, ctx context.Context) string {
 		for _, kind := range types {
 			schemes = append(schemes, kind.Schemes...)
 		}
-		if !slices.Contains(schemes, "beeplayer") || slices.Contains(schemes, "iina") {
+		if !slices.Contains(schemes, "beeplayer") || slices.Contains(schemes, compat.LegacyNamespace) {
 			t.Fatalf("bundle URL scheme declarations = %v", schemes)
 		}
 		t.Log("using the temporary BeePlayer.app's packaged CLI")
@@ -299,7 +300,7 @@ func waitForPlayback(t *testing.T, core *player.Core, ready func(player.Snapshot
 	}
 }
 
-func TestUserIINAApplicationBindings(t *testing.T) {
+func TestUserApplicationBindings(t *testing.T) {
 	// Given an app session with its production command handler.
 	app, err := NewApplication(t.TempDir())
 	if err != nil {
@@ -323,17 +324,17 @@ func TestUserIINAApplicationBindings(t *testing.T) {
 	} {
 		t.Run("user toggles "+step.command, func(t *testing.T) {
 			// When the user invokes the binding twice, then the sidebar opens and closes.
-			if !c.HandleIINACommand(step.command) || !session.Sidebar.IsShowing(step.tab) {
+			if !c.HandleBindingCommand(step.command) || !session.Sidebar.IsShowing(step.tab) {
 				t.Fatalf("%s did not open", step.command)
 			}
-			if !c.HandleIINACommand(step.command) || session.Sidebar.IsShowing(step.tab) {
+			if !c.HandleBindingCommand(step.command) || session.Sidebar.IsShowing(step.tab) {
 				t.Fatalf("%s did not close", step.command)
 			}
 		})
 	}
 	t.Run("video-panel delegates to Settings Video page", func(t *testing.T) {
 		before := len(openedSettingsPages)
-		if !c.HandleIINACommand("video-panel") {
+		if !c.HandleBindingCommand("video-panel") {
 			t.Fatal("video-panel command was not handled")
 		}
 		if session.Sidebar.IsAnyShowing() {
@@ -345,7 +346,7 @@ func TestUserIINAApplicationBindings(t *testing.T) {
 	})
 	for _, retired := range []string{"audio-panel", "sub-panel", "chapter-panel"} {
 		t.Run("retired "+retired+" delegates without opening sidebar", func(t *testing.T) {
-			if !c.HandleIINACommand(retired) {
+			if !c.HandleBindingCommand(retired) {
 				t.Fatalf("%s command was not handled", retired)
 			}
 			if session.Sidebar.IsAnyShowing() {
@@ -356,7 +357,7 @@ func TestUserIINAApplicationBindings(t *testing.T) {
 	t.Run("user can toggle Live Text and route all window and dialog commands", func(t *testing.T) {
 		// When the user invokes Live Text, then the preference used by the player changes.
 		previous := app.Config.Bool(config.KeyEnableLiveText)
-		if !c.HandleIINACommand("live-text") || app.Config.Bool(config.KeyEnableLiveText) == previous {
+		if !c.HandleBindingCommand("live-text") || app.Config.Bool(config.KeyEnableLiveText) == previous {
 			t.Fatal("Live Text did not toggle")
 		}
 		// The dialog/window routes can be recognized with no native window loop.
@@ -366,11 +367,11 @@ func TestUserIINAApplicationBindings(t *testing.T) {
 			"delete-current-file", "delete-current-file-hard", "fit-to-screen", "bigger-window", "smaller-window",
 			"toggle-ontop", "interactive-crop", "open-settings", "show-inspector", "show-history", "show-log",
 		} {
-			if !c.HandleIINACommand(command) {
+			if !c.HandleBindingCommand(command) {
 				t.Errorf("no route for %s", command)
 			}
 		}
-		if c.HandleIINACommand("invalid") {
+		if c.HandleBindingCommand("invalid") {
 			t.Fatal("invalid command recognized")
 		}
 	})

@@ -13,7 +13,7 @@ import (
 const pluginCategoryPrefix = "plugin:"
 
 func hiddenDemoLibraryCategory(provider, category string) bool {
-	return (provider == "org.beeplayer.openstream/openstream" || provider == "org.beeplayer.opencinema/opencinema") &&
+	return provider == "org.beeplayer.opencinema/opencinema" &&
 		(category == "cinema" || category == "hls")
 }
 
@@ -147,10 +147,18 @@ func parseFacetYear(v string) (year int, exact bool, ok bool) {
 	return 0, false, false
 }
 
-func isYearFacet(f libraryFacet) bool {
+func isDecadeFacet(f libraryFacet) bool {
+	id := pluginFacetFieldID(f)
+	return id == "decade" || id == "decades"
+}
+
+func isExactYearFacet(f libraryFacet) bool {
+	if isDecadeFacet(f) {
+		return false
+	}
 	switch pluginFacetFieldID(f) {
 	case "year", "years", "release_year", "releaseyear", "pub_year", "pubyear",
-		"air_year", "airyear", "vod_year", "vodyear", "decade":
+		"air_year", "airyear", "vod_year", "vodyear":
 		return true
 	}
 	lbl := strings.ToLower(strings.TrimSpace(f.label))
@@ -227,7 +235,7 @@ func libraryFacets(cards []MediaCard) []libraryFacet {
 	}
 	for i := range out {
 		f := &out[i]
-		if isYearFacet(*f) {
+		if isDecadeFacet(*f) || isExactYearFacet(*f) {
 			sortYearFacetOptions(f.options)
 		} else {
 			slices.Sort(f.options)
@@ -311,5 +319,7 @@ func (w *WelcomeWindow) resetLibraryFilters() {
 	w.libraryFilter.Set(FilterAll)
 	w.libraryGenre.Set("")
 	w.libraryRegion.Set("")
+	w.libraryDecade.Set(0)
 	w.libraryYear.Set(0)
+	w.libraryRating.Set("")
 }

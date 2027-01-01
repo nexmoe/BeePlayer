@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
@@ -80,8 +82,8 @@ func TestGroupedSidebarNavigationToStorageAndAssociations(t *testing.T) {
 	tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78, Bottom: 30, ControlsLeft: 20})
 	tt.Frame()
 
-	// Top-level Media & Sync entry and all 3 macOS static sidebar groups are visible.
-	for _, g := range []string{"Media & Sync", "Playback", "System & Files", "Extensions & Tools"} {
+	// Top-level Library entry and all 3 macOS static sidebar groups are visible.
+	for _, g := range []string{"Library", "Playback", "System & Files", "Extensions & Tools"} {
 		if !tt.HasText(g) {
 			t.Fatalf("expected sidebar label %q", g)
 		}
@@ -137,6 +139,10 @@ func TestAssociationsPageFullWorkflow(t *testing.T) {
 	as := w.Associations()
 	allBuiltIn := config.AllKnownAssociationExtensions(nil)
 	defaultExts := config.DefaultAssociatedExtensions()
+	initialExts := defaultExts
+	if runtime.GOOS == "darwin" {
+		initialExts = nil
+	}
 
 	// Icon style selector must be completely removed.
 	if tt.HasText("Icon style") || len(w.Search("Icon style")) != 0 {
@@ -144,7 +150,7 @@ func TestAssociationsPageFullWorkflow(t *testing.T) {
 	}
 
 	// Initial Card 1 footer shows selected count, System default legend, and Apply Associations CTA without scrolling!
-	wantInitialCount := fmt.Sprintf("%d / %d selected", len(defaultExts), len(allBuiltIn))
+	wantInitialCount := fmt.Sprintf("%d / %d selected", len(initialExts), len(allBuiltIn))
 	if !tt.HasText(wantInitialCount) {
 		t.Fatalf("expected initial count %q in Card 1 footer, texts=%v", wantInitialCount, tt.Texts())
 	}
@@ -156,7 +162,7 @@ func TestAssociationsPageFullWorkflow(t *testing.T) {
 	}
 
 	// Category pills show live counts (e.g. Video (X/Y)).
-	wantVideoPill := fmt.Sprintf("Video (%d/%d)", countPresent(defaultExts, model.VideoExtensions), len(model.VideoExtensions))
+	wantVideoPill := fmt.Sprintf("Video (%d/%d)", countPresent(initialExts, model.VideoExtensions), len(model.VideoExtensions))
 	if !tt.HasText(wantVideoPill) {
 		t.Fatalf("expected category pill %q, texts=%v", wantVideoPill, tt.Texts())
 	}
@@ -320,6 +326,12 @@ func TestAssociationsPageFullWorkflow(t *testing.T) {
 	if got := config.ReadFileAssociations(cfg).OpenDialogExtensions; len(got) != 0 {
 		t.Fatalf("OpenDialogExtensions after Reset = %v, want empty", got)
 	}
+	if err := tt.Click("Close"); err != nil {
+		t.Fatalf("close Open file dialog filter modal: %v", err)
+	}
+	tt.Frame()
+	tt.Advance(200 * time.Millisecond)
+	tt.Frame()
 
 	// 4. Apply Associations right inside Card 1 footer clears pending changes and uses unified default icon style.
 	tt.Scroll(ui.Point{X: 600, Y: 360}, 0, -1000)
@@ -327,7 +339,26 @@ func TestAssociationsPageFullWorkflow(t *testing.T) {
 	if err := tt.Click("Apply Associations"); err != nil {
 		t.Fatalf("click Apply Associations: %v", err)
 	}
-	tt.Frame()
+	registered := fmt.Sprintf("Registered %d formats. BeePlayer is the default for %d of them.",
+		len(as.SelectedExtensions()), countPresent(as.SelectedExtensions(), []string{"3g2", "mp4", "mkv"}))
+	wantStatus := "Applied file associations"
+	if runtime.GOOS == "windows" {
+		wantStatus = registered
+	}
+	waitForStatus := func(text string) {
+		t.Helper()
+		for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); {
+			tt.Frame()
+			if tt.HasText(text) {
+				return
+			}
+		}
+		t.Fatalf("missing %q, texts=%v", text, tt.Texts())
+	}
+	waitForStatus(wantStatus)
+	if runtime.GOOS == "windows" && !tt.HasText("Open Windows Settings") {
+		t.Fatal("missing shortcut to finish choosing defaults in Windows")
+	}
 	if len(extras.appliedReqs) != 1 {
 		t.Fatalf("expected 1 ApplyFileAssociations call, got %d", len(extras.appliedReqs))
 	}
@@ -340,18 +371,16 @@ func TestAssociationsPageFullWorkflow(t *testing.T) {
 	if as.HasPendingChanges() {
 		t.Fatalf("expected hasPendingChanges to clear after Apply Associations")
 	}
-	if !tt.HasText("Applied file associations") {
-		t.Fatalf("expected positive status banner after Apply Associations")
-	}
 
-	// Test ErrUserActionRequired calm info guidance.
+	// Given some formats still open with another player, when the user applies
+	// the selection, then BeePlayer reports the count without launching Settings.
 	extras.applyErr = fmt.Errorf("windows settings: %w", platform.ErrUserActionRequired)
 	if err := tt.Click("Apply Associations"); err != nil {
 		t.Fatalf("click Apply Associations (ErrUserActionRequired): %v", err)
 	}
-	tt.Frame()
-	if !tt.HasText("System Default Apps settings opened") || as.statusTone.Peek() != "info" {
-		t.Fatalf("expected calm info guidance for ErrUserActionRequired, msg=%q tone=%q", as.statusMsg.Peek(), as.statusTone.Peek())
+	waitForStatus(registered)
+	if !tt.HasText("Open Windows Settings") || extras.openDefaultAppsCalls != 0 {
+		t.Fatal("the shortcut to Windows Settings should be optional")
 	}
 	extras.applyErr = nil
 
@@ -366,6 +395,15 @@ func TestAssociationsPageFullWorkflow(t *testing.T) {
 	if extras.openDefaultAppsCalls != 1 {
 		t.Fatalf("openDefaultAppsCalls = %d, want 1", extras.openDefaultAppsCalls)
 	}
+
+	// Given a system settings session, when the user changes a format and
+	// returns, then the picker reflects that choice without a manual refresh.
+	tt.SetWindowActive(false)
+	tt.Frame()
+	extras.defaultMap["3gp"] = true
+	tt.SetWindowActive(true)
+	waitForStatus("Default indicator .3gp")
+	waitForStatus("Refreshed system status")
 
 	// Test error feedback when OpenDefaultAppsSettings returns an error.
 	extras.openAppsErr = errors.New("settings unavailable")
@@ -521,12 +559,25 @@ func TestStoragePageFoldersResetNestedAndReveal(t *testing.T) {
 		t.Fatalf("Storage section order = %v, want %v", nonFramelessIDs, wantOrder)
 	}
 
-	// Verify Network page no longer holds Streaming Cache settings.
-	networkPage := w.pagesByID[PageNetwork]
-	for _, sec := range networkPage.Sections {
-		if sec.ID == sectionID(PageNetwork, "Cache") {
-			t.Fatal("Network page should no longer contain Cache section (relocated to Storage)")
+	// Verify standalone Network page was dissolved into Advanced and neither holds Streaming Cache.
+	if w.pagesByID[PageNetwork] != nil {
+		t.Fatal("standalone Network page should be merged into Advanced")
+	}
+	advancedPage := w.pagesByID[PageAdvanced]
+	if advancedPage == nil {
+		t.Fatal("missing Advanced page")
+	}
+	foundNetworkSec := false
+	for _, sec := range advancedPage.Sections {
+		if sec.ID == sectionID(PageAdvanced, "Network") {
+			foundNetworkSec = true
 		}
+		if sec.ID == sectionID(PageNetwork, "Cache") || sec.ID == sectionID(PageAdvanced, "Cache") {
+			t.Fatal("Advanced page should not contain Cache section (relocated to Storage)")
+		}
+	}
+	if !foundNetworkSec {
+		t.Fatal("Advanced page missing merged Network section")
 	}
 
 	tt := ui.NewTester(w.View(), 960, 760)
@@ -601,8 +652,8 @@ func TestStoragePageFoldersResetNestedAndReveal(t *testing.T) {
 		t.Fatalf("click Clear History: %v", err)
 	}
 	tt.Frame()
-	if _, ok := scrollUntilVisible(tt, "Storage Status Banner", 8); !ok {
-		t.Fatalf("expected Storage Status Banner after clearing history")
+	if !tt.HasText("Playback history cleared.") {
+		t.Fatalf("expected unified feedback toast after clearing history, texts=%v", tt.Texts())
 	}
 
 	// Verify Streaming Playback Cache section renders on Storage and binds live to config.
@@ -655,20 +706,28 @@ func TestStoragePageFoldersResetNestedAndReveal(t *testing.T) {
 		}
 	}
 
-	// Edit Default Open Folder path and click Reset to restore OS default.
+	// Edit Default Open Folder path and click Reset inside the edit modal to restore OS default.
 	customOpen := filepath.Join(t.TempDir(), "custom-open")
 	if err := cfg.Set(config.KeyDefaultOpenFolder, customOpen); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if _, ok := scrollUntilVisible(tt, "Reset Default Open Folder", 12); !ok {
-		t.Fatalf("Reset Default Open Folder button not found")
+	if _, ok := scrollUntilVisible(tt, "Default Open Folder", 12); !ok {
+		t.Fatalf("Default Open Folder row not found")
 	}
+	if err := tt.Click("Default Open Folder"); err != nil {
+		t.Fatalf("open Default Open Folder modal: %v", err)
+	}
+	tt.Frame()
 	if got := config.ConfiguredStorageFolder(cfg, config.StorageDefaultOpen); got != customOpen {
 		t.Fatalf("ConfiguredStorageFolder(DefaultOpen) = %q, want %q", got, customOpen)
 	}
 	if err := tt.Click("Reset Default Open Folder"); err != nil {
 		t.Fatalf("click Reset Default Open Folder: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Cancel"); err != nil {
+		t.Fatalf("close Default Open Folder modal: %v", err)
 	}
 	tt.Frame()
 	if got := cfg.String(config.KeyDefaultOpenFolder); got != "" {
@@ -684,11 +743,19 @@ func TestStoragePageFoldersResetNestedAndReveal(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if _, ok := scrollUntilVisible(tt, "Open Playlists", 12); !ok {
-		t.Fatalf("Open Playlists button not found")
+	if _, ok := scrollUntilVisible(tt, "Playlists", 12); !ok {
+		t.Fatalf("Playlists row not found")
 	}
+	if err := tt.Click("Playlists"); err != nil {
+		t.Fatalf("open Playlists modal: %v", err)
+	}
+	tt.Frame()
 	if err := tt.Click("Open Playlists"); err != nil {
 		t.Fatalf("click Open Playlists: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Cancel"); err != nil {
+		t.Fatalf("close Playlists modal: %v", err)
 	}
 	tt.Frame()
 	if info, statErr := os.Stat(playlistDir); statErr != nil || !info.IsDir() {
@@ -704,11 +771,21 @@ func TestStoragePageFoldersResetNestedAndReveal(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if _, ok := scrollUntilVisible(tt, "Reset Screenshots", 18); !ok {
-		t.Fatalf("Reset Screenshots button not found")
+	if _, ok := scrollUntilVisible(tt, "Video Recording", 18); !ok {
+		t.Fatalf("Capture & Recording section not scrolled into view")
 	}
+	shotBtn, ok := tt.AccessByRole(ui.RoleButton, "Screenshots")
+	if !ok {
+		t.Fatalf("Screenshots button row not found")
+	}
+	tt.ClickAt(ui.Point{X: shotBtn.Bounds.X + shotBtn.Bounds.W/2, Y: shotBtn.Bounds.Y + shotBtn.Bounds.H/2})
+	tt.Frame()
 	if err := tt.Click("Reset Screenshots"); err != nil {
 		t.Fatalf("click Reset Screenshots: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Cancel"); err != nil {
+		t.Fatalf("close Screenshots modal: %v", err)
 	}
 	tt.Frame()
 	if got := cfg.String(config.KeyScreenshotFolder); got != "~/Pictures/Screenshots" {
@@ -766,4 +843,34 @@ func TestStoragePageFoldersResetNestedAndReveal(t *testing.T) {
 	}
 
 	assertReactiveClean(t, tt)
+}
+
+func TestAssociationConfirmation(t *testing.T) {
+	t.Run("user picks one format on a new Mac without requesting every other type", func(t *testing.T) {
+		if runtime.GOOS != "darwin" {
+			t.Skip("macOS requests a confirmation for each change")
+		}
+		// Given the user has never picked formats on this Mac.
+		cfg, err := config.OpenStore(filepath.Join(t.TempDir(), "prefs.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := New(SettingsDeps{Config: cfg, Extras: platform.NewPlatformExtras()})
+		w.SelectPage(PageAssociations)
+		tt := ui.NewTester(w.View(), 960, 760)
+		t.Cleanup(tt.Close)
+		tt.Frame()
+		// When they choose one format in Associations.
+		if _, ok := scrollUntilVisible(tt, ".3gp", 8); !ok {
+			t.Fatal(".3gp toggle not found in Associations")
+		}
+		if err := tt.Click(".3gp"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		// Then only that format is selected for their next confirmation.
+		if got := config.ReadFileAssociations(cfg).Extensions; !slices.Equal(got, []string{"3gp"}) || !tt.HasText("Unsaved changes · 1 selected") {
+			t.Fatalf("unexpected selection: %v", got)
+		}
+	})
 }

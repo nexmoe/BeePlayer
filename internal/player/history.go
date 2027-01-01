@@ -24,6 +24,7 @@ type playbackHistory struct {
 	entry       model.HistoryEntry
 	playlistKey string
 	lastSaved   time.Time
+	recorded    bool
 	paused      bool
 	closed      bool
 	tracked     *TrackedMedia
@@ -93,22 +94,31 @@ func (c *Core) beginLoadedFile(location string, paused *bool) *TrackedMedia {
 	}
 	h.tracked = tracked
 	h.playlistKey = location
-	entryURL := location
-	if tracked != nil && tracked.URL != "" {
-		entryURL = tracked.URL
+	h.entry = model.HistoryEntry{
+		URL:                   location,
+		Date:                  time.Now(),
+		AutomaticPlaylistItem: automatic,
+	}
+	if tracked != nil {
 		if tracked.PlaylistKey != "" {
 			h.playlistKey = tracked.PlaylistKey
 		}
+		if tracked.HistoryURL != "" {
+			h.entry.URL = tracked.HistoryURL
+		} else if tracked.URL != "" {
+			h.entry.URL = tracked.URL
+		}
+		h.entry.Name = tracked.Title
+		if h.entry.Name == "" {
+			h.entry.Name = tracked.HistoryName
+		}
+		h.entry.SourceName = tracked.HistorySource
 	}
-	h.entry = model.HistoryEntry{
-		URL:                   entryURL,
-		Date:                  time.Now(),
-		IsNetwork:             localPath(entryURL) == "",
-		AutomaticPlaylistItem: automatic,
-	}
+	h.entry.IsNetwork = localPath(h.entry.URL) == ""
 	h.paused, h.watched = *paused, false
 	h.live = live
 	h.lastSaved = time.Time{}
+	h.recorded = false
 	if live {
 		// Keep one recent entry without persisting a moving timestamp or an EOF.
 		h.save(store, false, false)
@@ -214,20 +224,21 @@ func (c *Core) finishHistoryFileWithReason(shuttingDown, completedEOF bool) bool
 }
 
 func (h *playbackHistory) save(store *config.HistoryStore, watched, final bool) {
-	if h.tracked != nil {
-		if h.tracked.Progress != nil {
-			h.tracked.Progress(TrackedProgress{Live: h.live, Position: h.entry.Progress.Seconds(), Duration: h.entry.Duration.Seconds(),
-				Paused: h.paused, Watched: watched, Final: final, Started: h.lastSaved.IsZero(), RecordedAt: time.Now()})
-		}
+	if h.tracked != nil && h.tracked.Progress != nil {
+		h.tracked.Progress(TrackedProgress{Live: h.live, Position: h.entry.Progress.Seconds(), Duration: h.entry.Duration.Seconds(),
+			Paused: h.paused, Watched: watched, Final: final, Started: h.lastSaved.IsZero(), RecordedAt: time.Now()})
 		h.lastSaved = time.Now()
+	}
+	if store == nil || (h.tracked != nil && h.tracked.Loopback && h.tracked.HistoryURL == "") {
 		return
 	}
-	if store == nil {
-		return
-	}
-	add := h.lastSaved.IsZero()
-	if add {
-		if err := store.Add(h.entry); err == nil {
+	if !h.recorded {
+		var aliases []string
+		if h.tracked != nil {
+			aliases = h.tracked.HistoryAliases
+		}
+		if err := store.Add(h.entry, aliases...); err == nil {
+			h.recorded = true
 			h.lastSaved = time.Now()
 		}
 		return

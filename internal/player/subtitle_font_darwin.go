@@ -10,9 +10,9 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/logger"
 )
 
-// IINA's libass enables both CoreText and Fontconfig. CoreText selects fallback
+// libass uses CoreText and Fontconfig. CoreText selects fallback
 // faces that cannot render some installed CJK glyphs on macOS. Fontconfig must
-// have an explicit config because IINA's compiled-in default is a CI build path.
+// have an explicit config so it can resolve the machine's font directories.
 const macOSSubtitleFonts = `<?xml version="1.0"?>
 <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
 <fontconfig>

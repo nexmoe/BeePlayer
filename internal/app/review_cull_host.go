@@ -163,7 +163,7 @@ func (h *ReviewCullHost) ListSources(ctx context.Context) ([]uireview.CullSource
 			continue
 		}
 		switch p.Kind() {
-		case vfs.SourceJellyfin, vfs.SourceEmby, vfs.SourcePlex:
+		case vfs.SourceJellyfin, vfs.SourceEmby, vfs.SourcePlex, vfs.SourceFnOS:
 			continue
 		}
 		name := providerName(p)

@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -9,6 +10,9 @@ import (
 
 	"github.com/nexmoe/BeePlayer/internal/config"
 )
+
+// ErrAssociationCancelled means the user declined a system confirmation.
+var ErrAssociationCancelled = errors.New("file association change cancelled")
 
 // FileAssociationRequest describes what to register with the operating system.
 // Custom extensions are registered alongside the selected extensions.

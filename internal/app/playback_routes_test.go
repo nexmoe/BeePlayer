@@ -109,6 +109,9 @@ func TestPlaybackRouteRecovery(t *testing.T) {
 				t.Fatalf("recovery failed: pos=%.2f duration=%.2f state=%v playingBackup=%v quality=%+v", s.Position, s.Duration, s.State, s.CurrentURL == backup.URL, s.Quality)
 			}
 			s := c.Info.Snapshot()
+			if wantKey := library.MediaFileID(ps.ID(), file.Path); s.MediaKey != wantKey {
+				t.Fatalf("MediaKey after route recovery = %q, want %q", s.MediaKey, wantKey)
+			}
 			if last <= 0 || first < last-.3 || first > last+.5 || (playlist && (len(s.Playlist) != 2 || s.CurrentPlaylistIndex != 0)) {
 				t.Fatalf("resumed %.2f with %d playlist entries, index %d", first, len(s.Playlist), s.CurrentPlaylistIndex)
 			}

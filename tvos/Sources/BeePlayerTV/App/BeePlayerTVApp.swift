@@ -1,8 +1,11 @@
 import BeePlayerCore
+import CloudKit
 import SwiftUI
+import UIKit
 
 @main
 public struct BeePlayerTVApp: App {
+    @UIApplicationDelegateAdaptor(CinemaCloudNotifications.self) private var cloudNotifications
     @StateObject private var appState = CinemaAppState()
     @Environment(\.scenePhase) private var scenePhase
 
@@ -17,19 +20,48 @@ public struct BeePlayerTVApp: App {
                 .onOpenURL { url in
                     appState.handleDeepLink(url)
                 }
-                .onChange(of: scenePhase) { _, newPhase in
-                    switch newPhase {
-                    case .background, .inactive:
-                        appState.persistState()
-                    case .active:
-                        if appState.settings.autoCloudSync, appState.settings.syncSourceID != nil {
-                            Task { await appState.performCloudSync() }
-                        }
-                    @unknown default:
-                        break
-                    }
+                .task { cloudNotifications.appState = appState }
+                .onChange(of: scenePhase, initial: true) { _, newPhase in
+                    appState.setSyncForeground(newPhase == .active)
+                    if newPhase == .background { cloudNotifications.flushInBackground() }
                 }
         }
+    }
+}
+
+@MainActor
+final class CinemaCloudNotifications: NSObject, UIApplicationDelegate {
+    weak var appState: CinemaAppState?
+    private var backgroundTask = UIBackgroundTaskIdentifier.invalid
+    private var backgroundWork: Task<Void, Never>?
+
+    func flushInBackground() {
+        guard backgroundWork == nil, let appState else { return }
+        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "BeePlayer Sync") { [weak self] in
+            self?.backgroundWork?.cancel()
+            self?.finishBackgroundWork()
+        }
+        backgroundWork = Task { [weak self] in
+            await appState.syncBackground()
+            if !Task.isCancelled { self?.finishBackgroundWork() }
+        }
+    }
+
+    private func finishBackgroundWork() {
+        if backgroundTask != .invalid { UIApplication.shared.endBackgroundTask(backgroundTask) }
+        backgroundTask = .invalid
+        backgroundWork = nil
+    }
+
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        application.registerForRemoteNotifications()
+        return true
+    }
+
+    func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any]) async -> UIBackgroundFetchResult {
+        guard CKNotification(fromRemoteNotificationDictionary: userInfo)?.subscriptionID == CloudKitSyncV2Transport.subscriptionID,
+              let appState else { return .noData }
+        return await appState.syncRemoteNotification() ? .newData : .noData
     }
 }
 
@@ -85,6 +117,7 @@ public struct CinemaRootShellView: View {
                 CinemaPlayerView(request: playback) {
                     appState.activePlayback = nil
                 }
+                .id(playback.id)
                 .transition(.opacity)
                 .zIndex(30)
             }

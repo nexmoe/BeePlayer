@@ -88,7 +88,7 @@ func TestUserOpensAudioWithFolderAndMusicPreferences(t *testing.T) {
 		m.Deps.History, _ = config.OpenHistoryStore("")
 		setBehaviorPref(t, m, config.KeyPauseWhenOpen, true)
 		setBehaviorPref(t, m, config.KeyAutoSwitchToMusicMode, true)
-		setBehaviorPref(t, m, config.KeySubAutoLoadIINA, config.IINAAutoLoadActionDisabled)
+		setBehaviorPref(t, m, config.KeySubtitleMatching, config.SubtitleMatchingDisabled)
 		switched := make(chan string, 4)
 		m.Deps.OnAudioLoaded = func(_ *Core, path string) { switched <- path }
 		first := behaviorTestClip(t, filepath.Join(dir, "Track 1.wav"), "-f", "lavfi", "-i", "sine=d=0.3")

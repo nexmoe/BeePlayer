@@ -1,0 +1,145 @@
+Subject: ao_coreaudio: register hotplug after AudioUnit setup and unwind failed init
+Source: https://github.com/mpv-player/mpv/pull/18383 (issue #18274)
+Upstream author: Dudemanguy
+Revisions: https://github.com/mpv-player/mpv/commit/af067b5ea8e5fe396ebd9d3f895e51a7e75b3c09
+           https://github.com/mpv-player/mpv/commit/c5d391adba7bd024954d0df1e0405f5749f4d4ca
+Base: mpv v0.41.0, audio/out/ao_coreaudio.c (blob 4b4bf1d48c0d634e112eb6fca5b8860d587d432a)
+License: LGPL-2.1-or-later (see the file header and mpv LICENSE.LGPL)
+
+BeePlayer adjustments: clear the AudioUnit after local failure cleanup to avoid
+double disposal in uninit. Roll back only installed listeners on partial failure
+in either init path, guard the registration count and detach before disposal.
+
+--- a/audio/out/ao_coreaudio.c
++++ b/audio/out/ao_coreaudio.c
+@@ -53,6 +53,7 @@
+     dispatch_queue_t queue;
+
+     int hotplug_cb_registration_times;
++    int num_hotplug_listeners;
+ };
+
+ static int64_t ca_get_hardware_latency(struct ao *ao) {
+@@ -141,6 +142,7 @@
+ static void reinit_latency(struct ao *ao);
+ static bool register_hotplug_cb(struct ao *ao);
+ static void unregister_hotplug_cb(struct ao *ao);
++static void uninit(struct ao *ao);
+
+ static bool reinit_device(struct ao *ao) {
+     struct priv *p = ao->priv;
+@@ -167,9 +169,6 @@
+     if (!reinit_device(ao))
+         goto coreaudio_error;
+
+-    if (!register_hotplug_cb(ao))
+-        goto coreaudio_error;
+-
+     if (p->change_physical_format)
+         init_physical_format(ao);
+
+@@ -187,6 +186,9 @@
+     if (!r)
+         goto coreaudio_error;
+
++    if (!register_hotplug_cb(ao))
++        goto coreaudio_error;
++
+     reinit_latency(ao);
+     ao->device_buffer = av_rescale(p->hw_latency_ns, ao->samplerate, 1000000000) * 2;
+
+@@ -196,6 +198,7 @@
+     return CONTROL_OK;
+
+ coreaudio_error:
++    uninit(ao);
+     return CONTROL_ERROR;
+ }
+
+@@ -348,6 +351,7 @@
+ coreaudio_error_component:
+     AudioComponentInstanceDispose(p->audio_unit);
+ coreaudio_error:
++    p->audio_unit = NULL;
+     return false;
+ }
+
+@@ -436,23 +440,27 @@
+ {
+     struct priv *p = ao->priv;
+
+-    dispatch_sync(p->queue, ^{
+-        cancel_and_release_idle_work(p);
+-    });
+-    dispatch_release(p->queue);
++    unregister_hotplug_cb(ao);
+
+-    AudioOutputUnitStop(p->audio_unit);
+-    AudioUnitUninitialize(p->audio_unit);
+-    AudioComponentInstanceDispose(p->audio_unit);
++    if (p->queue) {
++        dispatch_sync(p->queue, ^{
++            cancel_and_release_idle_work(p);
++        });
++        dispatch_release(p->queue);
++    }
+
++    if (p->audio_unit) {
++        AudioOutputUnitStop(p->audio_unit);
++        AudioUnitUninitialize(p->audio_unit);
++        AudioComponentInstanceDispose(p->audio_unit);
++    }
++
+     if (p->original_asbd.mFormatID) {
+         OSStatus err = CA_SET(p->original_asbd_stream,
+                               kAudioStreamPropertyPhysicalFormat,
+                               &p->original_asbd);
+         CHECK_CA_WARN("could not restore physical stream format");
+     }
+-
+-    unregister_hotplug_cb(ao);
+ }
+
+ static OSStatus hotplug_cb(AudioObjectID id, UInt32 naddr,
+@@ -510,25 +518,26 @@
+             char *c1 = mp_tag_str(hotplug_properties[i]);
+             char *c2 = mp_tag_str(err);
+             MP_ERR(ao, "failed to set device listener %s (%s)", c1, c2);
+-            goto coreaudio_error;
++            // Both init() and hotplug_init() can fail partway through.
++            unregister_hotplug_cb(ao);
++            return false;
+         }
++        p->num_hotplug_listeners++;
+     }
+
+     return true;
+-
+-coreaudio_error:
+-    return false;
+ }
+
+ static void unregister_hotplug_cb(struct ao *ao)
+ {
+     struct priv *p = ao->priv;
+
+-    if (--p->hotplug_cb_registration_times)
++    if (!p->hotplug_cb_registration_times || --p->hotplug_cb_registration_times)
+         return;
+
+     OSStatus err = noErr;
+-    for (int i = 0; i < MP_ARRAY_SIZE(hotplug_properties); i++) {
++    while (p->num_hotplug_listeners) {
++        int i = --p->num_hotplug_listeners;
+         AudioObjectPropertyAddress addr = {
+             hotplug_properties[i],
+             kAudioObjectPropertyScopeGlobal,
+@@ -539,7 +548,7 @@
+         if (err != noErr) {
+             char *c1 = mp_tag_str(hotplug_properties[i]);
+             char *c2 = mp_tag_str(err);
+-            MP_ERR(ao, "failed to set device listener %s (%s)", c1, c2);
++            MP_ERR(ao, "failed to remove device listener %s (%s)", c1, c2);
+         }
+     }
+ }

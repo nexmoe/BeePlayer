@@ -10,6 +10,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/subtitle"
+	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
 
 const (
@@ -56,39 +57,40 @@ func (w *SettingsWindow) buildPageSubtitles() *Page {
 				ID:    sectionID(PageSubtitles, "Auto Load"),
 				Title: i18n.T("settings.subtitles.sec.autoLoad"),
 				Items: []*Item{
-					SelectRow(cfg, config.KeySubAutoLoadIINA,
+					SelectRow(cfg, config.KeySubtitleMatching,
 						i18n.T("settings.general.autoLoadLocalSubs"),
 						i18n.T("settings.subtitles.autoLoadDesc"),
 						[]SelectOption{
-							IntOpt(config.IINAAutoLoadActionDisabled, config.IINAAutoLoadActionDisabled.Label()),
-							IntOpt(config.IINAAutoLoadActionMpvFuzzy, config.IINAAutoLoadActionMpvFuzzy.Label()),
-							IntOpt(config.IINAAutoLoadActionIina, config.IINAAutoLoadActionIina.Label()),
+							IntOpt(config.SubtitleMatchingDisabled, config.SubtitleMatchingDisabled.Label()),
+							IntOpt(config.SubtitleMatchingMpvFuzzy, config.SubtitleMatchingMpvFuzzy.Label()),
+							IntOpt(config.SubtitleMatchingBeePlayer, config.SubtitleMatchingBeePlayer.Label()),
 						},
 						"autoload", "local", "match",
 					).WithIcon("subtitles"),
-					ExpandableSection(i18n.T("settings.subtitles.advRules"), i18n.T("settings.subtitles.advRulesDesc"), false, []*Item{
+					ExpandableSection(i18n.T("settings.subtitles.advRules"), "", false, []*Item{
 						StringRow(cfg, config.KeySubAutoLoadPriorityString,
 							i18n.T("settings.subtitles.priorityKeywords"),
-							i18n.T("settings.subtitles.priorityKeywordsDesc"),
+							"",
 							"chs,eng",
 							"priority",
 						),
 						StringRow(cfg, config.KeySubAutoLoadSearchPath,
 							i18n.T("settings.subtitles.searchPaths"),
-							i18n.T("settings.subtitles.searchPathsDesc"),
+							"",
 							"./*",
 							"search path",
 						),
 					}, "auto-load", "search path").WithIcon("sliders"),
-					StringRow(cfg, config.KeySubLang,
+					TextModalRow(cfg, config.KeySubLang,
 						i18n.T("settings.subtitles.preferredLang"),
-						i18n.T("settings.subtitles.preferredLangDesc"),
+						"",
 						"eng,zho,jpn",
+						i18n.T("common.default"),
 						"language", "iso639",
 					).WithIcon("languages"),
 					SelectRow(cfg, config.KeyDefaultEncoding,
 						i18n.T("settings.subtitles.defaultEncoding"),
-						i18n.T("settings.subtitles.defaultEncodingDesc"),
+						"",
 						encOptions,
 						"encoding", "charset", "utf-8", "gbk", "shift-jis",
 					),
@@ -100,12 +102,12 @@ func (w *SettingsWindow) buildPageSubtitles() *Page {
 				Items: []*Item{
 					SwitchRow(cfg, config.KeySubVisible,
 						i18n.T("settings.subtitles.showPrimary"),
-						i18n.T("settings.subtitles.showPrimaryDesc"),
+						"",
 						"visible", "visibility", "show", "primary", "subtitles", "show primary subtitles",
 					).WithIcon("eye"),
 					SwitchRow(cfg, config.KeySecondSubVisible,
 						i18n.T("settings.subtitles.showSecondary"),
-						i18n.T("settings.subtitles.showSecondaryDesc"),
+						"",
 						"visible", "visibility", "secondary", "subtitles", "show secondary subtitles",
 					),
 					subScaleRow(cfg).WithIcon("text"),
@@ -113,19 +115,19 @@ func (w *SettingsWindow) buildPageSubtitles() *Page {
 					CardBreak(),
 					FloatRow(cfg, config.KeySubHdrPeak,
 						i18n.T("settings.subtitles.hdrPeak"),
-						i18n.T("settings.subtitles.hdrPeakDesc"),
+						"",
 						0, 1000, 1, "nits",
 						"hdr", "peak", "brightness", "nits", "text", "subtitles",
 					).WithIcon("sun"),
 					FloatRow(cfg, config.KeyImageSubsHdrPeak,
 						i18n.T("settings.subtitles.imageHdrPeak"),
-						i18n.T("settings.subtitles.imageHdrPeakDesc"),
+						"",
 						0, 1000, 1, "nits",
 						"hdr", "peak", "brightness", "nits", "graphic", "pgs", "vobsub", "bitmap",
 					).WithIcon("sparkles"),
 					SwitchRow(cfg, config.KeyProtectBitmapSubPos,
 						i18n.T("settings.subtitles.protectBitmapPos"),
-						i18n.T("settings.subtitles.protectBitmapPosDesc"),
+						"",
 						"bitmap", "pgs", "vobsub", "position", "protect",
 					).WithIcon("layers"),
 				},
@@ -134,36 +136,39 @@ func (w *SettingsWindow) buildPageSubtitles() *Page {
 				ID:    sectionID(PageSubtitles, "Online Subtitles"),
 				Title: i18n.T("settings.subtitles.sec.online"),
 				Items: []*Item{
-					InlineRow(i18n.T("settings.subtitles.provider"),
-						i18n.T("settings.subtitles.providerDesc"),
-						func(rc *renderCtx) { w.renderOnlineSubtitleProvider(rc) },
-						"opensubtitles", "shooter", "assrt", "online", "provider",
-					).WithIcon("network"),
+					w.onlineSubtitleProviderRow(),
 					SwitchRow(cfg, config.KeyAutoSearchOnlineSub,
 						i18n.T("settings.subtitles.autoSearch"),
-						i18n.T("settings.subtitles.autoSearchDesc"),
+						"",
 						"online", "auto search",
+					).WithNestedWhen(cfg, config.KeyAutoSearchOnlineSub,
+						IntRow(cfg, config.KeyAutoSearchThreshold,
+							i18n.T("settings.subtitles.autoSearchThreshold"),
+							"",
+							0, 360, "min",
+							"online", "threshold",
+						),
 					),
-					IntRow(cfg, config.KeyAutoSearchThreshold,
-						i18n.T("settings.subtitles.autoSearchThreshold"),
-						i18n.T("settings.subtitles.autoSearchThresholdDesc"),
-						0, 360, "min",
-						"online", "threshold",
-					),
-					CustomRow(i18n.T("settings.subtitles.credentials"),
-						i18n.T("settings.subtitles.credentialsDesc"),
-						func(rc *renderCtx) { w.renderSubtitleCredentials(rc) },
-						"opensubtitles", "password", "assrt", "token", "account", "secrets",
-					).WithIcon("save"),
+					ModalEditRow(ModalEditRowOptions{
+						Title:          i18n.T("settings.subtitles.credentials"),
+						Icon:           "save",
+						DialogSubtitle: i18n.T("settings.subtitles.credentialsDesc"),
+						DialogWidth:    480,
+						Keywords:       []string{"opensubtitles", "password", "assrt", "token", "account", "secrets"},
+						RenderBody: func(rc *renderCtx, _ func()) {
+							w.renderSubtitleCredentials(rc)
+						},
+					}),
 				},
 			},
 			{
 				ID:    sectionID(PageSubtitles, "Text Styling"),
 				Title: i18n.T("settings.subtitles.sec.styling"),
 				Items: []*Item{
-					StringRow(cfg, config.KeySubTextFont,
+					TextModalRow(cfg, config.KeySubTextFont,
 						i18n.T("settings.subtitles.fontFamily"),
-						i18n.T("settings.subtitles.fontFamilyDesc"),
+						"",
+						"sans-serif",
 						"sans-serif",
 						"font", "typography",
 					).WithIcon("text"),
@@ -192,10 +197,11 @@ func (w *SettingsWindow) buildPageSubtitles() *Page {
 						0, 20, 0.5, "px",
 						"border", "outline",
 					),
-					StringRow(cfg, config.KeySubBorderColorString,
+					TextModalRow(cfg, config.KeySubBorderColorString,
 						i18n.T("settings.subtitles.borderColor"),
 						"",
 						"0.0/0.0/0.0/1.0",
+						i18n.T("common.default"),
 						"border", "background", "color",
 					),
 					FloatRow(cfg, config.KeySubShadowSize,
@@ -204,13 +210,14 @@ func (w *SettingsWindow) buildPageSubtitles() *Page {
 						0, 20, 0.5, "px",
 						"shadow",
 					),
-					StringRow(cfg, config.KeySubShadowColorString,
+					TextModalRow(cfg, config.KeySubShadowColorString,
 						i18n.T("settings.subtitles.shadowColor"),
 						"",
 						"0.0/0.0/0.0/0.5",
+						i18n.T("common.default"),
 						"shadow", "color",
 					),
-					ExpandableSection(i18n.T("settings.subtitles.blurSpacing"), i18n.T("settings.subtitles.blurSpacingDesc"), false, []*Item{
+					ExpandableSection(i18n.T("settings.subtitles.blurSpacing"), "", false, []*Item{
 						FloatRow(cfg, config.KeySubBlur, i18n.T("settings.subtitles.blur"), "", 0, 20, 0.5, "", "blur"),
 						FloatRow(cfg, config.KeySubSpacing, i18n.T("settings.subtitles.spacing"), "", -10, 10, 0.5, "", "spacing"),
 					}, "blur", "spacing"),
@@ -295,39 +302,9 @@ func subScaleRow(cfg *config.Store) *Item {
 			func(v float64) { _ = cfg.Set(config.KeySubScale, clampRoundSubScale(v)) },
 		)
 
-		ui.Column().Style(
-			s.Width(s.Fill),
-			s.Padding(12, settingsCardPadX),
-			s.Gap(10),
-			s.Dynamic(func() s.Attr {
-				sc := rc.sc()
-				if rc.isHighlighted(title, config.KeySubScale) {
-					return s.Background(sc.brand.Alpha(0.12))
-				}
-				return s.Attr{}
-			}),
-		).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(settingsCardIconGap)).Children(func() {
-				if it.Icon != "" || rc.iconColumn {
-					renderCardIconSlot(rc, it.Icon, title)
-				}
-				ui.Column().Role(ui.RoleNone).Label("Row Text " + title).Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-					ui.Text(title).Style(s.FontSize(13), s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
-						return s.TextColor(rc.sc().textPrimary)
-					}))
-					ui.Text(desc).Style(s.FontSize(11.5), s.LineHeight(1.4), s.Dynamic(func() s.Attr {
-						return s.TextColor(rc.sc().textSecondary)
-					}))
-				})
-			})
-
-			bodyPadLeft := float32(0)
-			if !rc.isCompact() && (it.Icon != "" || rc.iconColumn) {
-				bodyPadLeft = settingsCardIconBoxSize + settingsCardIconGap
-			}
+		renderSettingsBlock(rc, it, func(rc *renderCtx) {
 			scaleRowStyle := []s.Attr{
 				s.Width(s.Fill),
-				s.Padding(0, 0, 0, bodyPadLeft),
 				s.Align(s.Center),
 				s.Gap(8),
 			}
@@ -377,39 +354,9 @@ func subDelayRow(cfg *config.Store) *Item {
 			func(v float64) { _ = cfg.Set(config.KeySubDelay, clampRoundDelay(v)) },
 		)
 
-		ui.Column().Style(
-			s.Width(s.Fill),
-			s.Padding(12, settingsCardPadX),
-			s.Gap(10),
-			s.Dynamic(func() s.Attr {
-				sc := rc.sc()
-				if rc.isHighlighted(title, config.KeySubDelay) {
-					return s.Background(sc.brand.Alpha(0.12))
-				}
-				return s.Attr{}
-			}),
-		).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(settingsCardIconGap)).Children(func() {
-				if it.Icon != "" || rc.iconColumn {
-					renderCardIconSlot(rc, it.Icon, title)
-				}
-				ui.Column().Role(ui.RoleNone).Label("Row Text " + title).Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-					ui.Text(title).Style(s.FontSize(13), s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
-						return s.TextColor(rc.sc().textPrimary)
-					}))
-					ui.Text(desc).Style(s.FontSize(11.5), s.LineHeight(1.4), s.Dynamic(func() s.Attr {
-						return s.TextColor(rc.sc().textSecondary)
-					}))
-				})
-			})
-
-			bodyPadLeft := float32(0)
-			if !rc.isCompact() && (it.Icon != "" || rc.iconColumn) {
-				bodyPadLeft = settingsCardIconBoxSize + settingsCardIconGap
-			}
+		renderSettingsBlock(rc, it, func(rc *renderCtx) {
 			delayRowStyle := []s.Attr{
 				s.Width(s.Fill),
-				s.Padding(0, 0, 0, bodyPadLeft),
 				s.Align(s.Center),
 				s.Gap(8),
 			}
@@ -458,39 +405,92 @@ func subTextColorRow(cfg *config.Store) *Item {
 	title := i18n.T("settings.subtitles.textColor")
 	desc := i18n.T("settings.subtitles.textColorDesc")
 	it := &Item{
-		Title:       title,
-		Description: desc,
-		Keywords:    []string{"color", "text color", "swatch", "white", "yellow", "cyan", "green"},
-		PrefKey:     config.KeySubTextColorString,
+		Title:    title,
+		Keywords: []string{"color", "text color", "swatch", "white", "yellow", "cyan", "green"},
+		PrefKey:  config.KeySubTextColorString,
 	}
 	it.Render = func(rc *renderCtx) {
 		colorSig := bindPref(cfg, config.KeySubTextColorString,
 			func() string { return cfg.String(config.KeySubTextColorString) },
 			func(v string) { _ = cfg.Set(config.KeySubTextColorString, v) },
 		)
+		open := ui.NewSignal(false)
+		draft := ui.NewSignal(colorSig.Peek())
+		closeDialog := func() { open.Set(false) }
+		saveColor := func() {
+			colorSig.Set(strings.TrimSpace(draft.Peek()))
+			closeDialog()
+		}
 
 		ui.Column().Style(s.Width(s.Fill)).Children(func() {
-			renderRowShell(rc, it.Icon, title, desc, config.KeySubTextColorString, func() {
-				inp := ui.TextInput(colorSig).
-					Placeholder("1.0/1.0/1.0/1.0").
-					Label(title)
-				if rc.isCompact() {
-					inp.Style(s.Width(s.Fill), s.MinWidth(0), s.FontFeatures("tnum"), kubaiInputStyle(rc.sc))
-				} else {
-					inp.Style(s.Width(220), s.FontFeatures("tnum"), kubaiInputStyle(rc.sc))
-				}
-				if rc.disabled != nil {
-					inp.Disabled(rc.disabled)
-				}
+			padX := rc.cardPadX()
+			leftPad := settingsRowLeftPad(rc)
+			rowBtn := ui.ButtonBase().
+				FocusRing(false).
+				Label(title).
+				OnClick(func() {
+					draft.Set(colorSig.Peek())
+					open.Set(true)
+				}).
+				Style(
+					s.Width(s.Fill),
+					s.Direction(s.Horizontal),
+					s.Align(s.Center),
+					s.Gap(rc.rowIconGap()),
+					s.Cursor(s.CursorPointer),
+					ui.Animate(settingsRowTransition),
+					s.Dynamic(func() s.Attr {
+						sc := rc.sc()
+						attrs := []s.Attr{
+							s.MinHeight(rc.rowMinHeight()),
+							s.Padding(rc.rowPadY(), padX, rc.rowPadY(), leftPad),
+							s.Background(s.Transparent),
+						}
+						if rc.isHighlighted(title, config.KeySubTextColorString) {
+							attrs = append(attrs, s.Background(sc.brand.Alpha(0.12)))
+						} else {
+							attrs = append(attrs, s.Hover(s.Background(rc.rowHoverBg(sc))))
+						}
+						return s.Of(attrs...)
+					}),
+				)
+			if rc.disabled != nil {
+				rowBtn.Disabled(rc.disabled)
+			}
+			rowBtn.Children(func() {
+				renderSettingsRowLabel(rc, it.Icon, title, nil)
+				ui.Row().Style(s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
+					ui.Text(func() string {
+						if v := strings.TrimSpace(colorSig.Get()); v != "" {
+							return v
+						}
+						return i18n.T("common.default")
+					}).
+						Role(ui.RoleNone).
+						Style(
+							s.FontSize(12.5),
+							s.FontFeatures("tnum"),
+							s.MaxWidth(132),
+							s.SingleLine(true),
+							s.Ellipsis("…"),
+							s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
+						)
+					ui.Box().
+						Role(ui.RoleNone).
+						Style(s.Width(16), s.Height(16), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).
+						Children(func() {
+							kubaiLineIconView("chevron-right", 14, 1.85, kubaiSubtleIconColor)
+						})
+				})
 			})
 
-			leftPad := rc.nestedLeftInset()
+			swatchLeftPad := rc.nestedLeftInset()
 			if rc.isCompact() {
-				leftPad = settingsCardPadX
+				swatchLeftPad = rc.cardPadX()
 			}
 			ui.Row().Style(
 				s.Width(s.Fill),
-				s.Padding(0, settingsCardPadX, 12, leftPad),
+				s.Padding(0, rc.cardPadX(), 12, swatchLeftPad),
 				s.Align(s.Center),
 				s.Gap(8),
 				s.Wrap(true),
@@ -553,49 +553,78 @@ func subTextColorRow(cfg *config.Store) *Item {
 				}
 			})
 		})
+
+		studio.ModalDialog(open, rc.studioColors, studio.DialogOptions{
+			Label:      title + " Dialog",
+			Title:      title,
+			Subtitle:   desc,
+			ShowClose:  true,
+			CloseLabel: i18n.T("common.close"),
+			OnClose:    closeDialog,
+			Width:      420,
+			Body: func() {
+				inp := studio.TextInput(draft, rc.studioColors).
+					Placeholder("1.0/1.0/1.0/1.0").
+					OnSubmit(saveColor)
+				inp.Label(title)
+				inp.Style(s.Width(s.Fill), s.FontFeatures("tnum"))
+				if rc.disabled != nil {
+					inp.Disabled(rc.disabled)
+				}
+			},
+			Footer: func() {
+				studio.Button(i18n.T("common.cancel"), studio.ButtonSecondary, rc.studioColors, closeDialog)
+				studio.Button(i18n.T("common.save"), studio.ButtonPrimary, rc.studioColors, saveColor)
+			},
+		})
 	}
 	return it
 }
 
-func (w *SettingsWindow) renderOnlineSubtitleProvider(rc *renderCtx) {
-	cfg := w.deps.Config
-	provSig := bindPref(cfg, config.KeyOnlineSubProvider,
-		func() string {
-			v := cfg.String(config.KeyOnlineSubProvider)
-			if v == "" {
-				return subtitle.OpenSubID
-			}
-			return v
-		},
-		func(v string) { _ = cfg.Set(config.KeyOnlineSubProvider, v) },
-	)
+func (w *SettingsWindow) onlineSubtitleProviderRow() *Item {
+	title := i18n.T("settings.subtitles.provider")
+	it := &Item{
+		Title:    title,
+		Icon:     "network",
+		Keywords: []string{"opensubtitles", "shooter", "assrt", "online", "provider"},
+		PrefKey:  config.KeyOnlineSubProvider,
+	}
+	it.Render = func(rc *renderCtx) {
+		cfg := w.deps.Config
+		provSig := bindPref(cfg, config.KeyOnlineSubProvider,
+			func() string {
+				v := cfg.String(config.KeyOnlineSubProvider)
+				if v == "" {
+					return subtitle.OpenSubID
+				}
+				return v
+			},
+			func(v string) { _ = cfg.Set(config.KeyOnlineSubProvider, v) },
+		)
 
-	ids := []string{subtitle.OpenSubID, subtitle.ShooterID, subtitle.AssrtID}
-	names := map[string]string{
-		subtitle.OpenSubID: "OpenSubtitles",
-		subtitle.ShooterID: "Shooter",
-		subtitle.AssrtID:   "Assrt",
-	}
-	if w.deps.Subtitles != nil {
-		for _, p := range w.deps.Subtitles.Providers() {
-			if _, ok := names[p.ID()]; !ok {
-				ids = append(ids, p.ID())
+		ids := []string{subtitle.OpenSubID, subtitle.ShooterID, subtitle.AssrtID}
+		names := map[string]string{
+			subtitle.OpenSubID: "OpenSubtitles",
+			subtitle.ShooterID: "Shooter",
+			subtitle.AssrtID:   "Assrt",
+		}
+		if w.deps.Subtitles != nil {
+			for _, p := range w.deps.Subtitles.Providers() {
+				if _, ok := names[p.ID()]; !ok {
+					ids = append(ids, p.ID())
+				}
+				names[p.ID()] = p.Name()
 			}
-			names[p.ID()] = p.Name()
 		}
-	}
 
-	sel := settingsSelectNamed(rc, provSig, ids, func(id string) string {
-		if n, ok := names[id]; ok {
-			return n
-		}
-		return id
-	}).Label(i18n.T("settings.subtitles.provider"))
-	if rc.isCompact() {
-		sel.Style(s.Width(s.Fill), s.MinWidth(0))
-	} else {
-		sel.Style(s.MinWidth(176), s.MaxWidth(240))
+		renderSelectOrDrawerRow(rc, it.Icon, title, "", config.KeyOnlineSubProvider, provSig, ids, func(id string) string {
+			if n, ok := names[id]; ok {
+				return n
+			}
+			return id
+		}, 176, 240)
 	}
+	return it
 }
 
 func (w *SettingsWindow) renderSubtitleCredentials(rc *renderCtx) {
@@ -627,8 +656,8 @@ func (w *SettingsWindow) renderSubtitleCredentials(rc *renderCtx) {
 					return s.TextColor(rc.sc().textSecondary)
 				}))
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
-					ui.TextInput(userSig).Placeholder(i18n.T("win.openURL.username")).Label("OpenSubtitles " + i18n.T("win.openURL.username")).Style(s.Grow(1), s.MinWidth(110), kubaiInputStyle(rc.sc))
-					ui.TextInput(passSig).Password(true).Placeholder(i18n.T("win.openURL.password")).Label("OpenSubtitles " + i18n.T("win.openURL.password")).Style(s.Grow(1), s.MinWidth(110), kubaiInputStyle(rc.sc))
+					ui.TextInput(userSig).Placeholder(i18n.T("win.openURL.username")).Label("OpenSubtitles "+i18n.T("win.openURL.username")).Style(s.Grow(1), s.MinWidth(110), kubaiInputStyle(rc.sc))
+					ui.TextInput(passSig).Password(true).Placeholder(i18n.T("win.openURL.password")).Label("OpenSubtitles "+i18n.T("win.openURL.password")).Style(s.Grow(1), s.MinWidth(110), kubaiInputStyle(rc.sc))
 					ui.Button(i18n.T("common.save")).Label("Save OpenSubtitles Credentials").Style(kubaiSecondaryBtnStyle(rc.sc), s.NoShrink(true)).OnClick(func() {
 						if err := secrets.Set(secretKeyOpenSubPassword, []byte(passSig.Peek())); err != nil {
 							statusSig.Set(i18n.Tf("settings.subtitles.errSavePass", map[string]any{"err": err.Error()}))
@@ -659,8 +688,8 @@ func (w *SettingsWindow) renderSubtitleCredentials(rc *renderCtx) {
 				ui.Text(i18n.T("settings.subtitles.openSubAccount")).Style(s.Width(148), s.NoShrink(true), s.FontSize(12), s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
 					return s.TextColor(rc.sc().textSecondary)
 				}))
-				ui.TextInput(userSig).Placeholder(i18n.T("win.openURL.username")).Label("OpenSubtitles " + i18n.T("win.openURL.username")).Style(s.Grow(1), kubaiInputStyle(rc.sc))
-				ui.TextInput(passSig).Password(true).Placeholder(i18n.T("win.openURL.password")).Label("OpenSubtitles " + i18n.T("win.openURL.password")).Style(s.Grow(1), kubaiInputStyle(rc.sc))
+				ui.TextInput(userSig).Placeholder(i18n.T("win.openURL.username")).Label("OpenSubtitles "+i18n.T("win.openURL.username")).Style(s.Grow(1), kubaiInputStyle(rc.sc))
+				ui.TextInput(passSig).Password(true).Placeholder(i18n.T("win.openURL.password")).Label("OpenSubtitles "+i18n.T("win.openURL.password")).Style(s.Grow(1), kubaiInputStyle(rc.sc))
 				ui.Button(i18n.T("common.save")).Label("Save OpenSubtitles Credentials").Style(kubaiSecondaryBtnStyle(rc.sc)).OnClick(func() {
 					if err := secrets.Set(secretKeyOpenSubPassword, []byte(passSig.Peek())); err != nil {
 						statusSig.Set(i18n.Tf("settings.subtitles.errSavePass", map[string]any{"err": err.Error()}))

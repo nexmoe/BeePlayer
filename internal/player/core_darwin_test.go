@@ -259,7 +259,7 @@ func TestUserCanControlPlayerWithKeysAndGestures(t *testing.T) {
 		t.Fatal(err)
 	}
 	keys := keybind.NewManager(t.TempDir())
-	if err = keys.Save("Custom", keybind.ParseInputConf("#@iina x ab-loop\ny set speed 1.5\n")); err != nil {
+	if err = keys.Save("Custom", keybind.ParseInputConf("#@beeplayer x ab-loop\ny set speed 1.5\n")); err != nil {
 		t.Fatal(err)
 	}
 	m := NewManager(ManagerDeps{Config: prefs, Keybinds: keys, NewMPV: func() *mpv.Controller { return mpv.NewNativeController(lib) }})
@@ -269,7 +269,7 @@ func TestUserCanControlPlayerWithKeysAndGestures(t *testing.T) {
 	}
 	defer m.ShutdownAll(5 * time.Second)
 	c.Info.Update(func(s *Snapshot) { s.Position = 0 })
-	// When a user triggers the IINA binding three times and a raw mpv binding.
+	// When a user triggers an app binding three times and a raw mpv binding.
 	if !c.HandleKeyEvent("x") || c.Info.Snapshot().LoopStatus != model.LoopASet || c.Info.Snapshot().ABLoopA != 0.000001 {
 		t.Fatal("A point not set")
 	}

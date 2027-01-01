@@ -13,6 +13,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/ffmpeg"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
+	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
@@ -329,6 +330,11 @@ type Controller struct {
 	// buttons live in the header above rather than intruding into the tab bar).
 	belowHeader atomic.Bool
 
+	// Optional mobile overlay mode provider (returns true on embedded mobile/iOS/Android
+	// players where the sidebar always runs as a SafeArea-aware right overlay drawer).
+	mobileOverlayMu sync.RWMutex
+	mobileOverlayFn func() bool
+
 	// Optional callbacks for retired sidebar tabs.
 	subReqMu             sync.RWMutex
 	onSubtitlesRequested func()
@@ -504,6 +510,51 @@ func (c *Controller) invokeVideoRequested() {
 // window header bar so its top tab bar does not reserve OS window-button insets.
 func (c *Controller) SetBelowWindowHeader(below bool) {
 	c.belowHeader.Store(below)
+}
+
+// SetMobileOverlayFunc configures a reactive predicate reporting whether the sidebar
+// is hosted inside a mobile touch player (forcing overlay drawer mode with SafeArea insets).
+func (c *Controller) SetMobileOverlayFunc(fn func() bool) {
+	c.mobileOverlayMu.Lock()
+	c.mobileOverlayFn = fn
+	c.mobileOverlayMu.Unlock()
+}
+
+func (c *Controller) isMobileOverlayTracked() bool {
+	c.mobileOverlayMu.RLock()
+	fn := c.mobileOverlayFn
+	c.mobileOverlayMu.RUnlock()
+	if fn != nil {
+		return fn()
+	}
+	return platform.IsMobile()
+}
+
+func (c *Controller) isMobileOverlayPeek() bool {
+	c.mobileOverlayMu.RLock()
+	fn := c.mobileOverlayFn
+	c.mobileOverlayMu.RUnlock()
+	if fn != nil {
+		return ui.Untrack(fn)
+	}
+	return platform.IsMobile()
+}
+
+// ComputeMobileOverlaySidebarWidth computes the clamped right-drawer width for
+// mobile touch players: min(360, winW * 0.84) in portrait and min(360, winW * 0.46) in landscape.
+func ComputeMobileOverlaySidebarWidth(winW, winH float32) float32 {
+	if winW <= 0 {
+		return 360
+	}
+	ratio := float32(0.84)
+	if winW > winH && winH > 0 {
+		ratio = 0.46
+	}
+	w := min(float32(360), winW*ratio)
+	if w > winW {
+		return winW
+	}
+	return w
 }
 
 // SetCollapsedEdgeHover updates whether the pointer is hovering near the right edge
@@ -840,6 +891,13 @@ func clampSidebarWidth(w, windowWidth float32) float32 {
 // viewports where the host window could not widen, while preserving the user's
 // stored trailingWidth preference so the panel recovers automatically once the
 // window widens.
+func (c *Controller) resolvedPanelWidthForSize(preferred float32, sz ui.Size, mobileOverlay bool) float32 {
+	if mobileOverlay && sz.Width > 0 {
+		return ComputeMobileOverlaySidebarWidth(sz.Width, sz.Height)
+	}
+	return c.resolvedPanelWidth(preferred, sz.Width)
+}
+
 func (c *Controller) resolvedPanelWidth(preferred, windowWidth float32) float32 {
 	if windowWidth > 0 && windowWidth < SidebarOverlayBreakpoint {
 		p := preferred
@@ -1131,12 +1189,16 @@ func (c *Controller) renderTrailingPanel() {
 	winSize := ctx.Size()
 	titleBar := ctx.TitleBar()
 	safeArea := ctx.SafeArea()
+	isMobileOverlay := ui.NewMemo(c.isMobileOverlayTracked)
 	isOverlay := ui.NewMemo(func() bool {
+		if isMobileOverlay.Get() {
+			return true
+		}
 		w := winSize.Get().Width
 		return w > 0 && w < SidebarOverlayBreakpoint
 	})
 
-	initWidth := c.resolvedPanelWidth(c.trailingWidth.Peek(), winSize.Peek().Width)
+	initWidth := c.resolvedPanelWidthForSize(c.trailingWidth.Peek(), winSize.Peek(), c.isMobileOverlayPeek())
 	initSlot := float32(0)
 	if c.trailingGroup.Peek() != GroupNone {
 		initSlot = initWidth
@@ -1229,10 +1291,13 @@ func (c *Controller) renderTrailingPanel() {
 			}
 		}
 		if open {
+			mobileOv := c.isMobileOverlayPeek()
 			if plan.TargetSidebarWidth <= 0 {
-				plan.TargetSidebarWidth = c.resolvedPanelWidth(c.trailingWidth.Peek(), winSize.Peek().Width)
+				plan.TargetSidebarWidth = c.resolvedPanelWidthForSize(c.trailingWidth.Peek(), winSize.Peek(), mobileOv)
 			} else if plan.PinnedVideoWidth == 0 {
-				if ww := winSize.Peek().Width; ww > 0 && ww < SidebarOverlayBreakpoint && plan.TargetSidebarWidth > ww {
+				if mobileOv {
+					plan.TargetSidebarWidth = c.resolvedPanelWidthForSize(c.trailingWidth.Peek(), winSize.Peek(), true)
+				} else if ww := winSize.Peek().Width; ww > 0 && ww < SidebarOverlayBreakpoint && plan.TargetSidebarWidth > ww {
 					plan.TargetSidebarWidth = ww
 				}
 			}
@@ -1247,7 +1312,7 @@ func (c *Controller) renderTrailingPanel() {
 				visible := slotWidth.Peek()
 				animWidth.Jump(visible)
 				if open {
-					panelWidth.Set(c.resolvedPanelWidth(c.trailingWidth.Peek(), winSize.Peek().Width))
+					panelWidth.Set(c.resolvedPanelWidthForSize(c.trailingWidth.Peek(), winSize.Peek(), c.isMobileOverlayPeek()))
 					finish(true, false)
 					setSlot(panelWidth.Peek(), sidebarOpenWidthAnim)
 				} else {
@@ -1300,7 +1365,7 @@ func (c *Controller) renderTrailingPanel() {
 	})
 
 	ui.Watch(func() float32 {
-		return c.resolvedPanelWidth(c.trailingWidth.Get(), winSize.Get().Width)
+		return c.resolvedPanelWidthForSize(c.trailingWidth.Get(), winSize.Get(), isMobileOverlay.Get())
 	}, func(width, _ float32) {
 		if c.trailingGroup.Peek() == GroupNone || pinnedVideo.Peek() != 0 || width == panelWidth.Peek() {
 			return
@@ -1351,12 +1416,19 @@ func (c *Controller) renderTrailingPanel() {
 											Style(
 												s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0), s.Align(s.Stretch),
 												s.Dynamic(func() s.Attr {
-													bottomSafe := max(float32(0), safeArea.Get().Bottom)
+													safe := safeArea.Get()
+													topSafe := float32(0)
+													rightSafe := float32(0)
+													bottomSafe := max(float32(0), safe.Bottom)
+													if isMobileOverlay.Get() {
+														topSafe = max(float32(0), safe.Top)
+														rightSafe = max(float32(0), safe.Right)
+													}
 													leftBorder := float32(1)
 													if isOverlay.Get() && panelWidth.Get() >= winSize.Get().Width-1 {
 														leftBorder = 0
 													}
-													return s.Padding(0, 0, bottomSafe, leftBorder)
+													return s.Padding(topSafe, rightSafe, bottomSafe, leftBorder)
 												}),
 											).
 											Children(func() {
@@ -1838,12 +1910,12 @@ func (c *Controller) renderTopTabBar(titleBar ui.Reader[ui.TitleBar], panelWidth
 			}
 		})
 
-		// Sync active playback URL changes to the Agent workspace (no-op while lazy).
+		// Sync active playback media identity changes to the Agent workspace (no-op while lazy).
 		ui.Watch(func() string {
-			return c.snap.Get().CurrentURL
-		}, func(url, _ string) {
+			return agent.MediaKeyForSnapshot(c.snap.Get())
+		}, func(key, _ string) {
 			if c.agentShell != nil {
-				c.agentShell.onMediaURLChanged(url)
+				c.agentShell.onMediaKeyChanged(key)
 			}
 		})
 

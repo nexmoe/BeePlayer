@@ -525,38 +525,69 @@ func (w *SettingsWindow) buildPageLibrary() *Page {
 			ID:    sectionID(PageLibrary, "Metadata Scraping"),
 			Title: i18n.T("settings.library.sec.metadata"),
 			Items: []*Item{
-				CustomRow(
-					i18n.T("settings.network.tmdbApiKey"),
-					i18n.T("settings.network.tmdbApiKeyDesc"),
-					func(rc *renderCtx) { w.renderTMDBKeyControl(rc) },
-					"tmdb", "api key", "test", "metadata", "scraper", "poster", "secrets", "keychain",
-				).WithIcon("sparkles"),
-				StringRow(cfg, config.KeyTmdbMirrorURL,
+				ModalEditRow(ModalEditRowOptions{
+					Title:          i18n.T("settings.network.tmdbApiKey"),
+					Icon:           "sparkles",
+					DialogSubtitle: i18n.T("settings.network.tmdbApiKeyDesc"),
+					DialogWidth:    480,
+					Keywords:       []string{"tmdb", "api key", "test", "metadata", "scraper", "poster", "secrets", "keychain"},
+					Summary: func() string {
+						w.libraryState.EnsureTMDBKeyLoaded()
+						if strings.TrimSpace(w.libraryState.tmdbKey.Get()) != "" {
+							return i18n.T("common.configured")
+						}
+						return i18n.T("common.notConfigured")
+					},
+					OnOpen: func() {
+						w.libraryState.EnsureTMDBKeyLoaded()
+					},
+					RenderBody: func(rc *renderCtx, _ func()) {
+						w.renderTMDBKeyControl(rc)
+					},
+				}),
+				TextModalRow(cfg, config.KeyTmdbMirrorURL,
 					i18n.T("settings.network.tmdbMirror"),
-					i18n.T("settings.network.tmdbMirrorDesc"),
+					"",
 					"https://api.themoviedb.org/3",
+					i18n.T("common.default"),
 					"tmdb", "mirror", "proxy", "metadata", "scraper",
 				).WithIcon("globe"),
-				StringRow(cfg, config.KeyTmdbImageMirrorURL,
+				TextModalRow(cfg, config.KeyTmdbImageMirrorURL,
 					i18n.T("settings.network.tmdbImageMirror"),
-					i18n.T("settings.network.tmdbImageMirrorDesc"),
+					"",
 					"https://image.tmdb.org/t/p",
+					i18n.T("common.default"),
 					"tmdb", "image", "poster", "mirror", "proxy", "metadata", "scraper",
 				).WithIcon("appearance"),
 
 				CardBreak(),
 
 				// Card 2: OMDb (IMDb / Rotten Tomatoes / Metacritic ratings & rematch)
-				CustomRow(
-					i18n.T("settings.library.omdbApiKey"),
-					i18n.T("settings.library.omdbApiKeyDesc"),
-					func(rc *renderCtx) { w.renderOMDbKeyControl(rc) },
-					"omdb", "imdb", "rotten tomatoes", "metacritic", "rating", "api key", "metadata", "scraper", "keychain",
-				).WithIcon("star"),
-				StringRow(cfg, config.KeyOmdbMirrorURL,
+				ModalEditRow(ModalEditRowOptions{
+					Title:          i18n.T("settings.library.omdbApiKey"),
+					Icon:           "star",
+					DialogSubtitle: i18n.T("settings.library.omdbApiKeyDesc"),
+					DialogWidth:    480,
+					Keywords:       []string{"omdb", "imdb", "rotten tomatoes", "metacritic", "rating", "api key", "metadata", "scraper", "keychain"},
+					Summary: func() string {
+						w.libraryState.EnsureOMDbKeyLoaded()
+						if strings.TrimSpace(w.libraryState.omdbKey.Get()) != "" {
+							return i18n.T("common.configured")
+						}
+						return i18n.T("common.notConfigured")
+					},
+					OnOpen: func() {
+						w.libraryState.EnsureOMDbKeyLoaded()
+					},
+					RenderBody: func(rc *renderCtx, _ func()) {
+						w.renderOMDbKeyControl(rc)
+					},
+				}),
+				TextModalRow(cfg, config.KeyOmdbMirrorURL,
 					i18n.T("settings.library.omdbMirror"),
-					i18n.T("settings.library.omdbMirrorDesc"),
+					"",
 					"https://www.omdbapi.com",
+					i18n.T("common.default"),
 					"omdb", "imdb", "mirror", "proxy", "metadata", "scraper",
 				).WithIcon("globe"),
 
@@ -565,36 +596,38 @@ func (w *SettingsWindow) buildPageLibrary() *Page {
 				// Card 3: Built-in Zero-Key Scrapers + Active Summary + Scrape Pending
 				SwitchRow(cfg, config.KeyScraperDoubanEnabled,
 					i18n.T("settings.library.scraperDouban"),
-					i18n.T("settings.library.scraperDoubanDesc"),
+					"",
 					"douban", "豆瓣", "rating", "评分", "scraper", "metadata", "zero-key",
 				).WithIcon("star").WithNestedWhen(cfg, config.KeyScraperDoubanEnabled,
-					StringRow(cfg, config.KeyDoubanMirrorURL,
+					TextModalRow(cfg, config.KeyDoubanMirrorURL,
 						i18n.T("settings.library.doubanMirror"),
-						i18n.T("settings.library.doubanMirrorDesc"),
+						"",
 						"https://m.douban.com/rexxar",
+						i18n.T("common.default"),
 						"douban", "豆瓣", "mirror", "proxy", "url", "scraper",
 					),
 				),
 				SwitchRow(cfg, config.KeyScraperBangumiEnabled,
 					i18n.T("settings.library.scraperBangumi"),
-					i18n.T("settings.library.scraperBangumiDesc"),
+					"",
 					"bangumi", "anime", "scraper", "metadata", "zero-key",
 				).WithIcon("sparkles").WithNestedWhen(cfg, config.KeyScraperBangumiEnabled,
-					StringRow(cfg, config.KeyBangumiMirrorURL,
+					TextModalRow(cfg, config.KeyBangumiMirrorURL,
 						i18n.T("settings.library.bangumiMirror"),
-						i18n.T("settings.library.bangumiMirrorDesc"),
+						"",
 						"https://api.bgm.tv",
+						i18n.T("common.default"),
 						"bangumi", "mirror", "proxy", "url", "scraper",
 					),
 				),
 				SwitchRow(cfg, config.KeyScraperTVmazeEnabled,
 					i18n.T("settings.library.scraperTVmaze"),
-					i18n.T("settings.library.scraperTVmazeDesc"),
+					"",
 					"tvmaze", "tv", "series", "episodes", "scraper", "metadata", "zero-key",
 				).WithIcon("video"),
 				SwitchRow(cfg, config.KeyScraperITunesEnabled,
 					i18n.T("settings.library.scraperITunes"),
-					i18n.T("settings.library.scraperITunesDesc"),
+					"",
 					"apple tv", "itunes", "movies", "scraper", "metadata", "zero-key",
 				).WithIcon("star"),
 				w.buildScrapersSummaryItem(),
@@ -608,11 +641,10 @@ func (w *SettingsWindow) buildPageLibrary() *Page {
 		},
 	}
 	sections = append(sections, w.buildDownloadsSections()...)
-	sections = append(sections, w.buildSyncSections()...)
 
 	return &Page{
 		ID:              PageLibrary,
-		Title:           i18n.T("settings.library.mergedTitle"),
+		Title:           i18n.T("settings.library.title"),
 		Icon:            "library",
 		ShowSubSections: false,
 		Sections:        sections,
@@ -841,7 +873,7 @@ func (w *SettingsWindow) renderTMDBKeyControl(rc *renderCtx) {
 			ui.TextInput(ls.tmdbKey).
 				Password(true).
 				Placeholder(i18n.T("settings.network.tmdbApiKeyPlaceholder")).
-				Label(i18n.T("settings.network.tmdbApiKey")).
+				Label(i18n.T("settings.network.tmdbApiKey") + " Input").
 				Style(s.Grow(1), s.MinWidth(tmdbInpMinW), kubaiInputStyle(rc.sc))
 
 			ui.Button(func() string {

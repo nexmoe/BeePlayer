@@ -27,7 +27,7 @@ type mobileSession struct {
 
 func validMobileTab(nav string) bool {
 	switch nav {
-	case welcome.NavHome, welcome.NavAllMedia, welcome.NavSources, welcome.NavDownloads, welcome.NavSettings, welcome.NavAbout:
+	case welcome.NavHome, welcome.NavAllMedia, welcome.NavSources, welcome.NavMe, welcome.NavSettings, welcome.NavAbout:
 		return true
 	}
 	return false

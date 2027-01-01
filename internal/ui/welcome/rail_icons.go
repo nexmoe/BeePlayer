@@ -30,6 +30,15 @@ func makeKubaiLineRailPair(ic *line.Icon) railIconPair {
 	}
 }
 
+func makeUserRailPair() railIconPair {
+	const headPath = "M8 7.5A4 4 0 1 1 16 7.5A4 4 0 1 1 8 7.5Z"
+	const bodyPath = "M4.5 19.2C4.5 16.3 7.5 14.5 12 14.5C16.5 14.5 19.5 16.3 19.5 19.2C19.5 20.1 18.8 20.75 17.8 20.75L6.2 20.75C5.2 20.75 4.5 20.1 4.5 19.2Z"
+	return railIconPair{
+		inactive: ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="` + headPath + `"/><path d="` + bodyPath + `"/></svg>`)),
+		active:   ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="` + headPath + `"/><path d="` + bodyPath + `"/></svg>`)),
+	}
+}
+
 func initRailIcons() {
 	railIconOnce.Do(func() {
 		railIconPairs = map[string]railIconPair{
@@ -37,6 +46,7 @@ func initRailIcons() {
 			NavRecents:   makeKubaiLineRailPair(line.Clock()),
 			NavAllMedia:  makeKubaiLineRailPair(line.LayoutGrid()),
 			NavSources:   makeKubaiLineRailPair(line.Folder()),
+			NavMe:        makeUserRailPair(),
 			NavDownloads: makeKubaiLineRailPair(line.Download()),
 			"search":     makeKubaiLineRailPair(line.Search()),
 			"studio":     makeKubaiLineRailPair(line.Film()),

@@ -64,7 +64,10 @@ func FilterPlaylistItems(items []model.PlaylistItem, query string) []PlaylistEnt
 		occ := seen[it.Filename]
 		seen[it.Filename] = occ + 1
 		name := playlistDisplayTitle(it)
-		if q == "" || strings.Contains(strings.ToLower(name), q) || strings.Contains(strings.ToLower(it.Filename), q) {
+		if q == "" ||
+			strings.Contains(strings.ToLower(name), q) ||
+			strings.Contains(strings.ToLower(it.Title), q) ||
+			strings.Contains(strings.ToLower(it.Filename), q) {
 			out = append(out, PlaylistEntry{
 				Index:  i,
 				Item:   it,
@@ -77,7 +80,7 @@ func FilterPlaylistItems(items []model.PlaylistItem, query string) []PlaylistEnt
 
 func playlistDisplayTitle(it model.PlaylistItem) string {
 	if strings.TrimSpace(it.Title) != "" {
-		return it.Title
+		return player.FormatEpisodeDisplayTitle(it.Title)
 	}
 	return playlistFilename(it)
 }
@@ -87,7 +90,7 @@ func playlistFilename(it model.PlaylistItem) string {
 	// no user-facing filename, even when playlist metadata is hidden.
 	if internalPlaylistKey(it.Filename) {
 		if title := strings.TrimSpace(it.Title); title != "" {
-			return title
+			return player.FormatEpisodeDisplayTitle(title)
 		}
 		return i18n.T("common.untitled")
 	}
@@ -1157,16 +1160,16 @@ func renderPlaylistPanel(
 														}
 													})
 
-												// IINA Compat: wire plugin.Manager.InstancesForPlayer(core.Label()) -> BuildPlaylistMenu(index)
+												// Collect menu entries contributed by active plugins.
 												// guarded by a 150ms per-plugin timeout so a slow plugin never stalls the menu.
 												if pctx != nil && pctx.plugins != nil && core != nil {
 													timeout := pctx.menuTimeout
 													if timeout <= 0 {
 														timeout = playlistPluginMenuTimeout
 													}
-													if iinaItems := collectIINAPlaylistMenuItems(pctx.plugins, core.Label(), cur.Index, timeout); len(iinaItems) > 0 {
+													if pluginItems := collectPlaylistMenuItems(pctx.plugins, core.Label(), cur.Index, timeout); len(pluginItems) > 0 {
 														m.Separator()
-														appendParsedPlaylistMenuItems(m, iinaItems, cur.Index, pctx.onAction)
+														appendParsedPlaylistMenuItems(m, pluginItems, cur.Index, pctx.onAction)
 													}
 												}
 

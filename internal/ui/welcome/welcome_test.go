@@ -706,14 +706,12 @@ func TestWelcomeAndSettingsSidebarPixelParity(t *testing.T) {
 			}
 			assertDIPNear(t, "welcome rail.Width", wRail.W, SidebarRailWidth, tol)
 
-			wLogo, ok := wt.Find("BeePlayer Brand Logo")
-			if !ok {
-				t.Fatal("BeePlayer Brand Logo not found")
+			if _, exists := wt.Find("BeePlayer Brand Logo"); exists {
+				t.Fatal("did not expect BeePlayer Brand Logo in sidebar rail")
 			}
 			railCenterX := (SidebarRailWidth - SidebarRailBorderW) / 2
-			assertDIPNear(t, "logo.CenterX", wLogo.X+wLogo.W/2, railCenterX, tol)
 
-			for _, navID := range []string{NavHome, NavAllMedia, NavSources, NavDownloads} {
+			for _, navID := range []string{NavHome, NavAllMedia, NavSources, NavMe} {
 				iconRect, ok := wt.Find("Sidebar Icon " + navID)
 				if !ok {
 					t.Fatalf("Welcome Sidebar Icon %q not found", navID)
@@ -738,15 +736,28 @@ func TestWelcomeAndSettingsSidebarPixelParity(t *testing.T) {
 				t.Fatal("Welcome Header not found")
 			}
 			_ = sHeader
-			assertDIPNear(t, "welcome header.Height", wHeader.H, PagePadX+HeaderRowH+HeaderBarGap, tol)
+			topPad := sidebarRailTopSpacer(tc.titleBar, false)
+			wantHeaderH := topPad + SidebarItemTileSize + topPad
+			assertDIPNear(t, "welcome header.Height", wHeader.H, wantHeaderH, tol)
+			wHome := findButtonUnclipped(t, wt, "Home")
+			wLetter, ok := wt.Find("BeePlayer Brand Lettering")
+			if !ok {
+				t.Fatal("BeePlayer Brand Lettering not found")
+			}
+			assertDIPNear(t, "welcome lettering.CenterY == home.CenterY", wLetter.Y+wLetter.H/2, wHome.Y+wHome.H/2, tol)
 
 			sTitle, ok := st.Find("Settings Page Title")
 			if !ok {
 				t.Fatal("Settings Page Title not found")
 			}
-			// Settings header aligns to CardInnerRailX (236 + 28 + 17 = 281 DIP);
+			// Settings header aligns to the centered reading column's CardInnerRailX
+			// (matching the first settings card beneath it at any window width);
 			// Welcome minimalist top-level header omits redundant page title labels.
-			assertDIPNear(t, "settings pageTitle.Left", sTitle.X, studio.SidebarWidth+studio.ContentPadX+studio.CardInnerRailX, tol)
+			sCard, ok := st.Find("Settings Card general:appearance-&-language 0")
+			if !ok {
+				t.Fatal("Settings first card not found")
+			}
+			assertDIPNear(t, "settings pageTitle.Left", sTitle.X, sCard.X+studio.CardInnerRailX, tol)
 			if _, exists := wt.Find("Welcome Page Title"); exists {
 				t.Fatal("did not expect redundant Welcome Page Title on Welcome Home")
 			}
@@ -879,7 +890,13 @@ func TestWelcomeNavigationSearchDetailBrowserAndSourceForm(t *testing.T) {
 		t.Fatalf("Library All Media poster grid missing expected titles")
 	}
 
-	// Switch in-page category tabs: Movies -> TV Shows -> Favorites -> All Media
+	// Switch in-page category tabs: Movies -> TV Shows -> All Media (Favorites & Recents live in Me)
+	if _, hasFav := tt.Find("Favorites"); hasFav {
+		t.Fatal("did not expect Favorites tab inside Media Library")
+	}
+	if _, hasRec := tt.Find("Recents"); hasRec {
+		t.Fatal("did not expect Recents tab inside Media Library")
+	}
 	if err := tt.Click("Movies"); err != nil {
 		t.Fatalf("click Movies category tab: %v", err)
 	}
@@ -900,13 +917,6 @@ func TestWelcomeNavigationSearchDetailBrowserAndSourceForm(t *testing.T) {
 	if !tt.HasText("Severance") || tt.HasText("Dune: Part Two") {
 		t.Fatalf("TV Shows category tab should isolate series titles")
 	}
-	if err := tt.Click("Favorites"); err != nil {
-		t.Fatalf("click Favorites category tab: %v", err)
-	}
-	tt.Frame()
-	if got := w.libraryCategory.Peek(); got != CategoryFavorites {
-		t.Fatalf("libraryCategory after Favorites tab = %q, want %q", got, CategoryFavorites)
-	}
 	if err := tt.Click("All Media"); err != nil {
 		t.Fatalf("click All Media category tab: %v", err)
 	}
@@ -915,7 +925,8 @@ func TestWelcomeNavigationSearchDetailBrowserAndSourceForm(t *testing.T) {
 		t.Fatalf("libraryCategory after All Media tab = %q, want %q", got, CategoryAll)
 	}
 
-	// Backwards-compatible SelectNav(NavMovies / NavSeries / NavFavorites) routes into unified Library
+	// Backwards-compatible SelectNav(NavMovies / NavSeries) routes into unified Library;
+	// SelectNav(NavFavorites) routes into Me -> Favorites.
 	w.SelectNav(NavMovies)
 	tt.Frame()
 	if w.selectedNav.Peek() != NavAllMedia || w.libraryCategory.Peek() != CategoryMovies {
@@ -928,8 +939,8 @@ func TestWelcomeNavigationSearchDetailBrowserAndSourceForm(t *testing.T) {
 	}
 	w.SelectNav(NavFavorites)
 	tt.Frame()
-	if w.selectedNav.Peek() != NavAllMedia || w.libraryCategory.Peek() != CategoryFavorites {
-		t.Fatalf("SelectNav(NavFavorites) = (%q, %q), want (%q, %q)", w.selectedNav.Peek(), w.libraryCategory.Peek(), NavAllMedia, CategoryFavorites)
+	if w.selectedNav.Peek() != NavMe || w.meTab.Peek() != MeTabFavorites {
+		t.Fatalf("SelectNav(NavFavorites) = (%q, %q), want (%q, %q)", w.selectedNav.Peek(), w.meTab.Peek(), NavMe, MeTabFavorites)
 	}
 
 	// Home's "View All" links route cleanly to unified Library with the matching category selected
@@ -1071,15 +1082,11 @@ func TestWelcomeNavigationSearchDetailBrowserAndSourceForm(t *testing.T) {
 	}
 
 	// 5. Add Source Modal: Cloudflare R2 / S3 (with region default "auto" & path-style) AND SMB
-	w.openAddSourceModal()
+	w.openAddSourceModalForKind(SourceS3)
 	tt.Frame()
 	if _, ok := tt.Find("Add Source Sheet"); !ok {
 		t.Fatal("Add Source Sheet not rendered")
 	}
-	if err := tt.Click("Source Type R2 / S3"); err != nil {
-		t.Fatalf("select R2 / S3 source type: %v", err)
-	}
-	tt.Frame()
 	if got := w.sourceForm.region.Peek(); got != "auto" {
 		t.Fatalf("default S3/R2 region = %q, want auto", got)
 	}
@@ -1105,11 +1112,7 @@ func TestWelcomeNavigationSearchDetailBrowserAndSourceForm(t *testing.T) {
 	}
 
 	// Add an SMB source as well
-	w.openAddSourceModal()
-	tt.Frame()
-	if err := tt.Click("Source Type SMB"); err != nil {
-		t.Fatalf("select SMB source type: %v", err)
-	}
+	w.openAddSourceModalForKind(SourceSMB)
 	tt.Frame()
 	w.sourceForm.name.Set("Studio NAS")
 	w.sourceForm.host.Set("10.0.0.5")
@@ -1229,7 +1232,7 @@ func TestWelcomeSourceModalEscapeAndMotion(t *testing.T) {
 		t.Fatalf("detailID = %q, want m-dune", got)
 	}
 
-	w.openAddSourceModal()
+	w.openAddSourceModalForKind(SourceLocal)
 	tt.Frame()
 	if _, ok := tt.Find("Add Source Sheet"); !ok {
 		t.Fatal("Add Source Sheet not rendered")
@@ -2343,7 +2346,7 @@ func TestTMDBSetupHintBanner(t *testing.T) {
 		t.Fatalf("expected pending count title on Home, texts=%v", tt.Texts())
 	}
 
-	// 4. Media Library: shown on All / Movies / Series, HIDDEN on Videos and Favorites.
+	// 4. Media Library: shown on All / Movies / Series, HIDDEN on Videos.
 	w.SelectNav(NavAllMedia)
 	tt.Frame()
 	libHint := findUnclipped(t, tt, "Library TMDB Setup Hint")
@@ -2363,12 +2366,6 @@ func TestTMDBSetupHintBanner(t *testing.T) {
 	tt.Frame()
 	if _, ok := tt.Find("Library TMDB Setup Hint"); ok {
 		t.Fatal("did not expect Library TMDB Setup Hint on CategoryVideos")
-	}
-
-	w.libraryCategory.Set(CategoryFavorites)
-	tt.Frame()
-	if _, ok := tt.Find("Library TMDB Setup Hint"); ok {
-		t.Fatal("did not expect Library TMDB Setup Hint on CategoryFavorites")
 	}
 
 	// 5. Source Browser: hidden while scanning, shown once scan finishes.
@@ -2606,8 +2603,8 @@ func TestDetailCinematicLayout(t *testing.T) {
 	// 1. Full-window ambient backdrop + Hero Stage & Title Lockup aligned cleanly on 108 DIP rail.
 	heroStage := findUnclipped(t, tt, "Detail Hero Stage")
 	heroTitle := findUnclipped(t, tt, "Detail Hero Title")
-	assertDIPNear(t, "heroStage.X", heroStage.X, SidebarRailWidth, tol)
-	assertDIPNear(t, "heroStage.W", heroStage.W, 1080-SidebarRailWidth, 1.0)
+	assertDIPNear(t, "heroStage.X", heroStage.X, 0, tol)
+	assertDIPNear(t, "heroStage.W", heroStage.W, 1080, 1.0)
 	assertDIPNear(t, "heroTitle.X", heroTitle.X, wantContentX, tol)
 
 	// 2. Smart Resume Episode CTA button ("S1 E2 · 15:00") plays episode 2 directly.
@@ -2885,13 +2882,13 @@ func TestOfflineVisibilityAndDownloadsRedesign(t *testing.T) {
 	if _, ok := tt.Find("Download"); ok {
 		t.Fatal("did not expect duplicate Download action when movie is already offline")
 	}
-	// Clicking View Offline Copy navigates straight to Downloads.
+	// Clicking View Offline Copy navigates straight to Me -> Downloads.
 	if err := tt.Click("View Offline Copy"); err != nil {
 		t.Fatalf("click View Offline Copy: %v", err)
 	}
 	tt.Frame()
-	if w.detailID.Peek() != "" || w.selectedNav.Peek() != NavDownloads {
-		t.Fatalf("View Offline Copy navigated to detail=%q nav=%q, want empty + downloads", w.detailID.Peek(), w.selectedNav.Peek())
+	if w.detailID.Peek() != "" || w.selectedNav.Peek() != NavMe || w.meTab.Peek() != MeTabDownloads {
+		t.Fatalf("View Offline Copy navigated to detail=%q nav=%q meTab=%q, want empty + me + downloads", w.detailID.Peek(), w.selectedNav.Peek(), w.meTab.Peek())
 	}
 
 	// Downloading movie detail shows Downloading badge + "Downloading… View Progress".
@@ -2911,8 +2908,8 @@ func TestOfflineVisibilityAndDownloadsRedesign(t *testing.T) {
 		t.Fatalf("click Downloading… View Progress: %v", err)
 	}
 	tt.Frame()
-	if w.selectedNav.Peek() != NavDownloads {
-		t.Fatalf("expected navigation to Downloads, got %q", w.selectedNav.Peek())
+	if w.selectedNav.Peek() != NavMe || w.meTab.Peek() != MeTabDownloads {
+		t.Fatalf("expected navigation to Me -> Downloads, got nav=%q meTab=%q", w.selectedNav.Peek(), w.meTab.Peek())
 	}
 
 	// Series detail shows partial offline count (1/3) + episode offline & downloading micro-badges.
@@ -2951,11 +2948,11 @@ func TestOfflineVisibilityAndDownloadsRedesign(t *testing.T) {
 		t.Fatalf("click Ready Offline indicator in Source Browser: %v", err)
 	}
 	tt.Frame()
-	if w.selectedNav.Peek() != NavDownloads {
-		t.Fatalf("clicking Ready Offline indicator should navigate to Downloads, got %q", w.selectedNav.Peek())
+	if w.selectedNav.Peek() != NavMe || w.meTab.Peek() != MeTabDownloads {
+		t.Fatalf("clicking Ready Offline indicator should navigate to Me -> Downloads, got nav=%q meTab=%q", w.selectedNav.Peek(), w.meTab.Peek())
 	}
 
-	// 5. Downloads Page: Storage summary, Filter tabs (All / Offline / Active), Completed 16:9 cards, Pause/Resume, Clear Failed.
+	// 5. Me -> Downloads tab: Storage summary, unified 16:9 Active/Completed/Failed grids, Pause/Resume, Clear Failed.
 	if _, ok := tt.Find("Downloads Storage Summary"); !ok {
 		t.Fatal("expected Downloads Storage Summary pill in toolbar")
 	}
@@ -2969,22 +2966,14 @@ func TestOfflineVisibilityAndDownloadsRedesign(t *testing.T) {
 		t.Fatalf("expected storage summary click to reveal first offline file, got %v", revealed)
 	}
 
-	// Switch to Offline tab -> hides Active & Failed, keeps Completed Grid.
-	if err := tt.Click("Offline"); err != nil {
-		t.Fatalf("click Offline filter tab: %v", err)
-	}
-	tt.Frame()
-	if w.downloadsFilter.Peek() != DownloadsFilterOffline {
-		t.Fatalf("downloadsFilter = %q, want offline", w.downloadsFilter.Peek())
+	if _, ok := tt.Find("Downloads Active Grid"); !ok {
+		t.Fatal("expected Downloads Active Grid")
 	}
 	if _, ok := tt.Find("Downloads Completed Grid"); !ok {
-		t.Fatal("expected Downloads Completed Grid under Offline tab")
+		t.Fatal("expected Downloads Completed Grid")
 	}
-	if _, ok := tt.Find("Downloads Active Card"); ok {
-		t.Fatal("did not expect Downloads Active Card under Offline tab")
-	}
-	if _, ok := tt.Find("Downloads Failed Card"); ok {
-		t.Fatal("did not expect Downloads Failed Card under Offline tab")
+	if _, ok := tt.Find("Downloads Failed Grid"); !ok {
+		t.Fatal("expected Downloads Failed Grid")
 	}
 
 	// Click completed 16:9 card plays local file immediately.
@@ -2993,21 +2982,6 @@ func TestOfflineVisibilityAndDownloadsRedesign(t *testing.T) {
 	}
 	if len(playedFiles) != 1 || playedFiles[0] != "/Users/demo/Downloads/Dune.Part.Two.mkv" {
 		t.Fatalf("playedFiles = %v, want Dune local file", playedFiles)
-	}
-
-	// Switch to Active tab -> shows Active & Failed, hides Completed Grid.
-	if err := tt.Click("Active"); err != nil {
-		t.Fatalf("click Active filter tab: %v", err)
-	}
-	tt.Frame()
-	if _, ok := tt.Find("Downloads Active Card"); !ok {
-		t.Fatal("expected Downloads Active Card under Active tab")
-	}
-	if _, ok := tt.Find("Downloads Failed Card"); !ok {
-		t.Fatal("expected Downloads Failed Card under Active tab")
-	}
-	if _, ok := tt.Find("Downloads Completed Grid"); ok {
-		t.Fatal("did not expect Downloads Completed Grid under Active tab")
 	}
 
 	// Pause -> Resume on Active task.
@@ -3027,21 +3001,12 @@ func TestOfflineVisibilityAndDownloadsRedesign(t *testing.T) {
 	}
 
 	// Clear Failed deletes all failed tasks cleanly.
-	if err := tt.Click("Clear Failed Failed & Cancelled"); err != nil {
+	if err := tt.Click("Clear Failed"); err != nil {
 		t.Fatalf("click Clear Failed: %v", err)
 	}
 	tt.Frame()
-	if _, ok := tt.Find("Downloads Failed Card"); ok {
-		t.Fatal("expected Downloads Failed Card removed after Clear Failed")
-	}
-
-	// Switch back to All tab.
-	if err := tt.Click("All"); err != nil {
-		t.Fatalf("click All tab: %v", err)
-	}
-	tt.Frame()
-	if _, ok := tt.Find("Downloads Completed Grid"); !ok {
-		t.Fatal("expected Downloads Completed Grid under All tab")
+	if _, ok := tt.Find("Downloads Failed Grid"); ok {
+		t.Fatal("expected Downloads Failed Grid removed after Clear Failed")
 	}
 
 	// Remove Offline Copy from Detail page deletes the download task cleanly.
@@ -3061,7 +3026,7 @@ func TestOfflineVisibilityAndDownloadsRedesign(t *testing.T) {
 		}
 	}
 
-	// Empty state shows Downloads Empty Card + Browse Library CTA.
+	// Empty state shows Downloads Empty Card centered in Welcome Me View.
 	dls.mu.Lock()
 	dls.tasks = nil
 	dls.mu.Unlock()
@@ -3069,16 +3034,9 @@ func TestOfflineVisibilityAndDownloadsRedesign(t *testing.T) {
 	w.Refresh()
 	tt.Frame()
 	empty := findUnclipped(t, tt, "Downloads Empty Card")
-	viewport := findUnclipped(t, tt, "Welcome Downloads View")
+	viewport := findUnclipped(t, tt, "Welcome Me View")
 	assertDIPNear(t, "downloads.empty.height", empty.H, viewport.H-PagePadTop-PagePadBottom, 1)
 	assertDIPNear(t, "downloads.empty.centerY", empty.Y+empty.H/2, viewport.Y+(viewport.H+PagePadTop-PagePadBottom)/2, 1)
-	if err := tt.Click("Browse Library"); err != nil {
-		t.Fatalf("click Browse Library in empty state: %v", err)
-	}
-	tt.Frame()
-	if w.selectedNav.Peek() != NavAllMedia {
-		t.Fatalf("Browse Library should navigate to NavAllMedia, got %q", w.selectedNav.Peek())
-	}
 
 	assertReactiveClean(t, tt)
 }
@@ -3413,11 +3371,7 @@ func TestWelcomeMediaServerAuthJellyfinAndPlex(t *testing.T) {
 	tt.Frame()
 
 	// 1. Jellyfin Account Sign-In flow: defaults to Account mode, signs in, auto-fills userID + token, saves cleanly.
-	w.openAddSourceModal()
-	tt.Frame()
-	if err := tt.Click("Source Type Jellyfin"); err != nil {
-		t.Fatalf("click Source Type Jellyfin: %v", err)
-	}
+	w.openAddSourceModalForKind(SourceJellyfin)
 	tt.Frame()
 	if _, ok := tt.Find("Jellyfin Auth Mode"); !ok {
 		t.Fatal("expected Jellyfin Auth Mode segmented toggle")
@@ -3478,11 +3432,7 @@ func TestWelcomeMediaServerAuthJellyfinAndPlex(t *testing.T) {
 	tt.Frame()
 
 	// 2. Direct Save in Jellyfin Account mode auto-authenticates before saving.
-	w.openAddSourceModal()
-	tt.Frame()
-	if err := tt.Click("Source Type Emby"); err != nil {
-		t.Fatalf("click Source Type Emby: %v", err)
-	}
+	w.openAddSourceModalForKind(SourceEmby)
 	tt.Frame()
 	w.sourceForm.name.Set("Studio Emby")
 	w.sourceForm.url.Set("https://emby.local:8096")
@@ -3504,11 +3454,7 @@ func TestWelcomeMediaServerAuthJellyfinAndPlex(t *testing.T) {
 	}
 
 	// 3. Plex OAuth PIN flow: generates PIN, opens auth URL, polls & discovers servers, clicking populates fields.
-	w.openAddSourceModal()
-	tt.Frame()
-	if err := tt.Click("Source Type Plex"); err != nil {
-		t.Fatalf("click Source Type Plex: %v", err)
-	}
+	w.openAddSourceModalForKind(SourcePlex)
 	tt.Frame()
 	if err := tt.Click("Sign in with Plex"); err != nil {
 		t.Fatalf("click Sign in with Plex: %v", err)
@@ -3559,11 +3505,7 @@ func TestWelcomeMediaServerAuthJellyfinAndPlex(t *testing.T) {
 	auth.plexPollCtxDoneCh = doneCh
 	auth.mu.Unlock()
 
-	w.openAddSourceModal()
-	tt.Frame()
-	if err := tt.Click("Source Type Plex"); err != nil {
-		t.Fatalf("click Source Type Plex (cancel check): %v", err)
-	}
+	w.openAddSourceModalForKind(SourcePlex)
 	tt.Frame()
 	if err := tt.Click("Sign in with Plex"); err != nil {
 		t.Fatalf("click Sign in with Plex (cancel check): %v", err)
@@ -3649,9 +3591,7 @@ func TestWelcomeWave2MediaAuthPreviewPNG(t *testing.T) {
 	}
 
 	// 1. Jellyfin Account Sign-In modal (signed in confirmation visible)
-	w.openAddSourceModal()
-	tt.Frame()
-	_ = tt.Click("Source Type Jellyfin")
+	w.openAddSourceModalForKind(SourceJellyfin)
 	tt.Frame()
 	w.sourceForm.name.Set("Home Jellyfin")
 	w.sourceForm.url.Set("https://jellyfin.home.arpa:8096")
@@ -3665,7 +3605,8 @@ func TestWelcomeWave2MediaAuthPreviewPNG(t *testing.T) {
 	savePNG("welcome-jellyfin-account.png")
 
 	// 2. Plex OAuth PIN waiting state
-	_ = tt.Click("Source Type Plex")
+	w.closeSourceModal()
+	w.openAddSourceModalForKind(SourcePlex)
 	tt.Frame()
 	_ = tt.Click("Sign in with Plex")
 	waitUntilWelcome(t, tt, func() bool {
@@ -3688,7 +3629,7 @@ func TestWelcomeWave2MediaAuthPreviewPNG(t *testing.T) {
 	tt.Frame()
 }
 
-func TestLibraryMergedRecentsTab(t *testing.T) {
+func TestMePageRecentsFavoritesAndDownloads(t *testing.T) {
 	cfg, hist, lib, srcs, dls := makeFullFixture(t)
 	w := New(WelcomeDeps{
 		Config:    cfg,
@@ -3702,33 +3643,43 @@ func TestLibraryMergedRecentsTab(t *testing.T) {
 	t.Cleanup(tt.Close)
 	tt.Frame()
 
-	// Sidebar rail should NOT contain a standalone Recents item.
+	// Sidebar rail should have Me, and NOT standalone Recents or Downloads items.
+	if _, ok := tt.Find("Sidebar Icon " + NavMe); !ok {
+		t.Fatal("expected Me icon in sidebar rail")
+	}
 	if _, ok := tt.Find("Sidebar Icon " + NavRecents); ok {
 		t.Fatal("did not expect standalone Recents icon in sidebar rail")
 	}
+	if _, ok := tt.Find("Sidebar Icon " + NavDownloads); ok {
+		t.Fatal("did not expect standalone Downloads icon in sidebar rail")
+	}
 
-	// Open Library and click the in-page Recents tab.
+	// Media Library must NOT show Recents or Favorites tabs.
 	w.SelectNav(NavAllMedia)
 	tt.Frame()
-	if err := tt.Click("Recents"); err != nil {
-		t.Fatalf("click Library Recents tab: %v", err)
+	if _, ok := tt.Find("Recents"); ok {
+		t.Fatal("did not expect Recents tab inside Media Library")
+	}
+	if _, ok := tt.Find("Favorites"); ok {
+		t.Fatal("did not expect Favorites tab inside Media Library")
+	}
+
+	// Click Me in sidebar rail -> defaults to Recents tab.
+	if err := tt.Click("Me"); err != nil {
+		t.Fatalf("click Me rail item: %v", err)
 	}
 	tt.Frame()
-
-	if got := w.selectedNav.Peek(); got != NavAllMedia {
-		t.Fatalf("selectedNav = %q, want %q", got, NavAllMedia)
+	if got := w.selectedNav.Peek(); got != NavMe {
+		t.Fatalf("selectedNav = %q, want %q", got, NavMe)
 	}
-	if got := w.libraryCategory.Peek(); got != CategoryRecents {
-		t.Fatalf("libraryCategory = %q, want %q", got, CategoryRecents)
+	if got := w.meTab.Peek(); got != MeTabRecents {
+		t.Fatalf("meTab = %q, want %q", got, MeTabRecents)
 	}
-	if !w.isRailNavActive(NavAllMedia) {
-		t.Fatal("expected Library rail item to stay active on Recents tab")
+	if !w.isRailNavActive(NavMe) {
+		t.Fatal("expected Me rail item to stay active on Recents tab")
 	}
 	if _, ok := tt.Find("Clear History"); !ok {
 		t.Fatal("expected Clear History button in header right on Recents tab")
-	}
-	if _, ok := tt.Find("Sort Library"); ok {
-		t.Fatal("did not expect Sort Library control on Recents tab")
 	}
 	if !tt.HasText("LocalClip.mp4") || !tt.HasText("Demo Live Stream") {
 		t.Fatalf("expected recent history items on Recents tab, texts=%v", tt.Texts())
@@ -3747,26 +3698,73 @@ func TestLibraryMergedRecentsTab(t *testing.T) {
 		t.Fatalf("Network filter did not isolate network history entries")
 	}
 
-	// Switching back to All Media via Library tab restores poster wall & Sort Library control.
-	if err := tt.Click("All Media"); err != nil {
-		t.Fatalf("click All Media tab: %v", err)
+	// Switch to Favorites tab inside Me.
+	if err := tt.Click("Favorites"); err != nil {
+		t.Fatalf("click Me Favorites tab: %v", err)
 	}
 	tt.Frame()
-	if got := w.libraryCategory.Peek(); got != CategoryAll {
-		t.Fatalf("libraryCategory = %q, want %q", got, CategoryAll)
+	if got := w.meTab.Peek(); got != MeTabFavorites {
+		t.Fatalf("meTab after Favorites click = %q, want %q", got, MeTabFavorites)
 	}
+	if _, ok := tt.Find("Me Favorites Grid"); !ok {
+		t.Fatal("expected Me Favorites Grid on Favorites tab")
+	}
+	favThumb := findUnclipped(t, tt, "Favorite Thumb Severance")
+	assertDIPNear(t, "favorite.thumb.Aspect16x9", favThumb.W/favThumb.H, 16.0/9.0, 0.05)
 	if _, ok := tt.Find("Sort Library"); !ok {
-		t.Fatal("expected Sort Library control on All Media tab")
+		t.Fatal("expected Sort control in header right on Favorites tab")
 	}
 
-	// Legacy SelectNav(NavRecents) routes directly to Library -> Recents tab.
+	// Unfavorite removes item cleanly and renders empty state when none remain.
+	if err := tt.Click("Remove from favorites Severance"); err != nil {
+		t.Fatalf("click Remove from favorites Severance: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("Me Favorites Empty Card"); !ok {
+		t.Fatal("expected Me Favorites Empty Card after removing last favorite")
+	}
+
+	// Switch to Downloads tab inside Me.
+	if err := tt.Click("Downloads"); err != nil {
+		t.Fatalf("click Me Downloads tab: %v", err)
+	}
+	tt.Frame()
+	if got := w.meTab.Peek(); got != MeTabDownloads {
+		t.Fatalf("meTab after Downloads click = %q, want %q", got, MeTabDownloads)
+	}
+	if _, ok := tt.Find("Downloads Active Grid"); !ok {
+		t.Fatal("expected Downloads Active Grid on Me Downloads tab")
+	}
+	if _, ok := tt.Find("Downloads Completed Grid"); !ok {
+		t.Fatal("expected Downloads Completed Grid on Me Downloads tab")
+	}
+
+	// Live progress updates (RefreshProgress) refresh the Downloads tab immediately.
+	dls.mu.Lock()
+	dls.tasks[0].DoneBytes = 750 * 1024 * 1024
+	dls.tasks[0].TotalBytes = 1000 * 1024 * 1024
+	dls.mu.Unlock()
+	w.RefreshProgress()
+	tt.Frame()
+	if !tt.HasText("75%") {
+		t.Fatalf("expected live progress 75%% after RefreshProgress, texts=%v", tt.Texts())
+	}
+
+	// Legacy SelectNav(NavRecents / NavFavorites / NavDownloads) route directly to Me with matching tab.
 	w.SelectNav(NavRecents)
 	tt.Frame()
-	if got := w.selectedNav.Peek(); got != NavAllMedia {
-		t.Fatalf("SelectNav(NavRecents) selectedNav = %q, want %q", got, NavAllMedia)
+	if w.selectedNav.Peek() != NavMe || w.meTab.Peek() != MeTabRecents {
+		t.Fatalf("SelectNav(NavRecents) = (%q, %q), want (%q, %q)", w.selectedNav.Peek(), w.meTab.Peek(), NavMe, MeTabRecents)
 	}
-	if got := w.libraryCategory.Peek(); got != CategoryRecents {
-		t.Fatalf("SelectNav(NavRecents) libraryCategory = %q, want %q", got, CategoryRecents)
+	w.SelectNav(NavFavorites)
+	tt.Frame()
+	if w.selectedNav.Peek() != NavMe || w.meTab.Peek() != MeTabFavorites {
+		t.Fatalf("SelectNav(NavFavorites) = (%q, %q), want (%q, %q)", w.selectedNav.Peek(), w.meTab.Peek(), NavMe, MeTabFavorites)
+	}
+	w.SelectNav(NavDownloads)
+	tt.Frame()
+	if w.selectedNav.Peek() != NavMe || w.meTab.Peek() != MeTabDownloads {
+		t.Fatalf("SelectNav(NavDownloads) = (%q, %q), want (%q, %q)", w.selectedNav.Peek(), w.meTab.Peek(), NavMe, MeTabDownloads)
 	}
 
 	assertReactiveClean(t, tt)

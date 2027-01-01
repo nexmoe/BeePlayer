@@ -2,7 +2,6 @@ package welcome
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -116,23 +115,6 @@ func (w *WelcomeWindow) renderSourceSetup(colors func() studio.Colors) {
 				})
 			})
 		},
-	})
-}
-
-func (w *WelcomeWindow) prepareSourceChoice(schema PluginSourceSchema, take func(PluginSourceSchema)) {
-	if !schema.NeedsSetup || w.deps.PrepareSourcePlugin == nil {
-		take(schema)
-		return
-	}
-	w.startSourceSetup(schema.Label, func(ctx context.Context) (func(), error) {
-		schemas, err := w.deps.PrepareSourcePlugin(ctx, schema.PluginID)
-		if err != nil {
-			return nil, err
-		}
-		if len(schemas) == 0 {
-			return nil, errors.New(i18n.T("welcome.sources.pluginNoProvider"))
-		}
-		return func() { take(schemas[0]) }, nil
 	})
 }
 

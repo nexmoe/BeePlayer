@@ -337,7 +337,7 @@ func (f *sourceFormState) loadFrom(src SourceItem) {
 	f.useTLS.Set(c.UseTLS)
 	if c.URL != "" {
 		f.url.Set(c.URL)
-	} else if kind == SourceWebDAV || kind == SourceJellyfin || kind == SourceEmby || kind == SourcePlex {
+	} else if kind == SourceWebDAV || kind == SourceJellyfin || kind == SourceEmby || kind == SourcePlex || kind == SourceFnOS {
 		f.url.Set(src.Endpoint)
 	}
 	f.apiKey.Set(c.APIKey)
@@ -388,7 +388,7 @@ func (f *sourceFormState) toConfig(schemas []PluginSourceSchema) SourceConfig {
 		UserID:          strings.TrimSpace(f.userID.Peek()),
 		Token:           strings.TrimSpace(f.token.Peek()),
 	}
-	if (kind == SourceJellyfin || kind == SourceEmby) && cfg.APIKey != "" {
+	if (kind == SourceJellyfin || kind == SourceEmby || kind == SourceFnOS) && cfg.APIKey != "" {
 		// Once an access token / API key is obtained, avoid persisting raw password.
 		cfg.Password = ""
 	}
@@ -456,20 +456,26 @@ func (w *WelcomeWindow) builtinSourceKinds() []SourceKind {
 	return w.deps.BuiltinSourceKinds()
 }
 
-func (w *WelcomeWindow) openAddSourceModal() {
-	if kinds := w.builtinSourceKinds(); len(kinds) > 0 {
-		w.openAddSourceModalForKind(kinds[0])
+func (w *WelcomeWindow) storeSourceKinds() []SourceKind {
+	if w.deps.StoreSourceKinds == nil {
+		return nil
+	}
+	return w.deps.StoreSourceKinds()
+}
+
+func (w *WelcomeWindow) showSourceChoices() {
+	// From Library and other pages, show the overview even if the user
+	// previously scrolled to the providers. Only drill down from Sources.
+	if w.selectedNav.Peek() != NavSources {
+		w.SelectNav(NavSources)
+		w.scrollFor(NavSources).ScrollTo(0, 0)
 		return
 	}
-	if schemas := w.pluginSourceChoices(); len(schemas) > 0 {
-		w.openAddPluginSourceModal(schemas[0])
+	if len(w.builtinSourceKinds()) == 0 && len(w.storeSourceKinds()) == 0 && len(w.pluginSourceSchemas()) == 0 {
+		w.openPluginsSettings()
 		return
 	}
-	if w.deps.BuiltinSourceKinds == nil {
-		w.openAddSourceModalForKind(SourceLocal)
-		return
-	}
-	w.openPluginsSettings()
+	w.sourceChoicesTarget.ScrollIntoView(ui.ScrollIntoViewOptions{Align: s.Start, NearestContainer: true})
 }
 
 func (w *WelcomeWindow) openAddSourceModalForKind(kind SourceKind) {
@@ -484,11 +490,9 @@ func (w *WelcomeWindow) openAddSourceModalForKind(kind SourceKind) {
 }
 
 func (w *WelcomeWindow) openAddPluginSourceModal(schema PluginSourceSchema) {
-	w.prepareSourceChoice(schema, func(ready PluginSourceSchema) {
-		w.sourceForm.resetForNew(SourcePlugin, w.deps.MediaAuth != nil)
-		w.selectPluginSource(ready)
-		w.sourceModalOpen.Set(true)
-	})
+	w.sourceForm.resetForNew(SourcePlugin, w.deps.MediaAuth != nil)
+	w.selectPluginSource(schema)
+	w.sourceModalOpen.Set(true)
 }
 
 func (w *WelcomeWindow) selectPluginSource(schema PluginSourceSchema) {
@@ -744,7 +748,7 @@ func (w *WelcomeWindow) submitSourceForm() {
 			w.sourceForm.errMsg.Set(i18n.T("welcome.sourceForm.errHostRequired"))
 			return
 		}
-	case SourceWebDAV, SourceJellyfin, SourceEmby, SourcePlex:
+	case SourceWebDAV, SourceJellyfin, SourceEmby, SourcePlex, SourceFnOS:
 		if cfg.URL == "" {
 			w.sourceForm.errMsg.Set(i18n.T("welcome.sourceForm.errURLRequired"))
 			return
@@ -768,7 +772,7 @@ func (w *WelcomeWindow) submitSourceForm() {
 		}
 	}
 
-	if (cfg.Kind == SourceJellyfin || cfg.Kind == SourceEmby) &&
+	if (cfg.Kind == SourceJellyfin || cfg.Kind == SourceEmby || cfg.Kind == SourceFnOS) &&
 		w.deps.MediaAuth != nil &&
 		w.sourceForm.jfAuthMode.Peek() == jfAuthModeAccount &&
 		cfg.APIKey == "" &&
@@ -932,16 +936,12 @@ func (w *WelcomeWindow) renderBrowserHeaderLeft(sourceID string, colors func() s
 			Label("Browser Breadcrumb Bar").
 			Scrollbars(false).
 			Style(
+				s.Grow(1),
 				s.MinWidth(0),
 				s.Align(s.Center),
 				s.Justify(s.Start),
 				s.Gap(4),
-				s.Dynamic(func() s.Attr {
-					if isCompactLayout() {
-						return s.Of(s.Grow(1), s.Overflow(s.ScrollX))
-					}
-					return s.Attr{}
-				}),
+				s.Overflow(s.ScrollX),
 			).
 			Children(func() {
 				ui.ButtonBase().
@@ -1070,8 +1070,7 @@ func (w *WelcomeWindow) renderSourceBrowserView(viewCtx context.Context, sourceI
 			s.MinHeight(0),
 			s.Width(s.Fill),
 			s.Dynamic(func() s.Attr {
-				px := currentPagePadX()
-				return s.Padding(PagePadTop, px, PagePadBottom, px)
+				return s.Padding(PagePadTop, effectivePagePadRight(), PagePadBottom+nativeDockScrollBottomInset(), effectivePagePadLeft())
 			}),
 		).Children(emptystate.Viewport(s.Gap(14), func() {
 		ui.Dynamic(func() {
@@ -1392,21 +1391,9 @@ func (w *WelcomeWindow) renderBrowserEntryRow(viewCtx context.Context, src Sourc
 	}
 
 	artKey := strings.TrimSpace(e.ArtworkURL)
-	var artSig *ui.Signal[*ui.Bitmap]
+	var artSig *ui.Signal[artworkSlot]
 	if artKey != "" {
-		initialBmp, resolved := w.peekPoster("art:" + artKey)
-		artSig = ui.NewSignal(initialBmp)
-		if !resolved && w.deps.ArtworkLoader != nil {
-			disposed := false
-			ui.OnCleanup(func() { disposed = true })
-			w.requestArtwork(viewCtx, artKey, func(bmp *ui.Bitmap) {
-				w.poster.post(func() {
-					if !disposed && bmp != nil {
-						artSig.Set(bmp)
-					}
-				})
-			})
-		}
+		artSig = w.loadCardArtwork(viewCtx, artKey)
 	}
 
 	rowMinH := float32(42)
@@ -1431,13 +1418,15 @@ func (w *WelcomeWindow) renderBrowserEntryRow(viewCtx context.Context, src Sourc
 			)
 		}),
 	).Children(func() {
-		ui.ButtonBase().
+		var rowBtn ui.Element
+		rowBtn = ui.ButtonBase().
 			Label(e.Name).
 			OnClick(func() {
 				if e.IsDir {
 					w.openSourceDir(src.ID, e.Path)
 					return
 				}
+				w.capturePlayerLaunchOrigin(rowBtn, 10)
 				if e.PlayURL != "" {
 					w.playURL(e.PlayURL)
 				} else {
@@ -1467,7 +1456,11 @@ func (w *WelcomeWindow) renderBrowserEntryRow(viewCtx context.Context, src Sourc
 						s.Dynamic(func() s.Attr { return s.Background(colors().MutedBg) }),
 					).Children(func() {
 					ui.Dynamic(func() {
-						if bmp := artSig.Get(); bmp != nil {
+						if artSig.Get().Loading() {
+							artworkSpinner(16)
+							return
+						}
+						if bmp := artSig.Get().bmp; bmp != nil {
 							ui.Image(bmp).Fit(ui.Contain).Style(s.Width(36), s.Height(36), s.Radius(8))
 							return
 						}
@@ -1651,120 +1644,6 @@ func (w *WelcomeWindow) renderSourceModal(colors func() studio.Colors) {
 		ScrollBody: true,
 		BodyGap:    14,
 		Body: func() {
-			// Source Protocol / Type selector pills (create mode) or read-only protocol badge (edit mode)
-			ui.Column().Style(s.Width(s.Fill), s.Align(s.Stretch), s.Gap(6)).Children(func() {
-				ui.Text(i18n.T("welcome.sourceForm.typeLabel")).Style(
-					s.Width(s.Fill),
-					s.FontSize(12),
-					s.FontWeight(s.Medium),
-					s.TextAlign(s.Start),
-					s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
-				)
-				ui.Dynamic(func() {
-					_ = w.pluginRev.Get()
-					schemas := w.pluginSourceChoices()
-					if f.editingID.Get() != "" {
-						kind := SourceKind(f.kind.Get())
-						label := sourceKindBadgeLabel(kind)
-						if kind == SourcePlugin {
-							pid := f.pluginID.Get()
-							for _, sch := range schemas {
-								if sch.PluginID == pid && sch.ProviderKey == f.providerKey.Get() {
-									label = firstNonEmptyStr(sch.Label, sch.PluginID, label)
-									break
-								}
-							}
-						}
-						ui.Row().
-							Role(ui.RoleNone).
-							Label("Source Type ReadOnly").
-							Style(
-								s.Width(s.Fill),
-								s.Padding(9, 12),
-								s.Radius(10),
-								s.Align(s.Center),
-								s.Justify(s.Start),
-								s.Gap(10),
-								s.Dynamic(func() s.Attr { return s.Background(aboutSoftCardBg(colors())) }),
-							).Children(func() {
-							ui.Box().
-								Role(ui.RoleNone).
-								Style(
-									s.Width(28),
-									s.Height(28),
-									s.Radius(8),
-									s.Align(s.Center),
-									s.Justify(s.Center),
-									s.NoShrink(true),
-									s.Dynamic(func() s.Attr { return s.Background(sourceKindWellBg(kind, colors())) }),
-								).Children(func() {
-								sourceLayeredIcon(kind, 16, nil)
-							})
-							ui.Text(label).Style(
-								s.FontSize(13),
-								s.FontWeight(s.Semibold),
-								s.SingleLine(true),
-								s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
-							)
-							ui.Box().Style(s.Grow(1))
-							ui.Text(sourcesT("welcome.sourceForm.protocolLockedHint", "Protocol cannot be changed", "协议不可更改")).Style(
-								s.FontSize(11.5),
-								s.SingleLine(true),
-								s.Dynamic(func() s.Attr { return s.TextColor(colors().TextMuted) }),
-							)
-						})
-						return
-					}
-
-					ui.Box().Style(
-						s.Width(s.Fill),
-						s.Columns(s.RepeatAutoFill(s.Fr(1).Min(92))),
-						s.GapX(6),
-						s.GapY(6),
-					).Children(func() {
-						for _, k := range w.builtinSourceKinds() {
-							kind := k
-							label := sourceKindBadgeLabel(kind)
-							ui.ButtonBase().
-								Label("Source Type "+label).
-								OnClick(func() {
-									f.kind.Set(string(kind))
-									f.pluginID.Set("")
-									f.providerKey.Set("")
-									f.errMsg.Set("")
-									defaultMode := jfAuthModeAPIKey
-									if f.editingID.Peek() == "" && w.deps.MediaAuth != nil {
-										defaultMode = jfAuthModeAccount
-									}
-									f.resetAuthUI(defaultMode)
-									if kind == SourceS3 && strings.TrimSpace(f.region.Peek()) == "" {
-										f.region.Set("auto")
-									}
-								}).
-								Style(studio.PillBtnStyle(colors, func() bool {
-									return f.kind.Get() == string(kind) && f.pluginID.Get() == ""
-								}), s.Width(s.Fill)).
-								Children(func() {
-									ui.Text(label).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.SingleLine(true))
-								})
-						}
-						for _, sch := range schemas {
-							schema := sch
-							label := firstNonEmptyStr(schema.Label, schema.PluginID, sourceKindBadgeLabel(SourcePlugin))
-							ui.ButtonBase().
-								Label("Source Type "+label).
-								OnClick(func() { w.prepareSourceChoice(schema, w.selectPluginSource) }).
-								Style(studio.PillBtnStyle(colors, func() bool {
-									return f.kind.Get() == string(SourcePlugin) && f.pluginID.Get() == schema.PluginID && f.providerKey.Get() == schema.ProviderKey
-								}), s.Width(s.Fill)).
-								Children(func() {
-									ui.Text(label).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.SingleLine(true))
-								})
-						}
-					})
-				})
-			})
-
 			// Display Name
 			w.formInputRow(i18n.T("welcome.sourceForm.nameLabel"), i18n.T("welcome.sourceForm.namePlaceholder"), f.name, false, colors)
 
@@ -1866,7 +1745,7 @@ func (w *WelcomeWindow) renderSourceModal(colors func() studio.Colors) {
 					w.formInputRow(i18n.T("welcome.sourceForm.password"), "••••••••", f.password, true, colors)
 					w.formSwitchRow(i18n.T("welcome.sourceForm.ftpTLS"), f.useTLS, colors)
 
-				case SourceJellyfin, SourceEmby:
+				case SourceJellyfin, SourceEmby, SourceFnOS:
 					w.renderJellyfinSourceFields(colors)
 
 				case SourcePlex:
@@ -2031,6 +1910,10 @@ func (w *WelcomeWindow) renderSourceModal(colors func() studio.Colors) {
 
 func (w *WelcomeWindow) renderJellyfinSourceFields(colors func() studio.Colors) {
 	f := w.sourceForm
+	addressPlaceholder := "https://media.example.com"
+	if SourceKind(f.kind.Peek()) == SourceFnOS {
+		addressPlaceholder = "http://192.168.1.10:8005"
+	}
 	if w.deps.MediaAuth != nil {
 		initialMode := 0
 		if f.jfAuthMode.Peek() == jfAuthModeAPIKey {
@@ -2067,7 +1950,7 @@ func (w *WelcomeWindow) renderJellyfinSourceFields(colors func() studio.Colors) 
 
 	ui.Dynamic(func() {
 		if w.deps.MediaAuth != nil && f.jfAuthMode.Get() == jfAuthModeAccount {
-			w.formInputRow(i18n.T("welcome.sourceForm.serverURL"), "https://media.example.com", f.url, false, colors)
+			w.formInputRow(i18n.T("welcome.sourceForm.serverURL"), addressPlaceholder, f.url, false, colors)
 			w.formInputRow(i18n.T("welcome.sourceForm.username"), "username", f.username, false, colors)
 			w.formInputRow(i18n.T("welcome.sourceForm.password"), "••••••••", f.password, true, colors)
 
@@ -2127,7 +2010,7 @@ func (w *WelcomeWindow) renderJellyfinSourceFields(colors func() studio.Colors) 
 			return
 		}
 
-		w.formInputRow(i18n.T("welcome.sourceForm.serverURL"), "https://media.example.com", f.url, false, colors)
+		w.formInputRow(i18n.T("welcome.sourceForm.serverURL"), addressPlaceholder, f.url, false, colors)
 		w.formInputRow(i18n.T("welcome.sourceForm.userID"), "", f.userID, false, colors)
 		w.formInputRow(i18n.T("welcome.sourceForm.apiKey"), "API Key", f.apiKey, true, colors)
 	})
@@ -2404,14 +2287,15 @@ func (w *WelcomeWindow) renderPlexSourceFields(colors func() studio.Colors) {
 
 func (w *WelcomeWindow) formInputRow(label, placeholder string, sig *ui.Signal[string], secret bool, colors func() studio.Colors) {
 	ui.Column().Style(s.Width(s.Fill), s.Align(s.Stretch), s.Gap(4)).Children(func() {
-		ui.Text(label).Style(
+		var inp *ui.TextInputElement
+		ui.Text(label).OnClick(func() { inp.Focus() }).Style(
 			s.Width(s.Fill),
 			s.FontSize(12),
 			s.FontWeight(s.Medium),
 			s.TextAlign(s.Start),
 			s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
 		)
-		inp := ui.TextInput(sig).Placeholder(placeholder)
+		inp = ui.TextInput(sig).Placeholder(placeholder)
 		if secret {
 			inp.Password(true)
 		}
@@ -2421,7 +2305,7 @@ func (w *WelcomeWindow) formInputRow(label, placeholder string, sig *ui.Signal[s
 
 func (w *WelcomeWindow) formSwitchRow(label string, sig *ui.Signal[bool], colors func() studio.Colors) {
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Start), s.Gap(12), s.Padding(4, 0)).Children(func() {
-		ui.Text(label).Style(
+		ui.Text(label).OnClick(func() { sig.Set(!sig.Peek()) }).Style(
 			s.Grow(1),
 			s.MinWidth(0),
 			s.FontSize(12.5),

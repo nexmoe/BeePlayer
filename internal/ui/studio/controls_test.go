@@ -3,6 +3,7 @@ package studio
 import (
 	"strings"
 	"testing"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -125,4 +126,66 @@ func TestStudioBaseControlsInteractionsAndCleanliness(t *testing.T) {
 	}
 
 	assertStudioReactiveClean(t, tt)
+}
+
+func TestStudioTabsSlideAnimation(t *testing.T) {
+	colors := func() Colors { return DarkColors }
+
+	for _, tc := range []struct {
+		name      string
+		variant   TabVariant
+		indicator string
+	}{
+		{name: "underline", variant: TabUnderline, indicator: "Tab Active Underline"},
+		{name: "pill", variant: TabPill, indicator: "Tab Active Pill"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tabIdx := ui.NewSignal(0)
+			tt := ui.NewTester(func() {
+				ui.Box().Style(s.Padding(16)).Children(func() {
+					Tabs(tabIdx, []string{"All", "Recommendations", "TV"}, tc.variant, colors).Label("Media Tabs")
+				})
+			}, 500, 120)
+			defer tt.Close()
+			tt.Frame()
+
+			before, ok := tt.Find(tc.indicator)
+			if !ok {
+				t.Fatalf("expected %s visible before click", tc.indicator)
+			}
+			targetTab, ok := tt.Find("Recommendations")
+			if !ok {
+				t.Fatal("expected Recommendations tab visible")
+			}
+
+			if err := tt.Click("Recommendations"); err != nil {
+				t.Fatalf("click Recommendations: %v", err)
+			}
+			tt.Frame()
+			tt.Advance(60 * time.Millisecond)
+
+			mid, ok := tt.Find(tc.indicator)
+			if !ok {
+				t.Fatalf("expected %s visible mid-flight", tc.indicator)
+			}
+			if mid.X <= before.X+1 || mid.X >= targetTab.X-1 {
+				t.Errorf("expected %s to animate mid-flight: before=%.1f mid=%.1f target=%.1f",
+					tc.indicator, before.X, mid.X, targetTab.X)
+			}
+
+			tt.Advance(400 * time.Millisecond)
+			after, ok := tt.Find(tc.indicator)
+			if !ok {
+				t.Fatalf("expected %s visible after settle", tc.indicator)
+			}
+			targetSettled, ok := tt.Find("Recommendations")
+			if !ok {
+				t.Fatal("expected Recommendations tab visible after settle")
+			}
+			if diff := after.X - targetSettled.X; diff < -0.5 || diff > 0.5 {
+				t.Errorf("expected settled %s X (%.1f) to align with tab X (%.1f)", tc.indicator, after.X, targetSettled.X)
+			}
+			assertStudioReactiveClean(t, tt)
+		})
+	}
 }

@@ -44,35 +44,12 @@ type windowsAssociationRegistry interface {
 func registerWindowsAssociations(reg windowsAssociationRegistry, exe string, req FileAssociationRequest) error {
 	quotedExe := `"` + exe + `"`
 	icon := quotedExe + ",0"
-	spec := make(map[string]string, len(req.Extensions))
-	for _, entry := range config.AllKnownAssociationExtensions(req.CustomExtensions) {
-		spec[entry.Extension] = entry.Description
-	}
-	for _, entry := range req.CustomExtensions {
-		if entry.Description != "" {
-			spec[entry.Extension] = entry.Description
-		}
-	}
-
 	previous, err := reg.valueNames(windowsFileAssoc)
 	if err != nil {
 		return err
 	}
-	for _, ext := range req.Extensions {
-		progID := "BeePlayer." + ext
-		desc := spec[ext]
-		if desc == "" {
-			desc = strings.ToUpper(ext) + " file"
-		}
-		if err := writeWindowsVerb(reg, windowsClasses+progID, `\shell\open`, desc, icon, quotedExe+` "%1"`); err != nil {
-			return err
-		}
-		if err := reg.writeStrings(windowsClasses+"."+ext+`\OpenWithProgids`, map[string]string{progID: ""}); err != nil {
-			return err
-		}
-		if err := reg.writeStrings(windowsFileAssoc, map[string]string{"." + ext: progID}); err != nil {
-			return err
-		}
+	if err := registerWindowsFileTypes(reg, exe, req); err != nil {
+		return err
 	}
 	for _, name := range previous {
 		ext, err := config.NormalizeExtension(name)
@@ -93,15 +70,46 @@ func registerWindowsAssociations(reg windowsAssociationRegistry, exe string, req
 			return err
 		}
 	}
+	return errors.Join(updateWindowsFolderVerbs(reg, req, quotedExe, icon), updateWindowsAutoPlay(reg, req.AutoPlay, quotedExe, icon))
+}
+
+// Home only adds video capabilities. Only an explicit Apply in Associations
+// should remove other formats or alter folder verbs and AutoPlay.
+func registerWindowsFileTypes(reg windowsAssociationRegistry, exe string, req FileAssociationRequest) error {
+	quotedExe := `"` + exe + `"`
+	icon := quotedExe + ",0"
+	spec := make(map[string]string, len(req.Extensions))
+	for _, entry := range config.AllKnownAssociationExtensions(req.CustomExtensions) {
+		spec[entry.Extension] = entry.Description
+	}
+	for _, entry := range req.CustomExtensions {
+		if entry.Description != "" {
+			spec[entry.Extension] = entry.Description
+		}
+	}
+
+	for _, ext := range req.Extensions {
+		progID := "BeePlayer." + ext
+		desc := spec[ext]
+		if desc == "" {
+			desc = strings.ToUpper(ext) + " file"
+		}
+		if err := writeWindowsVerb(reg, windowsClasses+progID, `\shell\open`, desc, icon, quotedExe+` "%1"`); err != nil {
+			return err
+		}
+		if err := reg.writeStrings(windowsClasses+"."+ext+`\OpenWithProgids`, map[string]string{progID: ""}); err != nil {
+			return err
+		}
+		if err := reg.writeStrings(windowsFileAssoc, map[string]string{"." + ext: progID}); err != nil {
+			return err
+		}
+	}
 	if err := reg.writeStrings(windowsCapabilities, map[string]string{
 		"ApplicationName": "BeePlayer", "ApplicationDescription": "BeePlayer media player", "ApplicationIcon": icon,
 	}); err != nil {
 		return err
 	}
-	if err := reg.writeStrings(windowsRegistered, map[string]string{"BeePlayer": windowsCapabilities}); err != nil {
-		return err
-	}
-	return errors.Join(updateWindowsFolderVerbs(reg, req, quotedExe, icon), updateWindowsAutoPlay(reg, req.AutoPlay, quotedExe, icon))
+	return reg.writeStrings(windowsRegistered, map[string]string{"BeePlayer": windowsCapabilities})
 }
 
 func writeWindowsVerb(reg windowsAssociationRegistry, path, verb, label, icon, command string) error {
@@ -206,15 +214,33 @@ func openWindowsSettingsURI(uri string) error {
 	return windows.ShellExecute(0, nil, file, nil, nil, showNormal)
 }
 
+var assocQueryString = windows.NewLazySystemDLL("shlwapi.dll").NewProc("AssocQueryStringW")
+
 func (platformExtras) QueryDefaultExtensions(exts []string) map[string]bool {
+	// Ask the shell for the effective executable. The installer uses
+	// io.beeplayer.app.<ext>, the app uses BeePlayer.<ext>, and Open With
+	// can use Applications\BeePlayer.exe. None requires parsing UserChoice.
+	exe, err := os.Executable()
+	if err != nil || assocQueryString.Find() != nil {
+		return queryNormalizedExtensions(exts, func(string) bool { return false })
+	}
+	const assocstrExecutable = 2
+	buf := make([]uint16, 32768)
 	return queryNormalizedExtensions(exts, func(ext string) bool {
-		return windowsIsBeePlayerDefault(currentUserAssociations{}, ext)
+		extension, err := windows.UTF16PtrFromString("." + ext)
+		if err != nil {
+			return false
+		}
+		size := uint32(len(buf))
+		hr, _, _ := assocQueryString.Call(0, assocstrExecutable, uintptr(unsafe.Pointer(extension)), 0,
+			uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size)))
+		return hr == 0 && strings.EqualFold(windows.UTF16ToString(buf), exe)
 	})
 }
 
 func windowsIsBeePlayerDefault(reg windowsAssociationRegistry, ext string) bool {
 	progID, err := reg.readString(windowsUserChoice+"."+ext+`\UserChoice`, "ProgId")
-	return err == nil && strings.HasPrefix(strings.ToLower(progID), "beeplayer")
+	return err == nil && strings.EqualFold(progID, "BeePlayer."+ext)
 }
 
 type currentUserAssociations struct{}

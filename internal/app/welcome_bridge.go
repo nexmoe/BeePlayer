@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,10 +24,13 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
-	"github.com/nexmoe/BeePlayer/internal/download"
+	"github.com/nexmoe/BeePlayer/internal/ffmpeg"
 	"github.com/nexmoe/BeePlayer/internal/library"
+	"github.com/nexmoe/BeePlayer/internal/logger"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/platform"
+	"github.com/nexmoe/BeePlayer/internal/plugin"
+	"github.com/nexmoe/BeePlayer/internal/sourceplugin"
 	"github.com/nexmoe/BeePlayer/internal/ui/welcome"
 	"github.com/nexmoe/BeePlayer/internal/vfs"
 )
@@ -165,8 +169,6 @@ var (
 	_ welcome.DefaultPlayerProvider   = welcomeDefaultPlayer{}
 )
 
-var defaultVideoProbeExtensions = []string{"mp4", "mkv", "mov"}
-
 func defaultVideoPlayerExtensions() []string {
 	exts := make([]string, 0, len(model.VideoExtensions))
 	for _, ext := range model.VideoExtensions {
@@ -182,47 +184,51 @@ func defaultVideoPlayerExtensions() []string {
 	return slices.Compact(exts)
 }
 
-func (p welcomeDefaultPlayer) IsDefaultVideoPlayer() bool {
+func (p welcomeDefaultPlayer) DefaultVideoFormats() ([]string, int) {
 	if p.app == nil || p.app.Extras == nil {
-		return true
+		return nil, 0
 	}
-	status := platform.QueryDefaultExtensions(p.app.Extras, defaultVideoProbeExtensions)
-	for _, ext := range defaultVideoProbeExtensions {
+	exts := welcome.QuickVideoFormats
+	if runtime.GOOS == "windows" {
+		// The system page lets the user choose any of our video formats.
+		exts = defaultVideoPlayerExtensions()
+	}
+	status := platform.QueryDefaultExtensions(p.app.Extras, exts)
+	var active []string
+	for _, ext := range exts {
 		if status[ext] {
-			return true
+			active = append(active, ext)
 		}
 	}
-	return false
+	return active, len(exts)
 }
 
-func (p welcomeDefaultPlayer) SetAsDefaultVideoPlayer() error {
+func (p welcomeDefaultPlayer) OpenDefaultAppsSettings() error {
 	if p.app == nil || p.app.Extras == nil {
 		return platform.ErrUnsupported
 	}
+	return platform.OpenDefaultAppsSettings(p.app.Extras)
+}
+
+func (p welcomeDefaultPlayer) SetAsDefaultVideoPlayer(ext string) error {
+	if p.app == nil || p.app.Extras == nil {
+		return platform.ErrUnsupported
+	}
+	if ext != "" {
+		if !slices.Contains(welcome.QuickVideoFormats, ext) {
+			return platform.ErrUnsupported
+		}
+		return platform.ApplyFileAssociations(p.app.Extras, platform.FileAssociationRequest{Extensions: []string{ext}})
+	}
+	if runtime.GOOS == "darwin" {
+		// A blanket request can produce a separate confirmation for every type.
+		return platform.ErrUnsupported
+	}
 	exts := defaultVideoPlayerExtensions()
-	var assoc config.FileAssociationConfig
-	if p.app.Config != nil {
-		assoc = config.ReadFileAssociations(p.app.Config)
-	}
-	iconStyle := assoc.IconStyle
-	if iconStyle == "" {
-		iconStyle = "default"
-	}
-	req := platform.FileAssociationRequest{
-		Extensions:        exts,
-		IconStyle:         iconStyle,
-		FolderContextMenu: assoc.FolderContextMenu,
-		ShowPlaylistMenu:  assoc.ShowPlaylistMenu,
-		ShowPlayMenu:      assoc.ShowPlayMenu,
-		AutoPlay:          assoc.AutoPlay,
-	}
-	if err := platform.ApplyFileAssociations(p.app.Extras, req); err != nil {
-		return err
-	}
-	if runtime.GOOS == "windows" && !p.IsDefaultVideoPlayer() {
+	if runtime.GOOS == "windows" {
 		return p.app.Extras.SetAsDefaultPlayer(exts)
 	}
-	return nil
+	return platform.ApplyFileAssociations(p.app.Extras, platform.FileAssociationRequest{Extensions: exts})
 }
 
 func (b welcomeBridge) Subscribe(fn func()) func() { return b.app.media.changes.subscribe(fn) }
@@ -242,6 +248,24 @@ func (b welcomeBridge) db() (*library.DB, context.Context, bool) {
 	return b.app.LibraryDB, b.app.media.ctx, true
 }
 
+func (a *Application) welcomeSourcePluginIcon() func(welcome.SourceKind, string) image.Image {
+	entries := make(map[string]plugin.StoreEntry)
+	for _, entry := range sourceplugin.Store().StoreCatalog() {
+		entries[entry.ID] = entry
+	}
+	return func(kind welcome.SourceKind, id string) image.Image {
+		if id == "" {
+			adapter, _ := a.Plugins.NativeSource(kind)
+			id = adapter.Manifest.Identifier
+		}
+		entry := entries[id]
+		if installed := a.Plugins.Plugin(id); installed != nil {
+			return entry.InstalledIcon(installed)
+		}
+		return entry.IconImage()
+	}
+}
+
 func (a *Application) newWelcomeWindow(version string) *welcome.WelcomeWindow {
 	b := welcomeBridge{app: a}
 	var settingsHost welcome.SettingsHost
@@ -250,18 +274,23 @@ func (a *Application) newWelcomeWindow(version string) *welcome.WelcomeWindow {
 	}
 	w := welcome.New(welcome.WelcomeDeps{
 		PluginSlots: a.PluginSlots, PluginSDUI: a.PluginSDUI, PluginSurfaces: a.PluginSurfaces, PluginThemes: a.PluginThemes,
-		MountPluginWebView: a.mountPluginWebView, PluginSourceSchemas: a.pluginSourceSchemas, BuiltinSourceKinds: a.Plugins.BuiltinSourceKinds,
-		AvailableSourcePlugins: a.availableSourcePlugins, PrepareSourcePlugin: a.prepareSourcePlugin, PrepareExistingSource: a.prepareExistingSource,
+		MountPluginWebView: a.mountPluginWebView, PluginSourceSchemas: a.pluginSourceSchemas, BuiltinSourceKinds: a.Plugins.NativeSourceKinds,
+		StoreSourceKinds: sourceplugin.StoreSourceKinds, SourcePluginIcon: a.welcomeSourcePluginIcon(),
+		PrepareExistingSource: func(ctx context.Context, id string) error {
+			_, err := a.sourceProviderForUse(ctx, id)
+			return err
+		},
 		PluginSearchProviders: a.pluginSearchProviders, PluginSearchProvidersCtx: a.pluginSearchProvidersCtx,
 		OnPluginAction: a.onPluginAction, OnPluginRouteActivate: a.activatePluginRoute,
 		Config: a.Config, History: a.History, FFmpeg: a.FFmpeg, ThumbCache: a.ThumbnailCache, Version: version,
 		Library: welcomeLibrary{b}, Sources: welcomeSources{b}, Downloads: welcomeDownloads{b}, MediaAuth: welcomeSources{b}, DefaultPlayer: welcomeDefaultPlayer{app: a}, Settings: settingsHost,
-		ArtworkLoader: a.loadWelcomeArtwork, HeroArtworkLoader: a.loadWelcomeHeroArtwork, DetailSections: a.welcomeDetailSections, AppActions: a.Actions,
+		ArtworkLoader: a.loadWelcomeArtwork, HeroArtworkLoader: a.loadWelcomeHeroArtwork, CachedArtworkLoader: a.loadCachedWelcomeArtwork,
+		PosterLoader: a.loadWelcomeHistoryPoster, DetailSections: a.welcomeDetailSections, AppActions: a.Actions,
 		Actions: welcome.WelcomeActions{
 			OpenFileDialog: a.Actions.OpenFileDialog, OpenURLWindow: a.Actions.OpenURLWindow, OpenSettingsWindow: a.Actions.OpenSettingsWindow,
 			OpenExternalURL: a.openExternalURL,
 			PlayFiles:       func(paths []string) { a.openFiles(paths, false) },
-			LaunchPlayback:  a.playWelcomeURL,
+			PlayURL:         a.playWelcomeURL,
 			RevealFile:      func(name string) { _ = a.Extras.OpenInFileManager(name) },
 			ChooseFolder: func() (string, bool) {
 				items, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Directory: true})
@@ -273,7 +302,6 @@ func (a *Application) newWelcomeWindow(version string) *welcome.WelcomeWindow {
 		},
 	})
 	w.OnToggleBigScreen = a.ToggleBigScreenMode
-	w.SetLANPairCallbacks(a.lanPairCallbacks())
 	a.wireReviewWorkbench(w)
 	return w
 }
@@ -286,19 +314,369 @@ func (a *Application) loadWelcomeHeroArtwork(ctx context.Context, reference stri
 	return a.loadWelcomeArtworkLevel(ctx, reference, library.ArtworkOriginal)
 }
 
+func (a *Application) loadCachedWelcomeArtwork(ctx context.Context, reference string, original bool) (*ui.Bitmap, bool) {
+	if ctx.Err() != nil || a.ensureMediaPlatform() != nil {
+		return nil, false
+	}
+	level := library.ArtworkCard
+	if original {
+		level = library.ArtworkOriginal
+	}
+	data, ok := a.Library.Artwork.Cached(reference, level)
+	if !ok || ctx.Err() != nil {
+		return nil, false
+	}
+	return decodeWelcomeArtwork(data, level)
+}
+
 func (a *Application) loadWelcomeArtworkLevel(ctx context.Context, reference string, level library.ArtworkLevel) (*ui.Bitmap, bool) {
 	if err := a.ensureMediaPlatform(); err != nil {
 		return nil, false
 	}
+	start := time.Now()
 	data, err := a.Library.Artwork.Get(ctx, reference, level)
-	if err != nil {
-		return nil, false
+	var bmp *ui.Bitmap
+	var ok bool
+	if err == nil && ctx.Err() == nil {
+		bmp, ok = decodeWelcomeArtwork(data, level)
+	}
+	if elapsed := time.Since(start); ctx.Err() == nil && (!ok || elapsed >= 2*time.Second) {
+		// Correlate with the on-disk filename without logging private paths,
+		// signed URLs or arbitrary provider errors.
+		result := "slow"
+		var status library.ArtworkHTTPStatus
+		switch {
+		case errors.Is(err, context.DeadlineExceeded):
+			result = "timeout"
+		case errors.As(err, &status):
+			result = fmt.Sprintf("http_%d", status)
+		case err != nil:
+			result = fmt.Sprintf("%T", err)
+		case !ok:
+			result = "decode_failed"
+		}
+		sum := sha256.Sum256([]byte(reference))
+		logger.Event(logger.General, logger.LevelDebug, "artwork.load",
+			logger.Field{Key: "id", Value: fmt.Sprintf("%x", sum[:6])},
+			logger.Field{Key: "level", Value: level}, logger.Field{Key: "result", Value: result},
+			logger.Field{Key: "elapsed_ms", Value: elapsed.Milliseconds()})
+	}
+	return bmp, ok
+}
+
+func decodeWelcomeArtwork(data []byte, level library.ArtworkLevel) (*ui.Bitmap, bool) {
+	maxSide := 1920
+	if level == library.ArtworkCard {
+		maxSide = 720
+	}
+	if bmp, err := ui.DecodeBitmapScaled(data, maxSide); err == nil && bmp != nil {
+		return bmp, true
 	}
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
 		return nil, false
 	}
 	return ui.NewBitmap(img), true
+}
+
+const welcomePosterFrameWidth = 640
+
+func welcomePosterSeekSeconds(entry model.HistoryEntry) float64 {
+	dur := entry.Duration.Seconds()
+	prog := entry.Progress.Seconds()
+	if prog >= 1 && (dur <= 0 || prog < dur-1) {
+		return prog
+	}
+	if dur >= 10 {
+		return min(dur*0.15, 30)
+	}
+	if dur > 1 {
+		return dur * 0.2
+	}
+	return 5
+}
+
+func streamPosterCacheKey(seed string, width int) ffmpeg.CacheKey {
+	sum := sha256.Sum256([]byte(seed))
+	return ffmpeg.CacheKey{FileHash: fmt.Sprintf("%x", sum), Width: width}
+}
+
+func (a *Application) loadWelcomeHistoryPoster(ctx context.Context, entry model.HistoryEntry) (model.Thumbnail, bool) {
+	if entry.URL == "" || a.FFmpeg == nil {
+		return model.Thumbnail{}, false
+	}
+	if localPath, ok := localWelcomePosterPath(entry.URL); ok {
+		return a.loadLocalWelcomePoster(ctx, localPath, entry)
+	}
+	u, err := url.Parse(entry.URL)
+	if err != nil {
+		return model.Thumbnail{}, false
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https":
+		return a.loadStreamWelcomePoster(ctx, entry.URL, "url:"+entry.URL, entry)
+	case "beeplayer-file":
+		return a.loadIndexedWelcomePoster(ctx, u.Opaque, entry)
+	case "beeplayer-vfs":
+		q := u.Query()
+		return a.loadVFSWelcomePoster(ctx, q.Get("source"), q.Get("path"), nil, entry)
+	default:
+		return model.Thumbnail{}, false
+	}
+}
+
+func localWelcomePosterPath(raw string) (string, bool) {
+	if raw == "" || strings.HasPrefix(raw, "beeplayer-file:") || strings.HasPrefix(raw, "beeplayer-vfs:") {
+		return "", false
+	}
+	if !strings.Contains(raw, "://") {
+		return raw, true
+	}
+	u, err := url.Parse(raw)
+	if err != nil || !strings.EqualFold(u.Scheme, "file") {
+		return "", false
+	}
+	p := u.Path
+	if runtime.GOOS == "windows" && len(p) >= 3 && p[0] == '/' && p[2] == ':' {
+		p = p[1:]
+	}
+	return p, p != ""
+}
+
+func (a *Application) loadLocalWelcomePoster(ctx context.Context, filePath string, entry model.HistoryEntry) (model.Thumbnail, bool) {
+	if filePath == "" || a.FFmpeg == nil || ctx.Err() != nil {
+		return model.Thumbnail{}, false
+	}
+	if isAudioFileExt(filepath.Ext(filePath)) {
+		if art, _, err := a.FFmpeg.ReadArtwork(ctx, filePath); err == nil && len(art) > 0 {
+			if thumb, ok := decodeWelcomeThumbBytes(art, 720); ok {
+				return thumb, true
+			}
+		}
+		return model.Thumbnail{}, false
+	}
+	cache := a.ThumbnailCache
+	if cache != nil {
+		for _, w := range []int{welcomePosterFrameWidth, 360} {
+			if k, err := ffmpeg.NewCacheKey(filePath, w); err == nil {
+				if thumb, hit, err := cache.LookupFrame(ctx, k, 0); err == nil && hit {
+					return thumb, true
+				}
+			}
+			if ctx.Err() != nil {
+				return model.Thumbnail{}, false
+			}
+		}
+		if timelineKey, err := ffmpeg.NewCacheKey(filePath, ffmpeg.TimelineThumbnailPixelWidth); err == nil {
+			if thumb, hit, err := cache.LookupFrame(ctx, timelineKey, entry.Progress.Seconds()); err == nil && hit {
+				return thumb, true
+			}
+		}
+		if ctx.Err() != nil {
+			return model.Thumbnail{}, false
+		}
+	}
+	seekSec := welcomePosterSeekSeconds(entry)
+	thumb, batch, err := a.FFmpeg.ExtractPoster(ctx, filePath, welcomePosterFrameWidth, seekSec)
+	if err != nil {
+		return model.Thumbnail{}, false
+	}
+	if cache != nil {
+		if k, err := ffmpeg.NewCacheKey(filePath, welcomePosterFrameWidth); err == nil {
+			_ = cache.StoreBatch(k, batch)
+		}
+	}
+	return thumb, true
+}
+
+func (a *Application) loadIndexedWelcomePoster(ctx context.Context, fileID string, entry model.HistoryEntry) (model.Thumbnail, bool) {
+	if fileID == "" || ctx.Err() != nil {
+		return model.Thumbnail{}, false
+	}
+	if err := a.ensureMediaPlatform(); err != nil || a.LibraryDB == nil {
+		return model.Thumbnail{}, false
+	}
+	file, err := a.LibraryDB.GetMediaFile(ctx, fileID)
+	if err != nil {
+		return model.Thumbnail{}, false
+	}
+	if file.IsLocalCopy {
+		if file.SourceID == "beeplayer.offline" && a.DownloadResolver != nil {
+			if local, err := a.DownloadResolver.DetachedCopy(ctx, file); err == nil && local != "" {
+				return a.loadLocalWelcomePoster(ctx, local, entry)
+			}
+		}
+		if file.OriginFileID != "" {
+			if a.DownloadResolver != nil {
+				if out, err := a.DownloadResolver.ResolveRoute(ctx, file.SourceID, file.Path, file.ID, ""); err == nil && out.LocalPath != "" {
+					return a.loadLocalWelcomePoster(ctx, out.LocalPath, entry)
+				}
+			}
+			if orig, err := a.LibraryDB.GetMediaFile(ctx, file.OriginFileID); err == nil {
+				file = orig
+			}
+		}
+	}
+	if entry.Duration <= 0 && file.DurationSec > 0 {
+		entry.Duration = time.Duration(file.DurationSec * float64(time.Second))
+	}
+	return a.loadVFSWelcomePoster(ctx, file.SourceID, file.Path, &file, entry)
+}
+
+func (a *Application) loadVFSWelcomePoster(ctx context.Context, sourceID, rawPath string, file *library.MediaFile, entry model.HistoryEntry) (model.Thumbnail, bool) {
+	clean, err := vfs.CleanPath(rawPath)
+	if err != nil || clean == "" || sourceID == "" || ctx.Err() != nil {
+		return model.Thumbnail{}, false
+	}
+	if isAudioFileExt(path.Ext(clean)) {
+		return model.Thumbnail{}, false
+	}
+	if err := a.ensureMediaPlatform(); err != nil {
+		return model.Thumbnail{}, false
+	}
+	p, err := a.sourceProvider(ctx, sourceID)
+	if err != nil {
+		return model.Thumbnail{}, false
+	}
+	if local, ok := p.(*vfs.Local); ok {
+		localPath, err := local.PlaybackPath(ctx, clean)
+		if err != nil {
+			return model.Thumbnail{}, false
+		}
+		return a.loadLocalWelcomePoster(ctx, localPath, entry)
+	}
+	seed := "vfs:" + sourceID + "\x00" + clean
+	if file != nil && file.ETag != "" {
+		seed += "\x00" + file.ETag
+	}
+	key := streamPosterCacheKey(seed, welcomePosterFrameWidth)
+	if a.ThumbnailCache != nil {
+		if thumb, hit, err := a.ThumbnailCache.LookupFrame(ctx, key, 0); err == nil && hit {
+			return thumb, true
+		}
+		if ctx.Err() != nil {
+			return model.Thumbnail{}, false
+		}
+	}
+	slot := a.media.streamPosterSlot
+	if slot != nil {
+		select {
+		case slot <- struct{}{}:
+			defer func() { <-slot }()
+		case <-ctx.Done():
+			return model.Thumbnail{}, false
+		}
+	}
+	extractCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	streamURL, release, err := a.openPosterStreamURL(extractCtx, p, file, clean)
+	if err != nil {
+		return model.Thumbnail{}, false
+	}
+	defer release()
+	return a.extractAndCacheStreamPoster(extractCtx, streamURL, key, entry)
+}
+
+func (a *Application) loadStreamWelcomePoster(ctx context.Context, streamURL, seed string, entry model.HistoryEntry) (model.Thumbnail, bool) {
+	if streamURL == "" || a.FFmpeg == nil || ctx.Err() != nil {
+		return model.Thumbnail{}, false
+	}
+	key := streamPosterCacheKey(seed, welcomePosterFrameWidth)
+	if a.ThumbnailCache != nil {
+		if thumb, hit, err := a.ThumbnailCache.LookupFrame(ctx, key, 0); err == nil && hit {
+			return thumb, true
+		}
+		if ctx.Err() != nil {
+			return model.Thumbnail{}, false
+		}
+	}
+	if err := a.ensureMediaPlatform(); err == nil && a.media.streamPosterSlot != nil {
+		select {
+		case a.media.streamPosterSlot <- struct{}{}:
+			defer func() { <-a.media.streamPosterSlot }()
+		case <-ctx.Done():
+			return model.Thumbnail{}, false
+		}
+	}
+	extractCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	return a.extractAndCacheStreamPoster(extractCtx, streamURL, key, entry)
+}
+
+func (a *Application) extractAndCacheStreamPoster(ctx context.Context, streamURL string, key ffmpeg.CacheKey, entry model.HistoryEntry) (model.Thumbnail, bool) {
+	seekSec := welcomePosterSeekSeconds(entry)
+	thumb, batch, err := a.FFmpeg.ExtractStreamPoster(ctx, streamURL, welcomePosterFrameWidth, seekSec)
+	if err != nil {
+		return model.Thumbnail{}, false
+	}
+	if a.ThumbnailCache != nil {
+		_ = a.ThumbnailCache.StoreBatch(key, batch)
+	}
+	return thumb, true
+}
+
+func (a *Application) openPosterStreamURL(ctx context.Context, p vfs.Provider, file *library.MediaFile, clean string) (string, func(), error) {
+	if ps, ok := p.(*vfs.PluginSource); ok {
+		if info, err := ps.Stat(ctx, clean); err == nil && info.Live {
+			return "", func() {}, fs.ErrInvalid
+		}
+		if file != nil {
+			if resolved, _, err := a.playbackStream(ctx, *file, clean, "", ps, 0); err == nil &&
+				resolved.Direct && resolved.URL != "" && len(resolved.Headers) == 0 &&
+				!strings.EqualFold(resolved.Format, "hls") && !strings.EqualFold(resolved.Format, "m3u8") {
+				return resolved.URL, func() {}, nil
+			}
+		}
+	}
+	gw, err := a.gateway()
+	if err != nil {
+		return "", nil, err
+	}
+	stream, err := gw.Open(ctx, p, clean)
+	if err != nil {
+		return "", nil, err
+	}
+	return stream.URL, func() { _ = stream.Close() }, nil
+}
+
+func isAudioFileExt(ext string) bool {
+	switch strings.ToLower(ext) {
+	case ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".wav", ".wma", ".alac", ".aiff", ".ape":
+		return true
+	default:
+		return false
+	}
+}
+
+func decodeWelcomeThumbBytes(raw []byte, maxEdge int) (model.Thumbnail, bool) {
+	img, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return model.Thumbnail{}, false
+	}
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 {
+		return model.Thumbnail{}, false
+	}
+	dstW, dstH := w, h
+	if maxEdge > 0 && max(w, h) > maxEdge {
+		if w >= h {
+			dstW = maxEdge
+			dstH = max(1, h*maxEdge/w)
+		} else {
+			dstH = maxEdge
+			dstW = max(1, w*maxEdge/h)
+		}
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+	for y := 0; y < dstH; y++ {
+		sy := b.Min.Y + y*h/dstH
+		for x := 0; x < dstW; x++ {
+			sx := b.Min.X + x*w/dstW
+			dst.Set(x, y, img.At(sx, sy))
+		}
+	}
+	return model.Thumbnail{Width: dstW, Height: dstH, RGBA: dst.Pix}, true
 }
 
 func (a *Application) welcomeDetailSections(item *welcome.MediaDetail) []welcome.DetailSection {
@@ -346,49 +724,6 @@ func filePlayURL(file library.MediaFile) string {
 func sourcePlayURL(source, name string) string {
 	values := url.Values{"source": {source}, "path": {name}}
 	return (&url.URL{Scheme: "beeplayer-vfs", RawQuery: values.Encode()}).String()
-}
-
-func (a *Application) playWelcomeURL(raw string, complete func(error)) {
-	finish := func(err error) {
-		mediaWarning("open welcome playback", err)
-		complete(err)
-	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "beeplayer-vfs" && u.Scheme != "beeplayer-file" {
-		open := func() { finish(a.openFilesWithResult([]string{raw}, false)) }
-		if a.uiReady {
-			mygo.App.WhenReady(open)
-		} else {
-			open()
-		}
-		return
-	}
-	if !a.uiReady {
-		finish(a.playWelcomeMedia(u))
-		return
-	}
-	go func() {
-		err := a.playWelcomeMedia(u)
-		mygo.App.WhenReady(func() { finish(err) })
-	}()
-}
-
-func (a *Application) playWelcomeMedia(u *url.URL) error {
-	ctx, done, err := a.startMediaWork()
-	if err != nil {
-		return err
-	}
-	defer done()
-	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
-	defer cancel()
-	if u.Scheme == "beeplayer-file" {
-		return a.playIndexedURL(ctx, u)
-	}
-	ctx, err = a.catalogPlaybackContext(ctx, u)
-	if err != nil {
-		return err
-	}
-	return a.PlayVFS(ctx, u.Query().Get("source"), u.Query().Get("path"))
 }
 
 func parseContinueFilename(candidates ...string) library.ParsedFilename {
@@ -528,11 +863,8 @@ func (b welcomeLibrary) ResolveHistoryMetadata(urls []string) map[string]welcome
 	if len(urls) == 0 {
 		return nil
 	}
-	idx := b.index()
+	idx := b.indexPtr()
 	roots := localSourceRoots(idx.sourceRows)
-	if len(roots) == 0 {
-		return nil
-	}
 	out := make(map[string]welcome.HistoryMetadata, len(urls))
 	for _, raw := range urls {
 		if raw == "" {
@@ -541,13 +873,87 @@ func (b welcomeLibrary) ResolveHistoryMetadata(urls []string) map[string]welcome
 		if _, done := out[raw]; done {
 			continue
 		}
-		entry, src, found := idx.resolveLocalPlaybackEntry(roots, raw)
-		if !found || entry.File == nil || entry.Item.ID == "" {
+		var entry library.PlaybackEntry
+		var src library.Source
+		playURL := raw
+		parsed, _ := url.Parse(raw)
+		progressKey := historyProgressKey(parsed, raw)
+		var remembered personalMedia
+		if parsed != nil && (parsed.Scheme == "beeplayer-file" || parsed.Scheme == "beeplayer-vfs") {
+			remembered = historyPersonalMedia(idx, parsed)
+		}
+		switch {
+		case strings.HasPrefix(raw, "beeplayer-file:"):
+			if u, err := url.Parse(raw); err == nil {
+				entry = idx.playbackEntry(u.Opaque)
+				if entry.File != nil {
+					src = idx.sources[entry.File.SourceID]
+				}
+			}
+		case strings.HasPrefix(raw, "beeplayer-vfs:"):
+			u, err := url.Parse(raw)
+			if err != nil {
+				continue
+			}
+			q := u.Query()
+			sourceID, name := q.Get("source"), q.Get("path")
+			src = idx.sources[sourceID]
+			key := library.MediaFileID(sourceID, name)
+			if id := q.Get("catalog"); id != "" {
+				if play, ok := idx.personal.Plays[key]; ok && play.Record.SourceID == sourceID &&
+					play.Episode.Path == name && library.CatalogItemID(sourceID, play.Record.Card.ID) == id {
+					play = idx.displayCatalogPlayback(play)
+					meta := catalogHistoryMetadata(play, src, raw)
+					meta.HideFromContinue = idx.hideHistoryContinue(remembered, progressKey)
+					out[raw] = meta
+					continue
+				}
+			}
+			entry = idx.playbackEntry(key)
+			if entry.File == nil {
+				if file := idx.fileBySourcePath[sourcePathKey{sourceID: sourceID, remotePath: name}]; file != nil {
+					entry = idx.playbackEntry(firstNonempty(file.OriginFileID, file.ID))
+				}
+			}
+			if entry.File != nil && q.Get("catalog") == "" && q.Get("work") == "" {
+				playURL = filePlayURL(*entry.File)
+			}
+		default:
+			entry, src, _ = idx.resolveLocalPlaybackEntry(roots, raw)
+			if entry.File != nil {
+				playURL = filePlayURL(*entry.File)
+			}
+		}
+		if entry.File != nil {
+			progressKey = firstNonempty(entry.File.OriginFileID, entry.File.ID, progressKey)
+			if remembered.itemID == "" {
+				remembered = idx.indexedPersonalMedia(entry.Item.ID, progressKey)
+			}
+		} else if row := idx.itemByID[remembered.itemID]; row != nil {
+			entry.Item = *row
+			if remembered.number.episode > 0 {
+				for _, ep := range idx.episodes[row.ID] {
+					if ep.SeasonNum == remembered.number.season && ep.EpisodeNum == remembered.number.episode {
+						entry.Episode = idx.episodeByID[ep.ID]
+						break
+					}
+				}
+			}
+		}
+		hide := idx.hideHistoryContinue(remembered, progressKey)
+		if entry.File == nil && src.ID == "" && entry.Item.ID == "" && !hide {
 			continue
 		}
+		entry = idx.displayPlayback(entry)
 		backdropKey := entry.Item.BackdropKey
 		posterKey := entry.Item.PosterKey
-		title := firstNonempty(entry.Item.Title, entry.File.DisplayName)
+		title := entry.Item.Title
+		if title == "" && entry.File != nil {
+			title = entry.File.DisplayName
+			if title == "" && strings.HasPrefix(raw, "beeplayer-file:") {
+				title = path.Base(entry.File.Path)
+			}
+		}
 		if entry.Episode != nil && entry.Episode.SeasonNum > 1 {
 			meta := library.DecodeMediaMetadata(entry.Item.MetadataJSON)
 			if sm, ok := meta.Seasons[entry.Episode.SeasonNum]; ok {
@@ -575,7 +981,7 @@ func (b welcomeLibrary) ResolveHistoryMetadata(urls []string) map[string]welcome
 			SourceID:    src.ID,
 			SourceName:  src.Name,
 			SourceKind:  welcome.SourceKind(src.Kind),
-			PlayURL:     filePlayURL(*entry.File),
+			PlayURL:     playURL, HideFromContinue: hide,
 		}
 		if entry.Episode != nil {
 			meta.EpisodeID = entry.Episode.ID
@@ -591,6 +997,23 @@ func (b welcomeLibrary) ResolveHistoryMetadata(urls []string) map[string]welcome
 		out[raw] = meta
 	}
 	return out
+}
+
+func catalogHistoryMetadata(play library.CatalogPlayback, src library.Source, raw string) welcome.HistoryMetadata {
+	c, ep := play.Record.Card, play.Episode
+	meta := welcome.HistoryMetadata{
+		MediaID: library.CatalogItemID(play.Record.SourceID, c.ID), Title: c.Title,
+		PosterKey: c.ArtworkURL, BackdropKey: firstNonempty(ep.ArtworkURL, c.BackdropURL),
+		SourceID: play.Record.SourceID, SourceName: src.Name, SourceKind: welcome.SourceKind(src.Kind), PlayURL: raw,
+	}
+	if c.MediaKind == "series" {
+		meta.EpisodeID = library.MediaFileID(play.Record.SourceID, ep.Path)
+		meta.Subtitle, meta.SeasonNum, meta.EpisodeNum = ep.Name, ep.Season, ep.Episode
+		if ep.Season > 0 || ep.Episode > 0 {
+			meta.EpisodeCode = fmt.Sprintf("S%02dE%02d", ep.Season, ep.Episode)
+		}
+	}
+	return meta
 }
 
 // The snapshot holds the same playback relationships used by ContinueWatching
@@ -614,6 +1037,288 @@ func (idx *welcomeLibraryIndex) playbackEntry(id string) library.PlaybackEntry {
 	return entry
 }
 
+func shouldReplaceContinueItem(cur, cand welcome.ContinueItem) bool {
+	if cand.IsPlaying != cur.IsPlaying {
+		return cand.IsPlaying
+	}
+	if cand.IsPlaying && cur.IsPlaying {
+		if cand.PlayingUpdatedAt.After(cur.PlayingUpdatedAt) {
+			return true
+		}
+		if cur.PlayingUpdatedAt.After(cand.PlayingUpdatedAt) {
+			return false
+		}
+	}
+	if cand.LastPlayedAt.After(cur.LastPlayedAt) {
+		return true
+	}
+	if cur.LastPlayedAt.After(cand.LastPlayedAt) {
+		return false
+	}
+	return cur.IsNextUp && !cand.IsNextUp
+}
+
+func (b welcomeLibrary) ActivePlaybacks() []welcome.ActivePlaybackSession {
+	var idx *welcomeLibraryIndex
+	if _, _, ok := b.db(); ok {
+		idx = b.indexPtr()
+	}
+	var roots []localSourceRoot
+	if idx != nil {
+		roots = localSourceRoots(idx.sourceRows)
+	}
+	localSessions := b.app.collectLocalPlayingSessions()
+	out := make([]welcome.ActivePlaybackSession, 0, len(localSessions)+2)
+	for _, s := range localSessions {
+		if idx != nil {
+			if s.MediaKey != "" {
+				if row := idx.playbackEntry(s.MediaKey); row.File != nil {
+					if s.MediaID == "" {
+						s.MediaID = row.Item.ID
+					}
+					if s.EpisodeID == "" && row.Episode != nil {
+						s.EpisodeID = row.Episode.ID
+					}
+				} else if play, ok := idx.personal.Plays[s.MediaKey]; ok {
+					if s.MediaID == "" {
+						s.MediaID = library.CatalogItemID(play.Record.SourceID, play.Record.Card.ID)
+					}
+					if s.EpisodeID == "" && play.Record.Card.MediaKind == "series" {
+						s.EpisodeID = s.MediaKey
+					}
+				}
+			}
+			if s.LocalPath != "" {
+				if resolved, _, matched := idx.resolveLocalPlaybackEntry(roots, s.LocalPath); matched && resolved.File != nil {
+					orig := firstNonempty(resolved.File.OriginFileID, resolved.File.ID)
+					if s.MediaKey == "" || strings.ContainsAny(s.MediaKey, "/\\") {
+						s.MediaKey = orig
+					}
+					if s.MediaID == "" {
+						s.MediaID = resolved.Item.ID
+					}
+					if s.EpisodeID == "" && resolved.Episode != nil {
+						s.EpisodeID = resolved.Episode.ID
+					}
+				}
+			}
+		}
+		out = append(out, s)
+	}
+	b.app.media.mu.Lock()
+	syncMgr := b.app.SyncV2
+	b.app.media.mu.Unlock()
+	if syncMgr != nil {
+		for _, np := range syncMgr.ActiveRemotePlaybacks() {
+			s := welcome.ActivePlaybackSession{
+				MediaKey:        np.MediaKey,
+				MediaID:         np.MediaID,
+				EpisodeID:       np.EpisodeID,
+				Title:           np.Title,
+				Position:        mediaDuration(np.PositionSec),
+				Duration:        mediaDuration(np.DurationSec),
+				DeviceID:        np.DeviceID,
+				DeviceName:      np.DeviceName,
+				Platform:        np.Platform,
+				IsCurrentDevice: false,
+				UpdatedAt:       time.UnixMilli(np.UpdatedAt),
+			}
+			if idx != nil {
+				if row := idx.playbackEntry(s.MediaKey); row.File != nil {
+					if s.MediaID == "" {
+						s.MediaID = row.Item.ID
+					}
+					if s.EpisodeID == "" && row.Episode != nil {
+						s.EpisodeID = row.Episode.ID
+					}
+				} else if play, ok := idx.personal.Plays[s.MediaKey]; ok {
+					if s.MediaID == "" {
+						s.MediaID = library.CatalogItemID(play.Record.SourceID, play.Record.Card.ID)
+					}
+					if s.EpisodeID == "" && play.Record.Card.MediaKind == "series" {
+						s.EpisodeID = s.MediaKey
+					}
+				}
+			}
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func matchActiveSessionToContinue(item welcome.ContinueItem, s welcome.ActivePlaybackSession) bool {
+	if s.MediaKey != "" && item.ID != "" && item.ID == s.MediaKey {
+		return true
+	}
+	if s.EpisodeID != "" && item.EpisodeID != "" {
+		return item.EpisodeID == s.EpisodeID
+	}
+	if s.LocalPath != "" && item.LocalPath != "" {
+		if filepath.Clean(s.LocalPath) == filepath.Clean(item.LocalPath) {
+			return true
+		}
+	}
+	if s.URL != "" && item.URL != "" && s.URL == item.URL {
+		return true
+	}
+	if s.EpisodeID == "" && item.EpisodeID == "" && s.MediaID != "" && item.MediaID != "" && item.MediaID == s.MediaID {
+		return true
+	}
+	return false
+}
+
+func appendPlayingDevice(item *welcome.ContinueItem, s welcome.ActivePlaybackSession) {
+	item.IsPlaying = true
+	item.IsNextUp = false
+	if s.UpdatedAt.After(item.PlayingUpdatedAt) {
+		item.PlayingUpdatedAt = s.UpdatedAt
+	}
+	if item.Duration <= 0 && s.Duration > 0 {
+		item.Duration = s.Duration
+		if s.Position > 0 {
+			item.Position = s.Position
+		}
+		if item.Duration > item.Position {
+			item.Remaining = item.Duration - item.Position
+		}
+	}
+	dev := welcome.ActivePlaybackDevice{
+		DeviceID:        s.DeviceID,
+		DeviceName:      s.DeviceName,
+		Platform:        s.Platform,
+		IsCurrentDevice: s.IsCurrentDevice,
+		UpdatedAt:       s.UpdatedAt,
+	}
+	for i := range item.PlayingDevices {
+		if item.PlayingDevices[i].DeviceID == dev.DeviceID {
+			if dev.UpdatedAt.After(item.PlayingDevices[i].UpdatedAt) {
+				item.PlayingDevices[i] = dev
+			}
+			return
+		}
+	}
+	item.PlayingDevices = append(item.PlayingDevices, dev)
+}
+
+func (idx *welcomeLibraryIndex) continueItemForActiveSession(s welcome.ActivePlaybackSession, roots []localSourceRoot) (welcome.ContinueItem, string, string, bool) {
+	if s.MediaKey != "" {
+		if row := idx.playbackEntry(s.MediaKey); row.File != nil {
+			if library.DecodeMediaMetadata(row.Item.MetadataJSON).Live {
+				return welcome.ContinueItem{}, "", "", false
+			}
+			row.Progress = idx.progress[s.MediaKey]
+			if row.Progress.PositionSec <= 0 && s.Position > 0 {
+				row.Progress.PositionSec = s.Position.Seconds()
+			}
+			if row.Progress.DurationSec <= 0 && s.Duration > 0 {
+				row.Progress.DurationSec = s.Duration.Seconds()
+			}
+			if s.UpdatedAt.After(row.Progress.LastPlayedAt) {
+				row.Progress.LastPlayedAt = s.UpdatedAt
+			}
+			item := idx.continueItem(row, false)
+			appendPlayingDevice(&item, s)
+			return item, s.MediaKey, "", true
+		}
+		if play, ok := idx.personal.Plays[s.MediaKey]; ok {
+			c := play.Record.Card
+			if c.Live {
+				return welcome.ContinueItem{}, "", "", false
+			}
+			id := library.CatalogItemID(play.Record.SourceID, c.ID)
+			row := library.PlaybackEntry{
+				File: &library.MediaFile{ID: s.MediaKey, SourceID: play.Record.SourceID, Path: play.Episode.Path},
+				Item: library.MediaItem{ID: id, Title: c.Title, Kind: c.MediaKind, PosterKey: c.ArtworkURL},
+			}
+			if c.MediaKind == "series" {
+				row.Episode = &library.Episode{ID: s.MediaKey, Title: play.Episode.Name, SeasonNum: play.Episode.Season, EpisodeNum: play.Episode.Episode}
+			}
+			row.Progress = idx.progress[s.MediaKey]
+			if row.Progress.PositionSec <= 0 && s.Position > 0 {
+				row.Progress.PositionSec = s.Position.Seconds()
+			}
+			if row.Progress.DurationSec <= 0 && s.Duration > 0 {
+				row.Progress.DurationSec = s.Duration.Seconds()
+			}
+			if s.UpdatedAt.After(row.Progress.LastPlayedAt) {
+				row.Progress.LastPlayedAt = s.UpdatedAt
+			}
+			item := idx.continueItem(row, false)
+			item.URL = catalogPlayURL(id, play.Record.SourceID, play.Episode.Path, "")
+			appendPlayingDevice(&item, s)
+			return item, s.MediaKey, idx.personal.Indexed[id], true
+		}
+	}
+	if s.LocalPath != "" {
+		if resolved, _, matched := idx.resolveLocalPlaybackEntry(roots, s.LocalPath); matched && resolved.File != nil {
+			if library.DecodeMediaMetadata(resolved.Item.MetadataJSON).Live {
+				return welcome.ContinueItem{}, "", "", false
+			}
+			orig := firstNonempty(resolved.File.OriginFileID, resolved.File.ID)
+			resolved.Progress = idx.progress[orig]
+			if resolved.Progress.PositionSec <= 0 && s.Position > 0 {
+				resolved.Progress.PositionSec = s.Position.Seconds()
+			}
+			if resolved.Progress.DurationSec <= 0 && s.Duration > 0 {
+				resolved.Progress.DurationSec = s.Duration.Seconds()
+			}
+			if s.UpdatedAt.After(resolved.Progress.LastPlayedAt) {
+				resolved.Progress.LastPlayedAt = s.UpdatedAt
+			}
+			item := idx.continueItem(resolved, false)
+			appendPlayingDevice(&item, s)
+			return item, orig, "", true
+		}
+	}
+	if s.EpisodeID != "" {
+		for i := range idx.allFiles {
+			f := &idx.allFiles[i]
+			if f.EpisodeID == s.EpisodeID && !f.IsLocalCopy {
+				row := idx.playbackEntry(f.ID)
+				if row.File != nil && !library.DecodeMediaMetadata(row.Item.MetadataJSON).Live {
+					row.Progress = idx.progress[f.ID]
+					if row.Progress.PositionSec <= 0 && s.Position > 0 {
+						row.Progress.PositionSec = s.Position.Seconds()
+					}
+					if row.Progress.DurationSec <= 0 && s.Duration > 0 {
+						row.Progress.DurationSec = s.Duration.Seconds()
+					}
+					if s.UpdatedAt.After(row.Progress.LastPlayedAt) {
+						row.Progress.LastPlayedAt = s.UpdatedAt
+					}
+					item := idx.continueItem(row, false)
+					appendPlayingDevice(&item, s)
+					return item, f.ID, "", true
+				}
+			}
+		}
+	}
+	if s.MediaID != "" && s.EpisodeID == "" {
+		for i := range idx.allFiles {
+			f := &idx.allFiles[i]
+			if f.ItemID == s.MediaID && !f.IsLocalCopy {
+				row := idx.playbackEntry(f.ID)
+				if row.File != nil && !library.DecodeMediaMetadata(row.Item.MetadataJSON).Live {
+					row.Progress = idx.progress[f.ID]
+					if row.Progress.PositionSec <= 0 && s.Position > 0 {
+						row.Progress.PositionSec = s.Position.Seconds()
+					}
+					if row.Progress.DurationSec <= 0 && s.Duration > 0 {
+						row.Progress.DurationSec = s.Duration.Seconds()
+					}
+					if s.UpdatedAt.After(row.Progress.LastPlayedAt) {
+						row.Progress.LastPlayedAt = s.UpdatedAt
+					}
+					item := idx.continueItem(row, false)
+					appendPlayingDevice(&item, s)
+					return item, f.ID, "", true
+				}
+			}
+		}
+	}
+	return welcome.ContinueItem{}, "", "", false
+}
+
 func (b welcomeLibrary) ContinueWatching() []welcome.ContinueItem {
 	_, ctx, ok := b.db()
 	if !ok {
@@ -635,11 +1340,92 @@ func (b welcomeLibrary) ContinueWatching() []welcome.ContinueItem {
 			history[library.LegacyMediaKey(row.URL)] = row
 		}
 	}
-	out := make([]welcome.ContinueItem, 0, len(idx.recent)+len(next))
-	seenOrigin := make(map[string]struct{}, len(idx.recent))
-	seenEpisode := make(map[string]struct{}, len(idx.recent))
-	seenSeries := make(map[string]struct{}, len(idx.recent))
+	const maxRecentContinue = 50
+	capHint := min(len(idx.recent), maxRecentContinue) + len(next)
+	out := make([]welcome.ContinueItem, 0, capHint)
+	indexByOrigin := make(map[string]int, capHint)
+	indexByEpisode := make(map[string]int, capHint)
+	indexByMedia := make(map[string]int, capHint)
+	needsSort := false
+
+	registerKeys := func(pos int, item welcome.ContinueItem, extraOrigin, extraMediaID string) {
+		if item.ID != "" {
+			indexByOrigin[item.ID] = pos
+		}
+		if extraOrigin != "" {
+			indexByOrigin[extraOrigin] = pos
+		}
+		if item.EpisodeID != "" {
+			indexByEpisode[item.EpisodeID] = pos
+		}
+		if item.MediaID != "" {
+			indexByMedia[item.MediaID] = pos
+		}
+		if extraMediaID != "" {
+			indexByMedia[extraMediaID] = pos
+		}
+	}
+	findExisting := func(item welcome.ContinueItem, extraOrigin, extraMediaID string) (int, bool) {
+		if item.ID != "" {
+			if pos, ok := indexByOrigin[item.ID]; ok {
+				return pos, true
+			}
+		}
+		if extraOrigin != "" {
+			if pos, ok := indexByOrigin[extraOrigin]; ok {
+				return pos, true
+			}
+		}
+		if item.EpisodeID != "" {
+			if pos, ok := indexByEpisode[item.EpisodeID]; ok {
+				return pos, true
+			}
+		}
+		if item.MediaID != "" {
+			if pos, ok := indexByMedia[item.MediaID]; ok {
+				return pos, true
+			}
+		}
+		if extraMediaID != "" {
+			if pos, ok := indexByMedia[extraMediaID]; ok {
+				return pos, true
+			}
+		}
+		return -1, false
+	}
+	addItem := func(item welcome.ContinueItem, extraOrigin, extraMediaID string) {
+		pos, found := findExisting(item, extraOrigin, extraMediaID)
+		if !found {
+			states := idx.workProgress(idx.savedWork(item.MediaID))
+			if !item.IsNextUp && !item.IsPlaying {
+				n := detailEpisodeNumber{item.SeasonNum, item.EpisodeNum}
+				if p := episodeProgress(states, n, library.WatchProgress{}); p.Watched && !p.LastPlayedAt.Before(item.LastPlayedAt) {
+					return
+				}
+			}
+			for _, state := range states {
+				if pos, found = indexByMedia[state.itemID]; found {
+					break
+				}
+			}
+		}
+		if found {
+			if shouldReplaceContinueItem(out[pos], item) {
+				out[pos] = item
+				needsSort = true
+			}
+			registerKeys(pos, item, extraOrigin, extraMediaID)
+			return
+		}
+		pos = len(out)
+		out = append(out, item)
+		registerKeys(pos, item, extraOrigin, extraMediaID)
+	}
+
 	for _, key := range idx.recent {
+		if len(out) >= maxRecentContinue {
+			break
+		}
 		row := idx.playbackEntry(key)
 		if play, ok := idx.personal.Plays[key]; ok && row.Item.ID == "" {
 			c := play.Record.Card
@@ -656,9 +1442,23 @@ func (b welcomeLibrary) ContinueWatching() []welcome.ContinueItem {
 			}
 			row.Progress = idx.progress[key]
 			item := idx.continueItem(row, false)
-			item.URL = catalogPlayURL(id, play.Record.SourceID, play.Episode.Path, "")
-			out = append(out, item)
-			seenOrigin[key] = struct{}{}
+			indexedID := idx.personal.Indexed[id]
+			identity := catalogDetailIdentity(catalogView{record: play.Record})
+			if indexedID == "" {
+				for _, match := range idx.matchingDetailItems(identity, id, "") {
+					indexedID = match.row.ID
+					break
+				}
+			}
+			if _, _, active := b.app.activeCatalog(play.Record.SourceID); active {
+				item.URL = catalogPlayURL(id, play.Record.SourceID, play.Episode.Path, "")
+			} else {
+				item.URL = ""
+				if indexedID != "" {
+					item.MediaID = indexedID
+				}
+			}
+			addItem(item, key, indexedID)
 			continue
 		}
 		if library.DecodeMediaMetadata(row.Item.MetadataJSON).Live {
@@ -666,6 +1466,30 @@ func (b welcomeLibrary) ContinueWatching() []welcome.ContinueItem {
 		}
 		row.Progress = idx.progress[key]
 		if row.File == nil {
+			if ep := idx.episodeByID[key]; ep != nil {
+				row.Episode = ep
+				if item := idx.itemByID[ep.SeriesID]; item != nil {
+					row.Item = *item
+				}
+			} else if item := idx.itemByID[key]; item != nil {
+				row.Item = *item
+			}
+			if row.Item.ID != "" {
+				fileKey := row.Item.ID
+				if row.Episode != nil {
+					fileKey = row.Episode.ID
+				}
+				if files := idx.files[fileKey]; len(files) > 0 {
+					row.File = &files[0]
+					addItem(idx.continueItem(row, false), key, "")
+				} else {
+					row.File = &library.MediaFile{ID: key}
+					item := idx.continueItem(row, false)
+					item.URL = ""
+					addItem(item, key, "")
+				}
+				continue
+			}
 			entry, hasHist := history[row.Progress.MediaKey]
 			lookupURL := row.Progress.MediaKey
 			if hasHist && entry.URL != "" {
@@ -684,19 +1508,8 @@ func (b welcomeLibrary) ContinueWatching() []welcome.ContinueItem {
 				}
 				item := idx.continueItem(resolved, false)
 				item.ID = row.Progress.MediaKey
-				if item.ID != "" {
-					seenOrigin[item.ID] = struct{}{}
-				}
-				if orig := firstNonempty(resolved.File.OriginFileID, resolved.File.ID); orig != "" {
-					seenOrigin[orig] = struct{}{}
-				}
-				if item.EpisodeID != "" {
-					seenEpisode[item.EpisodeID] = struct{}{}
-				}
-				if item.MediaID != "" && item.EpisodeID != "" {
-					seenSeries[item.MediaID] = struct{}{}
-				}
-				out = append(out, item)
+				orig := firstNonempty(resolved.File.OriginFileID, resolved.File.ID)
+				addItem(item, orig, "")
 				continue
 			}
 			if hasHist {
@@ -710,43 +1523,76 @@ func (b welcomeLibrary) ContinueWatching() []welcome.ContinueItem {
 					item.SeasonNum, item.EpisodeNum = parsed.Season, parsed.Episode
 					item.EpisodeCode = fmt.Sprintf("S%02dE%02d", parsed.Season, parsed.Episode)
 				}
-				out = append(out, item)
+				addItem(item, "", "")
 			}
 		} else {
 			item := idx.continueItem(row, false)
-			if item.ID != "" {
-				seenOrigin[item.ID] = struct{}{}
-			}
-			if item.EpisodeID != "" {
-				seenEpisode[item.EpisodeID] = struct{}{}
-			}
-			if item.MediaID != "" && item.EpisodeID != "" {
-				seenSeries[item.MediaID] = struct{}{}
-			}
-			out = append(out, item)
+			addItem(item, "", "")
 		}
 	}
 	for _, row := range next {
 		item := idx.continueItem(row, true)
-		if _, dup := seenOrigin[item.ID]; dup {
-			continue
+		if item.ID != "" {
+			if _, dup := indexByOrigin[item.ID]; dup {
+				continue
+			}
 		}
 		if item.EpisodeID != "" {
-			if _, dup := seenEpisode[item.EpisodeID]; dup {
+			if _, dup := indexByEpisode[item.EpisodeID]; dup {
 				continue
 			}
 		}
-		if item.MediaID != "" {
-			if _, hasActive := seenSeries[item.MediaID]; hasActive {
-				continue
+		addItem(item, "", "")
+		needsSort = true
+	}
+	if active := b.ActivePlaybacks(); len(active) > 0 {
+		for _, s := range active {
+			matched := false
+			for i := range out {
+				if matchActiveSessionToContinue(out[i], s) {
+					appendPlayingDevice(&out[i], s)
+					matched = true
+					needsSort = true
+				}
+			}
+			if !matched {
+				if synth, extraOrigin, extraMediaID, ok := idx.continueItemForActiveSession(s, roots); ok {
+					addItem(synth, extraOrigin, extraMediaID)
+					needsSort = true
+				}
 			}
 		}
-		out = append(out, item)
+	}
+	if needsSort && len(out) > 1 {
+		slices.SortStableFunc(out, func(a, b welcome.ContinueItem) int {
+			if a.IsPlaying != b.IsPlaying {
+				if a.IsPlaying {
+					return -1
+				}
+				return 1
+			}
+			if a.IsPlaying && b.IsPlaying {
+				if a.PlayingUpdatedAt.After(b.PlayingUpdatedAt) {
+					return -1
+				}
+				if b.PlayingUpdatedAt.After(a.PlayingUpdatedAt) {
+					return 1
+				}
+			}
+			if a.LastPlayedAt.After(b.LastPlayedAt) {
+				return -1
+			}
+			if b.LastPlayedAt.After(a.LastPlayedAt) {
+				return 1
+			}
+			return 0
+		})
 	}
 	return out
 }
 
 func (idx *welcomeLibraryIndex) continueItem(row library.PlaybackEntry, next bool) welcome.ContinueItem {
+	row = idx.displayPlayback(row)
 	file := *row.File
 	source := idx.sources[file.SourceID]
 	// CompletedDownloads uses the path only for files without an ID.
@@ -945,8 +1791,9 @@ func (c *welcomeIndexCache) rebuildOnce(a *Application, ctx context.Context) boo
 	version, err := db.CatalogSnapshotVersion(ctx)
 	providers := a.libraryProviders()
 	c.mu.RLock()
-	sameDB := c.db == db
+	language := a.scrapeLanguage()
 	prev := c.snapshot
+	sameDB := c.db == db && (prev == nil || prev.language == language)
 	prevVersion := c.version
 	sameProv := sameLibraryProviders(c.providers, providers)
 	c.mu.RUnlock()
@@ -967,7 +1814,7 @@ func (c *welcomeIndexCache) rebuildOnce(a *Application, ctx context.Context) boo
 			return false
 		}
 	}
-	out, complete := loadWelcomeIndexFrom(ctx, db, prev, dirty)
+	out, complete := loadLocalizedWelcomeIndex(ctx, db, prev, dirty, language)
 	if !complete || ctx.Err() != nil {
 		return false
 	}
@@ -983,6 +1830,10 @@ func (c *welcomeIndexCache) rebuildOnce(a *Application, ctx context.Context) boo
 			out.nextUp = next
 			out.nextUpLoaded = true
 		}
+	}
+	if a.scrapeLanguage() != language {
+		c.urgent.Store(true)
+		return false
 	}
 	snap := &out
 	snap.prebuildCardsFrom(providers, prev, dirty)
@@ -1013,8 +1864,13 @@ type welcomeSearchPathCache struct {
 
 // Published snapshots are immutable, including the rows referenced by ID.
 type welcomeLibraryIndex struct {
+	language              string
+	works                 map[string]*library.Work
+	workIDs               map[string]string
+	opened                map[string]library.CatalogRecord
 	personal              library.PersonalCatalog
 	latestCatalog         map[string]string
+	byWork                map[model.WorkKey][]*workProgress
 	movies                map[string]*movieGroup
 	hasPluginMovie        bool
 	providers             libraryProviders
@@ -1022,6 +1878,7 @@ type welcomeLibraryIndex struct {
 	sourceCounts          map[string]int
 	recent                []string
 	itemByID              map[string]*library.MediaItem
+	itemIndexByID         map[string]int
 	fileByID              map[string]*library.MediaFile
 	fileBySourcePath      map[sourcePathKey]*library.MediaFile
 	episodeByID           map[string]*library.Episode
@@ -1029,12 +1886,17 @@ type welcomeLibraryIndex struct {
 	itemMeta              []library.MediaMetadata // Decoded once per snapshot, aligned with items.
 	allFiles              []library.MediaFile     // ReadCatalog order: path, id
 	searchPathCache       *welcomeSearchPathCache // Lowercase paths aligned with allFiles, built lazily on first search.
+	detailMatchCache      *detailMatchCache       // WorkKey lookup tables built lazily on first detail match.
 	files                 map[string][]library.MediaFile
+	offlineFiles          map[string][]library.MediaFile
 	episodes              map[string][]library.Episode
 	progress              map[string]library.WatchProgress
+	removedProgress       map[string]bool
 	sources               map[string]library.Source
 	favorites             map[string]bool
 	downloads             []library.Download
+	catalogDownloads      map[string][]*library.Download
+	downloadRoutes        map[downloadRouteKey]downloadRouteState
 	activeDownloads       int
 	completedByFile       map[string]library.Download
 	completedBySourcePath map[sourcePathKey]library.Download
@@ -1091,8 +1953,12 @@ func sameLibraryProviders(a, b libraryProviders) bool {
 
 func (b welcomeLibrary) indexPtr() *welcomeLibraryIndex {
 	cache := &b.app.media.welcomeIndex
+	language := b.app.scrapeLanguage()
 	if cache.useAsync(b.app) {
 		if snap := cache.published.Load(); snap != nil {
+			if snap.language != language {
+				cache.scheduleRebuild(b.app, true)
+			}
 			return snap
 		}
 		if _, _, ok := b.db(); ok {
@@ -1107,7 +1973,7 @@ func (b welcomeLibrary) indexPtr() *welcomeLibraryIndex {
 	version, err := db.CatalogSnapshotVersion(ctx)
 	if err == nil {
 		cache.mu.RLock()
-		if cache.db == db && cache.version == version && cache.snapshot != nil {
+		if cache.db == db && cache.version == version && cache.snapshot != nil && cache.snapshot.language == language {
 			snap := cache.snapshot
 			cache.mu.RUnlock()
 			return snap
@@ -1117,12 +1983,12 @@ func (b welcomeLibrary) indexPtr() *welcomeLibraryIndex {
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
 	version, err = db.CatalogSnapshotVersion(ctx)
-	if err == nil && cache.db == db && cache.version == version && cache.snapshot != nil {
+	if err == nil && cache.db == db && cache.version == version && cache.snapshot != nil && cache.snapshot.language == language {
 		return cache.snapshot
 	}
 	var prev *welcomeLibraryIndex
 	dirty := library.CatalogAll
-	if err == nil && cache.db == db && cache.snapshot != nil {
+	if err == nil && cache.db == db && cache.snapshot != nil && cache.snapshot.language == language {
 		prev = cache.snapshot
 		dirty = library.DirtyTables(cache.version, version)
 		if dirty == 0 {
@@ -1130,7 +1996,7 @@ func (b welcomeLibrary) indexPtr() *welcomeLibraryIndex {
 			return cache.snapshot
 		}
 	}
-	out, complete := loadWelcomeIndexFrom(ctx, db, prev, dirty)
+	out, complete := loadLocalizedWelcomeIndex(ctx, db, prev, dirty, language)
 	snap := &out
 	// Tag a complete snapshot with the version observed before the read.
 	// A concurrent commit invalidates it on the next lookup without ever
@@ -1286,8 +2152,16 @@ func buildFileBySourcePath(allFiles []library.MediaFile) map[sourcePathKey]*libr
 }
 
 func loadWelcomeIndexFrom(ctx context.Context, db *library.DB, prev *welcomeLibraryIndex, dirty library.CatalogMask) (welcomeLibraryIndex, bool) {
-	if prev == nil || dirty == library.CatalogAll {
-		return loadWelcomeIndex(ctx, db)
+	language := ""
+	if prev != nil {
+		language = prev.language
+	}
+	return loadLocalizedWelcomeIndex(ctx, db, prev, dirty, language)
+}
+
+func loadLocalizedWelcomeIndex(ctx context.Context, db *library.DB, prev *welcomeLibraryIndex, dirty library.CatalogMask, language string) (welcomeLibraryIndex, bool) {
+	if prev == nil || prev.language != language || dirty == library.CatalogAll {
+		return loadWelcomeIndexForLanguage(ctx, db, language)
 	}
 	if dirty == 0 {
 		out := *prev
@@ -1302,6 +2176,7 @@ func loadWelcomeIndexFrom(ctx context.Context, db *library.DB, prev *welcomeLibr
 	}
 	out := *prev
 	out.cardCache = new(welcomeCardCache)
+	out.detailMatchCache = new(detailMatchCache)
 	out.nextUp = nil
 	out.nextUpLoaded = false
 
@@ -1310,11 +2185,13 @@ func loadWelcomeIndexFrom(ctx context.Context, db *library.DB, prev *welcomeLibr
 		out.items = items
 		out.itemMeta = decodeItemMetadataIncremental(items, prev)
 		out.itemByID = make(map[string]*library.MediaItem, len(items))
+		out.itemIndexByID = make(map[string]int, len(items))
 		out.pendingMovieSeries = 0
 		out.hasPluginMovie = false
 		for i := range items {
 			it := &items[i]
 			out.itemByID[it.ID] = it
+			out.itemIndexByID[it.ID] = i
 			if (it.Kind == string(welcome.MediaMovie) || it.Kind == string(welcome.MediaSeries)) &&
 				it.ScrapePending() && !it.ScrapeLocked {
 				out.pendingMovieSeries++
@@ -1332,52 +2209,14 @@ func loadWelcomeIndexFrom(ctx context.Context, db *library.DB, prev *welcomeLibr
 		}
 	}
 	if dirty&library.CatalogDownloads != 0 {
-		out.downloads = catalog.Downloads
-		out.activeDownloads = 0
-		if len(catalog.Downloads) > 0 {
-			out.completedByFile = make(map[string]library.Download, len(catalog.Downloads))
-			out.completedBySourcePath = make(map[sourcePathKey]library.Download, len(catalog.Downloads))
-			out.activeByFile = make(map[string]bool)
-			out.activeBySourcePath = make(map[sourcePathKey]bool)
-			for _, dl := range catalog.Downloads {
-				if dl.ParentID != "" {
-					continue
-				}
-				sp := sourcePathKey{sourceID: dl.SourceID, remotePath: dl.RemotePath}
-				switch dl.State {
-				case download.StateCompleted:
-					if dl.OriginFileID != "" {
-						if _, exists := out.completedByFile[dl.OriginFileID]; !exists {
-							out.completedByFile[dl.OriginFileID] = dl
-						}
-					}
-					if dl.SourceID != "" && dl.RemotePath != "" {
-						if _, exists := out.completedBySourcePath[sp]; !exists {
-							out.completedBySourcePath[sp] = dl
-						}
-					}
-				case download.StateRunning, download.StateQueued:
-					out.activeDownloads++
-					if dl.OriginFileID != "" {
-						out.activeByFile[dl.OriginFileID] = true
-					}
-					if dl.SourceID != "" && dl.RemotePath != "" {
-						out.activeBySourcePath[sp] = true
-					}
-				}
-			}
-		} else {
-			out.completedByFile = nil
-			out.completedBySourcePath = nil
-			out.activeByFile = nil
-			out.activeBySourcePath = nil
-		}
+		out.indexDownloads(catalog.Downloads)
 	}
 	if dirty&library.CatalogFiles != 0 {
 		files := catalog.Files
 		out.allFiles = files
 		out.fileByID = make(map[string]*library.MediaFile, len(files))
 		out.files = make(map[string][]library.MediaFile, len(files))
+		out.offlineFiles = nil
 		out.sourceCounts = make(map[string]int, len(out.sourceRows))
 		out.searchPathCache = new(welcomeSearchPathCache)
 		hasDownloads := len(out.downloads) > 0
@@ -1396,6 +2235,7 @@ func loadWelcomeIndexFrom(ctx context.Context, db *library.DB, prev *welcomeLibr
 				}
 			}
 			if file.IsLocalCopy {
+				out.indexOfflineFile(*file)
 				continue
 			}
 			out.sourceCounts[file.SourceID]++
@@ -1427,11 +2267,12 @@ func loadWelcomeIndexFrom(ctx context.Context, db *library.DB, prev *welcomeLibr
 	}
 	if dirty&library.CatalogProgress != 0 {
 		out.recent = nil
+		out.removedProgress = removedProgressSet(catalog.RemovedProgress)
 		if len(catalog.Progress) > 0 {
 			out.progress = make(map[string]library.WatchProgress, len(catalog.Progress))
 			for _, entry := range catalog.Progress {
 				out.progress[entry.MediaKey] = entry
-				if !entry.Watched && entry.PositionSec > 0 && len(out.recent) < 50 {
+				if !entry.Watched && entry.PositionSec > 0 {
 					out.recent = append(out.recent, entry.MediaKey)
 				}
 			}
@@ -1454,13 +2295,24 @@ func loadWelcomeIndexFrom(ctx context.Context, db *library.DB, prev *welcomeLibr
 	} else if dirty&(library.CatalogItems|library.CatalogFiles|library.CatalogProgress|library.CatalogFavorites|library.CatalogDownloads) != 0 {
 		out.movies = out.buildMovieGroups()
 	}
+	const workTables = library.CatalogWorks | library.CatalogItems | library.CatalogEpisodes | library.CatalogSources | library.CatalogFavorites
+	if dirty&workTables != 0 && out.loadWorks(ctx, db) != nil {
+		return welcomeLibraryIndex{}, false
+	}
 	if err := out.loadPersonal(ctx, db); err != nil {
 		return welcomeLibraryIndex{}, false
+	}
+	if dirty&(workTables|library.CatalogFiles|library.CatalogProgress) != 0 {
+		out.indexWorkProgress()
 	}
 	return out, true
 }
 
 func loadWelcomeIndex(ctx context.Context, db *library.DB) (welcomeLibraryIndex, bool) {
+	return loadWelcomeIndexForLanguage(ctx, db, "")
+}
+
+func loadWelcomeIndexForLanguage(ctx context.Context, db *library.DB, language string) (welcomeLibraryIndex, bool) {
 	catalog, err := db.ReadCatalog(ctx)
 	if err != nil {
 		return welcomeLibraryIndex{}, false
@@ -1470,19 +2322,21 @@ func loadWelcomeIndex(ctx context.Context, db *library.DB) (welcomeLibraryIndex,
 	episodes := catalog.Episodes
 	hasDownloads := len(catalog.Downloads) > 0
 	out := welcomeLibraryIndex{
-		items:           items,
-		allFiles:        files,
-		sourceRows:      catalog.Sources,
-		downloads:       catalog.Downloads,
-		itemByID:        make(map[string]*library.MediaItem, len(items)),
-		fileByID:        make(map[string]*library.MediaFile, len(files)),
-		episodeByID:     make(map[string]*library.Episode, len(episodes)),
-		searchPathCache: new(welcomeSearchPathCache),
-		files:           make(map[string][]library.MediaFile, len(files)),
-		episodes:        make(map[string][]library.Episode, min(len(episodes), len(items))),
-		sources:         make(map[string]library.Source, len(catalog.Sources)),
-		sourceCounts:    make(map[string]int, len(catalog.Sources)),
-		cardCache:       new(welcomeCardCache),
+		items:            items,
+		allFiles:         files,
+		sourceRows:       catalog.Sources,
+		itemByID:         make(map[string]*library.MediaItem, len(items)),
+		itemIndexByID:    make(map[string]int, len(items)),
+		fileByID:         make(map[string]*library.MediaFile, len(files)),
+		episodeByID:      make(map[string]*library.Episode, len(episodes)),
+		searchPathCache:  new(welcomeSearchPathCache),
+		detailMatchCache: new(detailMatchCache),
+		files:            make(map[string][]library.MediaFile, len(files)),
+		episodes:         make(map[string][]library.Episode, min(len(episodes), len(items))),
+		sources:          make(map[string]library.Source, len(catalog.Sources)),
+		sourceCounts:     make(map[string]int, len(catalog.Sources)),
+		cardCache:        new(welcomeCardCache),
+		removedProgress:  removedProgressSet(catalog.RemovedProgress),
 	}
 	if len(catalog.Progress) > 0 {
 		out.progress = make(map[string]library.WatchProgress, len(catalog.Progress))
@@ -1492,15 +2346,13 @@ func loadWelcomeIndex(ctx context.Context, db *library.DB) (welcomeLibraryIndex,
 	}
 	if hasDownloads {
 		out.fileBySourcePath = make(map[sourcePathKey]*library.MediaFile, len(files))
-		out.completedByFile = make(map[string]library.Download, len(catalog.Downloads))
-		out.completedBySourcePath = make(map[sourcePathKey]library.Download, len(catalog.Downloads))
-		out.activeByFile = make(map[string]bool)
-		out.activeBySourcePath = make(map[sourcePathKey]bool)
+
 	}
 	out.itemMeta = decodeAllItemMetadata(items)
 	for i := range items {
 		it := &items[i]
 		out.itemByID[it.ID] = it
+		out.itemIndexByID[it.ID] = i
 		if (it.Kind == string(welcome.MediaMovie) || it.Kind == string(welcome.MediaSeries)) &&
 			it.ScrapePending() && !it.ScrapeLocked {
 			out.pendingMovieSeries++
@@ -1519,6 +2371,7 @@ func loadWelcomeIndex(ctx context.Context, db *library.DB) (welcomeLibraryIndex,
 			}
 		}
 		if file.IsLocalCopy {
+			out.indexOfflineFile(*file)
 			continue
 		}
 		out.sourceCounts[file.SourceID]++
@@ -1545,7 +2398,7 @@ func loadWelcomeIndex(ctx context.Context, db *library.DB) (welcomeLibraryIndex,
 	for _, entry := range catalog.Progress {
 		out.progress[entry.MediaKey] = entry
 		// ListWatchProgress is ordered by recency, then by media key.
-		if !entry.Watched && entry.PositionSec > 0 && len(out.recent) < 50 {
+		if !entry.Watched && entry.PositionSec > 0 {
 			out.recent = append(out.recent, entry.MediaKey)
 		}
 	}
@@ -1555,40 +2408,30 @@ func loadWelcomeIndex(ctx context.Context, db *library.DB) (welcomeLibraryIndex,
 	for _, key := range catalog.Favorites {
 		out.favorites[key] = true
 	}
-	for _, dl := range catalog.Downloads {
-		if dl.ParentID != "" {
-			continue
-		}
-		sp := sourcePathKey{sourceID: dl.SourceID, remotePath: dl.RemotePath}
-		switch dl.State {
-		case download.StateCompleted:
-			if dl.OriginFileID != "" {
-				if _, exists := out.completedByFile[dl.OriginFileID]; !exists {
-					out.completedByFile[dl.OriginFileID] = dl
-				}
-			}
-			if dl.SourceID != "" && dl.RemotePath != "" {
-				if _, exists := out.completedBySourcePath[sp]; !exists {
-					out.completedBySourcePath[sp] = dl
-				}
-			}
-		case download.StateRunning, download.StateQueued:
-			out.activeDownloads++
-			if dl.OriginFileID != "" {
-				out.activeByFile[dl.OriginFileID] = true
-			}
-			if dl.SourceID != "" && dl.RemotePath != "" {
-				out.activeBySourcePath[sp] = true
-			}
-		}
-	}
 	if out.hasPluginMovie {
 		out.movies = out.buildMovieGroups()
+	}
+	out.language = language
+	out.indexDownloads(catalog.Downloads)
+	if err := out.loadWorks(ctx, db); err != nil {
+		return welcomeLibraryIndex{}, false
 	}
 	if err := out.loadPersonal(ctx, db); err != nil {
 		return welcomeLibraryIndex{}, false
 	}
+	out.indexWorkProgress()
 	return out, true
+}
+
+func removedProgressSet(keys []string) map[string]bool {
+	if len(keys) == 0 {
+		return nil
+	}
+	out := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		out[key] = true
+	}
+	return out
 }
 
 func downloadSizeBytes(dl library.Download, file library.MediaFile) int64 {
@@ -1736,10 +2579,17 @@ func (idx welcomeLibraryIndex) cardWithMeta(row library.MediaItem, meta library.
 	out := welcome.MediaCard{ID: row.ID, CatalogID: meta.CatalogID, PluginLibrary: idx.providers.classify(meta.PluginLibrary), Live: meta.Live, Kind: welcome.MediaKind(row.Kind), Title: row.Title,
 		OriginalTitle: row.OriginalTitle, Overview: row.Overview, Genres: meta.Genres, Status: meta.Status, Countries: meta.Countries,
 		Creator: row.Creator, Platform: row.Platform, SourceURL: row.SourceURL, Duration: mediaDuration(meta.RuntimeSec),
-		Year: row.Year, Rating: row.Rating, Ratings: welcomeRatings(meta.Ratings), PosterKey: row.PosterKey, BackdropKey: row.BackdropKey,
+		Year: row.Year, Rating: row.Rating, Ratings: welcomeRatings(meta.Ratings), PosterKey: row.PosterKey, BackdropKey: row.BackdropKey, LogoKey: meta.LogoURL,
 		AddedAt: row.AddedAt, Favorite: idx.favorites[row.ID], Unwatched: !hasProgress || !idx.progress[row.ID].Watched}
 	if row.ExternalIDsJSON != "" && row.ExternalIDsJSON != "{}" {
-		_ = json.Unmarshal([]byte(row.ExternalIDsJSON), &out.ExternalIDs)
+		out.ExternalIDs = parseExternalIDsJSON(row.ExternalIDsJSON)
+	}
+	idx.projectWorkCard(&out, idx.language)
+	out.LogoKey = firstNonempty(meta.LocalLogoKey, out.LogoKey)
+	var states []*workProgress
+	if !out.Live && len(idx.byWork) > 0 && (row.Kind == "series" || row.Kind == "movie") {
+		states = idx.workProgress(cardDetailIdentity(out))
+		out.Favorite = out.Favorite || slices.ContainsFunc(states, func(w *workProgress) bool { return w.favorite })
 	}
 	if row.Kind == string(welcome.MediaSeries) && episodeID == "" {
 		eps := idx.episodes[row.ID]
@@ -1762,6 +2612,9 @@ func (idx welcomeLibraryIndex) cardWithMeta(row library.MediaItem, meta library.
 			var epProg library.WatchProgress
 			if hasProgress {
 				epProg = idx.progress[ep.ID]
+				if ep.EpisodeNum > 0 {
+					epProg = episodeProgress(states, detailEpisodeNumber{ep.SeasonNum, ep.EpisodeNum}, epProg)
+				}
 			}
 			epDurSec := ep.RuntimeSec
 			epFiles := idx.files[ep.ID]
@@ -1892,6 +2745,11 @@ func (idx welcomeLibraryIndex) cardWithMeta(row library.MediaItem, meta library.
 	var bestProg library.WatchProgress
 	if hasProgress {
 		bestProg = idx.progress[row.ID]
+		if row.Kind == "movie" {
+			bestProg = episodeProgress(states, detailEpisodeNumber{}, bestProg)
+		} else if ep := idx.episodeByID[episodeID]; ep != nil && ep.EpisodeNum > 0 {
+			bestProg = episodeProgress(states, detailEpisodeNumber{ep.SeasonNum, ep.EpisodeNum}, bestProg)
+		}
 		if episodeID != "" {
 			if ep, ok := idx.progress[episodeID]; ok {
 				bestProg = mergeWatchProgress(bestProg, ep)
@@ -1902,7 +2760,7 @@ func (idx welcomeLibraryIndex) cardWithMeta(row library.MediaItem, meta library.
 	files := idx.files[firstNonempty(episodeID, row.ID)]
 	if g := idx.movieGroup(row.ID); g != nil {
 		files = g.files
-		out.Favorite = g.favorite
+		out.Favorite = out.Favorite || g.favorite
 	}
 	if p := out.PluginLibrary; p != nil && row.Kind == "movie" {
 		schema := idx.providers[p.Provider]
@@ -2144,6 +3002,9 @@ func sameMovieGroup(a, b *movieGroup) bool {
 
 func (idx *welcomeLibraryIndex) progressAffectedItems(prev *welcomeLibraryIndex) map[string]bool {
 	affected := make(map[string]bool)
+	changedWorks := make(map[model.WorkKey]bool)
+	changedYears := make(map[int]bool)
+	changedIDs := false
 	markKey := func(key string) {
 		if key == "" {
 			return
@@ -2152,6 +3013,16 @@ func (idx *welcomeLibraryIndex) progressAffectedItems(prev *welcomeLibraryIndex)
 		for _, snap := range [2]*welcomeLibraryIndex{idx, prev} {
 			if snap == nil {
 				continue
+			}
+			id, _ := snap.progressLocation(key)
+			work := snap.savedWork(id)
+			for alias := range model.WorkIdentity(work).Keys {
+				changedWorks[alias] = true
+				if alias.IsExternalID() {
+					changedIDs = true
+				} else {
+					changedYears[work.Year] = true
+				}
 			}
 			if ep := snap.episodeByID[key]; ep != nil {
 				affected[ep.SeriesID] = true
@@ -2182,6 +3053,21 @@ func (idx *welcomeLibraryIndex) progressAffectedItems(prev *welcomeLibraryIndex)
 	for key := range prev.progress {
 		if _, ok := idx.progress[key]; !ok {
 			markKey(key)
+		}
+	}
+	// A catalog-only progress write can also change an indexed card. Include
+	// aliases from both snapshots so deletion invalidates the same cards.
+	if len(changedWorks) > 0 {
+		for _, item := range idx.items {
+			if !changedYears[item.Year] && (!changedIDs || item.ExternalIDsJSON == "" || item.ExternalIDsJSON == "{}") {
+				continue
+			}
+			for key := range model.WorkIdentity(itemDetailIdentity(item)).Keys {
+				if changedWorks[key] {
+					affected[item.ID] = true
+					break
+				}
+			}
 		}
 	}
 	return affected
@@ -2270,6 +3156,10 @@ func (idx *welcomeLibraryIndex) buildCardsIncremental(
 		pos := len(cards)
 		prevCard, hasPrev := lookupPrevCard(pos, row.ID)
 		reusable := hasPrev
+		if reusable && (idx.works[row.ID] != nil || prev.works[row.ID] != nil || idx.workIDs[row.ID] != prev.workIDs[row.ID]) {
+			// An edit or a checkpoint may have arrived through another alias.
+			reusable = dirty&(library.CatalogWorks|library.CatalogItems|library.CatalogEpisodes|library.CatalogProgress|library.CatalogFavorites) == 0 && idx.workIDs[row.ID] == prev.workIDs[row.ID]
+		}
 		if reusable {
 			gPrev := prevView.movieGroup(row.ID)
 			if gOut != nil || gPrev != nil {
@@ -2296,14 +3186,17 @@ func (idx *welcomeLibraryIndex) buildCardsIncremental(
 						reusable = false
 					}
 				}
-				if reusable && dirty&library.CatalogFavorites != 0 {
-					if idx.favorites[row.ID] != prev.favorites[row.ID] {
-						reusable = false
-					}
-				}
 				if reusable && affectedProgress != nil && affectedProgress[row.ID] {
 					reusable = false
 				}
+			}
+			if reusable && dirty&library.CatalogFavorites != 0 {
+				favoriteItem := row
+				if gOut != nil {
+					favoriteItem = gOut.item
+				}
+				favorite := gOut != nil && gOut.favorite || view.workFavorite(itemDetailIdentity(favoriteItem), row.ID)
+				reusable = favorite == prevCard.Favorite
 			}
 		}
 
@@ -2412,7 +3305,11 @@ func (b welcomeLibrary) ListMedia(kind welcome.MediaKind, favorites bool) []welc
 			out = append(out, *c)
 		}
 	}
-	return append(out, b.savedCatalogCards(snap, kind, favorites, "")...)
+	out = append(out, b.savedCatalogCards(snap, kind, favorites, "")...)
+	if favorites {
+		out = welcome.UniqueWorkCards(out)
+	}
+	return out
 }
 
 func (b welcomeLibrary) Search(query string) []welcome.MediaCard {
@@ -2452,7 +3349,13 @@ func (b welcomeLibrary) GetDetail(id string) (*welcome.MediaDetail, bool) {
 			return nil, false
 		}
 		_, src, _ := b.app.activeCatalog(v.record.SourceID)
-		d := b.indexPtr().onlineDetail(src, v)
+		idx := b.indexPtr()
+		var matches []detailMatch
+		if !v.record.Card.Live {
+			matches = idx.matchingDetailItems(catalogDetailIdentity(v), id, v.record.SourceID)
+		}
+		d := idx.onlineDetail(src, v, matches, idx.libraryDetailMetadata(matches, v.record.Card.MediaKind == "series"))
+		b.applyCatalogScrapeState(&d)
 		return &d, true
 	}
 	snap := b.indexPtr()
@@ -2470,12 +3373,13 @@ func (b welcomeLibrary) GetDetail(id string) (*welcome.MediaDetail, bool) {
 	}
 	row := *item
 	files := idx.files[id]
-	if g := idx.movieGroup(id); g != nil {
+	g := idx.movieGroup(id)
+	if g != nil {
 		row, files = g.item, g.files
 		id = row.ID
 	}
 	card := idx.card(row, "")
-	meta := library.DecodeMediaMetadata(row.MetadataJSON)
+	meta := idx.decodedItemMeta(row)
 	castMembers := welcomeCastMembers(meta.CastMembers)
 	out := &welcome.MediaDetail{
 		MediaCard:     card,
@@ -2511,24 +3415,16 @@ func (b welcomeLibrary) GetDetail(id string) (*welcome.MediaDetail, bool) {
 		}
 	}
 	if row.ExternalIDsJSON != "" && row.ExternalIDsJSON != "{}" {
-		_ = json.Unmarshal([]byte(row.ExternalIDsJSON), &out.ExternalIDs)
-	}
-	if result, ok := b.app.media.detailScrapes.Load(row.ID); ok && !row.ScrapeLocked {
-		out.ScrapeState = result.(detailScrape).state
+		out.ExternalIDs = parseExternalIDsJSON(row.ExternalIDsJSON)
 	}
 	for _, file := range files {
 		codec := fileCodecs(file)
 		dl, isOff := idx.completedDownload(file)
 		isDl := idx.isDownloading(file)
 		src := idx.sources[file.SourceID]
-		size := file.Size
-		if isOff && dl.DoneBytes > 0 {
-			size = dl.DoneBytes
+		if row.Kind != "movie" {
+			out.Versions = append(out.Versions, idx.indexedVersion(file))
 		}
-		out.Versions = append(out.Versions, welcome.MediaVersion{ID: file.ID, Label: firstNonempty(file.DisplayName, path.Base(file.Path)),
-			Path: file.Path, SourceID: file.SourceID, SourceName: src.Name, SourceKind: welcome.SourceKind(src.Kind),
-			Size: size, Duration: mediaDuration(file.DurationSec), IsLocalCopy: isOff, PlayURL: filePlayURL(file),
-			VideoCodec: codec.VideoCodec, AudioCodec: codec.AudioCodec, Resolution: codec.Resolution, HDRFormat: codec.HDRFormat})
 		if isOff {
 			out.IsOffline = true
 			out.MediaCard.IsOffline = true
@@ -2554,9 +3450,6 @@ func (b welcomeLibrary) GetDetail(id string) (*welcome.MediaDetail, bool) {
 			out.Resolution, out.HDRFormat, out.AudioFormat = codec.Resolution, codec.HDRFormat, codec.AudioCodec
 		}
 	}
-	if row.Kind == "movie" && meta.PluginLibrary != nil {
-		out.Versions = idx.movieVersions(files, out.Versions)
-	}
 	episodes := idx.episodes[id]
 	epOfflineCount := 0
 	epDownloading := false
@@ -2564,29 +3457,7 @@ func (b welcomeLibrary) GetDetail(id string) (*welcome.MediaDetail, bool) {
 		if n := len(out.Seasons); n == 0 || out.Seasons[n-1].Number != ep.SeasonNum {
 			season := welcome.Season{Number: ep.SeasonNum}
 			if sm, ok := meta.Seasons[ep.SeasonNum]; ok {
-				if !library.IsGenericSeasonTitle(sm.Title, ep.SeasonNum) {
-					season.DisplayTitle = sm.Title
-				}
-				if !library.IsGenericSeasonTitle(sm.OriginalTitle, ep.SeasonNum) {
-					season.OriginalTitle = sm.OriginalTitle
-				}
-				season.Year = sm.Year
-				season.AirDate = sm.AirDate
-				season.Overview = sm.Overview
-				season.PosterKey = sm.PosterURL
-				season.BackdropKey = sm.BackdropURL
-				season.Rating = sm.Rating
-				season.Ratings = welcomeRatings(sm.Ratings)
-				season.Genres = sm.Genres
-				season.Status = sm.Status
-				season.Countries = sm.Countries
-				season.Runtime = mediaDuration(sm.RuntimeSec)
-				season.Directors = sm.Directors
-				season.Cast = sm.Cast
-				season.CastMembers = welcomeCastMembers(sm.CastMembers)
-				if len(sm.ExternalIDs) > 0 {
-					season.ExternalIDs = maps.Clone(sm.ExternalIDs)
-				}
+				season = indexedSeasonMetadata(ep.SeasonNum, sm)
 			}
 			out.Seasons = append(out.Seasons, season)
 		}
@@ -2632,6 +3503,8 @@ func (b welcomeLibrary) GetDetail(id string) (*welcome.MediaDetail, bool) {
 			}
 			progress = mergeWatchProgress(progress, idx.progress[file.ID])
 		}
+		episodeFiles := idx.detailFiles([][]library.MediaFile{idx.files[ep.ID], idx.offlineFiles[ep.ID]}, "")
+		item.Versions = idx.detailFileVersions(episodeFiles, false)
 		if item.IsOffline {
 			epOfflineCount++
 		}
@@ -2657,6 +3530,34 @@ func (b welcomeLibrary) GetDetail(id string) (*welcome.MediaDetail, bool) {
 		out.IsDownloading = out.IsDownloading || epDownloading
 		out.MediaCard.IsDownloading = out.IsDownloading
 	}
+	if !out.Live && (row.Kind == "movie" || row.Kind == "series") {
+		identity := idx.workIdentity(id, itemDetailIdentity(row))
+		matches := idx.matchingDetailItems(identity, id, "")
+		if g != nil {
+			matches = slices.DeleteFunc(matches, func(match detailMatch) bool { return slices.Contains(g.members, match.row.ID) })
+		}
+		files = idx.detailFiles([][]library.MediaFile{files, idx.offlineFiles[id]}, "")
+		idx.addIndexedDetailVersions(out, matches, files, "")
+		language := b.app.scrapeLanguage()
+		if len(matches) > 0 {
+			idx.libraryDetailMetadata(matches, row.Kind == "series").apply(out, language)
+		}
+		b.addCatalogDetailRoutes(idx, out, identity, catalogView{})
+		watchMatches := append(slices.Clone(matches), detailMatch{row: row, meta: meta})
+		idx.applyWorkDetail(out, catalogView{language: language})
+		idx.applyDetailWatch(out, idx.detailWatchProgress(identity, watchMatches), catalogView{})
+	} else if row.Kind == "movie" {
+		out.Versions = idx.detailFileVersions(files, true)
+	}
+	if !out.Live && !out.ScrapeLocked && (row.Kind == "movie" || row.Kind == "series") {
+		language := b.app.scrapeLanguage()
+		if preview := b.app.media.catalog.indexedPreview(id, out.WorkID, language); preview != nil {
+			preview.display.apply(out, language)
+		}
+	}
+	out.LogoKey = firstNonempty(meta.LocalLogoKey, out.LogoKey)
+	idx.applyDetailDownloads(out)
+	out.ScrapeState = b.DetailScrapeState(out, -1)
 	return out, true
 }
 
@@ -2770,32 +3671,36 @@ func (b welcomeLibrary) ToggleFavorite(id string) (bool, error) {
 		if !ok {
 			return false, fs.ErrNotExist
 		}
-		on, err := db.ToggleCatalogFavorite(ctx, view.record)
+		idx := b.indexPtr()
+		target := catalogDetailIdentity(view)
+		primary, keys := idx.catalogWorkFavorites(target, id)
+		var record *library.CatalogRecord
+		if primary == "" {
+			display, _ := b.app.catalogDisplay(idx, view.record, nil)
+			primary, record = id, &display
+		}
+		on, err := db.ToggleWorkFavorite(ctx, primary, keys, record)
+		if err == nil {
+			b.app.SyncV2.favoriteChanged(ctx)
+		}
 		b.app.media.changes.notify()
 		return on, err
 	}
-	rows, err := db.ListFavorites(ctx)
-	if err != nil {
-		return false, err
-	}
 	idx := b.index()
 	idx.providers = b.app.libraryProviders()
+	keys := []string{id}
 	if group := idx.movieGroup(id); group != nil {
 		id = group.item.ID
-		if group.favorite {
-			for _, member := range group.members {
-				if slices.Contains(rows, member) {
-					if err := db.SetFavorite(ctx, member, false); err != nil {
-						return true, err
-					}
-				}
-			}
-			b.app.media.changes.notify()
-			return false, nil
-		}
+		keys = append(keys, group.members...)
 	}
-	on := !slices.Contains(rows, id)
-	err = db.SetFavorite(ctx, id, on)
+	if item := idx.itemByID[id]; item != nil && (item.Kind == "series" || item.Kind == "movie") {
+		_, aliases := idx.catalogWorkFavorites(itemDetailIdentity(*item), id)
+		keys = append(keys, aliases...)
+	}
+	on, err := db.ToggleWorkFavorite(ctx, id, normalizedPersonalKeys(keys), nil)
+	if err == nil {
+		b.app.SyncV2.favoriteChanged(ctx)
+	}
 	b.app.media.changes.notify()
 	return on, err
 }
@@ -2807,6 +3712,11 @@ func (b welcomeLibrary) MarkWatched(id, episode string, watched bool) error {
 	}
 	key := firstNonempty(episode, id)
 	idx := b.index()
+	media := b.personalMedia(&idx, id, key)
+	keys := idx.personalProgressKeys(media, key)
+	if media.play != nil {
+		keys = normalizedPersonalKeys(append(keys, library.MediaFileID(media.play.Record.SourceID, media.play.Episode.Path)))
+	}
 	files := idx.files[key]
 	if file, err := db.GetMediaFile(ctx, key); err == nil {
 		files = []library.MediaFile{file}
@@ -2814,21 +3724,22 @@ func (b welcomeLibrary) MarkWatched(id, episode string, watched bool) error {
 	if len(files) == 0 {
 		files = []library.MediaFile{{ID: key}}
 	}
+	var duration float64
+	for _, file := range files {
+		duration = max(duration, file.DurationSec)
+		keys = append(keys, file.ID)
+	}
+	keys = normalizedPersonalKeys(keys)
+	if err := db.MarkWorkWatched(ctx, keys, media.play, watched, duration); err != nil {
+		return err
+	}
+	for _, key := range keys {
+		b.app.SyncV2.playbackChanged(ctx, key, "exit")
+	}
 	var result error
 	for _, file := range files {
-		row := idx.progress[file.ID]
-		row.MediaKey, row.Watched, row.UpdatedAt = file.ID, watched, time.Now()
-		if watched {
-			row.DurationSec = max(row.DurationSec, file.DurationSec)
-			row.PositionSec = row.DurationSec
-			row.LastPlayedAt = row.UpdatedAt
-		}
-		if err := db.PutWatchProgress(ctx, row); err != nil {
-			result = errors.Join(result, err)
-			continue
-		}
 		if p, ok := b.app.VFSRegistry.Get(file.SourceID); ok {
-			if server, ok := p.(vfs.MediaServerProvider); ok {
+			if server, ok := p.(vfs.MediaServerProvider); ok && server.Kind() != vfs.SourceFnOS {
 				itemID, _, _ := strings.Cut(file.Path, "/")
 				result = errors.Join(result, server.MarkWatched(ctx, itemID, watched))
 			}
@@ -2846,7 +3757,29 @@ func (b welcomeLibrary) RemoveContinue(id string) error {
 	if !ok {
 		return fs.ErrClosed
 	}
-	err := db.DeleteWatchProgress(ctx, id)
+	idx := b.indexPtr()
+	media := b.personalMedia(idx, "", id)
+	if raw, ok := strings.CutPrefix(id, "hist:"); ok {
+		u, _ := url.Parse(raw)
+		id = historyProgressKey(u, raw)
+		if u != nil {
+			media = historyPersonalMedia(idx, u)
+		}
+		if media.work.Kind == "" {
+			roots := localSourceRoots(idx.sourceRows)
+			if entry, _, ok := idx.resolveLocalPlaybackEntry(roots, raw); ok && entry.File != nil {
+				id = firstNonempty(entry.File.OriginFileID, entry.File.ID)
+				media = idx.indexedPersonalMedia(entry.Item.ID, id)
+			}
+		}
+	}
+	keys := idx.personalProgressKeys(media, id)
+	err := db.ClearWorkProgress(ctx, keys)
+	if err == nil {
+		for _, key := range keys {
+			b.app.SyncV2.playbackChanged(ctx, key, "exit")
+		}
+	}
 	b.app.media.changes.notify()
 	return err
 }
@@ -2931,8 +3864,9 @@ func (b welcomeLibrary) ScrapeProgress() (welcome.ScanProgressView, bool) {
 
 func (b welcomeLibrary) ScraperStatus() welcome.ScraperStatusView {
 	idx := b.indexPtr()
+	b.app.activateScrapersInBackground()
 	return welcome.ScraperStatusView{
-		HasMovieSeriesScraper: b.app.HasScrapers(),
+		HasMovieSeriesScraper: len(b.app.registeredScraperNames()) > 0,
 		PendingMovieSeries:    idx.pendingMovieSeries,
 	}
 }
@@ -2942,7 +3876,14 @@ func (b welcomeLibrary) SetScrapeLocked(id string, locked bool) error {
 	if !ok {
 		return fs.ErrClosed
 	}
-	err := b.app.Library.SetScrapeLocked(ctx, id, locked)
-	b.app.media.changes.notify()
-	return err
+	defer b.app.workChanged()
+	id = b.rematchTarget(id)
+	if strings.HasPrefix(id, "catalog:") {
+		return b.setCatalogScrapeLocked(ctx, id, locked)
+	}
+	if err := b.app.Library.SetScrapeLocked(ctx, id, locked); err != nil {
+		return err
+	}
+	b.app.cancelDetailScrapes(id)
+	return nil
 }

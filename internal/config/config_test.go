@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/nexmoe/BeePlayer/internal/compat"
 	"github.com/nexmoe/BeePlayer/internal/model"
 )
 
@@ -34,7 +35,7 @@ func TestPreferences(t *testing.T) {
 		defer stop()
 		if signal.Get() != 100 || store.String(KeyOnlineSubProvider) != ":opensubtitles" ||
 			Theme(store.Int(KeyThemeMaterial)) != ThemeDark || len(Defaults()) < 170 {
-			t.Fatal("IINA defaults were not loaded")
+			t.Fatal("Player defaults were not loaded")
 		}
 		// When the volume and typed preferences change.
 		for key, value := range map[Key]any{KeyMaxVolume: 125, KeyThemeMaterial: ThemeLight,
@@ -85,6 +86,27 @@ func TestPreferences(t *testing.T) {
 	})
 }
 
+func TestFullScreenWhenOpenDefault(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "preferences.json")
+	cfg, err := OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Bool(KeyFullScreenWhenOpen) {
+		t.Fatal("playback should open fullscreen by default")
+	}
+	if err := cfg.Set(KeyFullScreenWhenOpen, false); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reopened.Bool(KeyFullScreenWhenOpen) {
+		t.Fatal("explicit fullscreen preference was not preserved")
+	}
+}
+
 func TestAutomaticUpdateDefaultsForExistingPreferences(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "preferences.json")
 	if err := os.WriteFile(file, []byte(`{"receiveBetaUpdate":true}`), 0600); err != nil {
@@ -99,6 +121,33 @@ func TestAutomaticUpdateDefaultsForExistingPreferences(t *testing.T) {
 	}
 	if _, ok := Defaults()["receiveBetaUpdate"]; ok {
 		t.Fatal("deprecated receiveBetaUpdate preference still has a registered default")
+	}
+}
+
+func TestRenamedPreferencesMigration(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "preferences.json")
+	old := map[Key]any{
+		compat.LegacySubtitlePreference: compat.LegacyNamespace,
+		compat.LegacyPluginToggle:       true,
+		KeyCurrentInputConfigName:       compat.LegacyDefaultProfile,
+	}
+	if err := writeJSON(file, old); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		cfg, err := OpenStore(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode := cfg.Int(KeySubtitleMatching); mode != int(SubtitleMatchingBeePlayer) {
+			t.Fatalf("subtitle matching = %d", mode)
+		}
+		if profile := cfg.String(KeyCurrentInputConfigName); profile != "BeePlayer Default" {
+			t.Fatalf("profile = %q", profile)
+		}
+		if cfg.HasOverride(compat.LegacySubtitlePreference) || cfg.HasOverride(compat.LegacyPluginToggle) {
+			t.Fatal("retired keys remain after migration")
+		}
 	}
 }
 
@@ -296,7 +345,7 @@ func TestHistoryFiltersAndSecrets(t *testing.T) {
 }
 
 func TestPreferenceContracts(t *testing.T) {
-	t.Run("user can import named enum preferences and export IINA numeric values", func(t *testing.T) {
+	t.Run("user can import named enum preferences and export numeric values", func(t *testing.T) {
 		// Given a mixture of serialized enum names and raw values.
 		cases := []struct {
 			input string
@@ -306,7 +355,6 @@ func TestPreferenceContracts(t *testing.T) {
 			}
 			json, code string
 		}{
-			{`"openPanel"`, new(ActionAfterLaunch), "1", "openPanel"},
 			{`2`, new(ArrowButtonAction), "2", "seek"},
 			{`"System"`, new(Theme), "4", "system"},
 			{`"minimal"`, new(OSCPosition), "3", "minimal"},
@@ -315,7 +363,8 @@ func TestPreferenceContracts(t *testing.T) {
 			{`"contextMenu"`, new(MouseClickAction), "7", "contextMenu"},
 			{`"playbackSpeed"`, new(ScrollAction), "4", "playbackSpeed"},
 			{`"windowSize"`, new(PinchAction), "0", "windowSize"},
-			{`"iina"`, new(IINAAutoLoadAction), "2", "iina"},
+			{`"beeplayer"`, new(SubtitleMatching), "2", "beeplayer"},
+			{`"` + compat.LegacyNamespace + `"`, new(SubtitleMatching), "2", "beeplayer"},
 			{`"fuzzy"`, new(AutoLoadAction), "2", "fuzzy"},
 			{`"no"`, new(SubOverrideLevel), "4", "no"},
 			{`"opaque-box"`, new(SubBorderStyle), "3", "opaque-box"},

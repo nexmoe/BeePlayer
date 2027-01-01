@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/plugins/glass"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
@@ -21,16 +22,14 @@ const (
 	SidebarRailWidth     float32 = 80
 	SidebarRailBorderW   float32 = 0
 	SidebarItemTileSize  float32 = 48
-	SidebarItemRadius    float32 = SidebarItemTileSize / 2
+	SidebarItemRadius    float32 = 9999
 	SidebarItemIconSize  float32 = 20
 	SidebarItemGap       float32 = 8
 	SidebarLabelGap      float32 = 4
 	SidebarLabelHeight   float32 = 14
 	SidebarLabeledItemH  float32 = SidebarItemTileSize + SidebarLabelGap + SidebarLabelHeight
-	SidebarDividerSlotH  float32 = 9
-	SidebarBrandLogoBox  float32 = 48
-	SidebarBrandLogoSize float32 = 40
-	SidebarNavTileLeft   float32 = (SidebarRailWidth - SidebarItemTileSize) / 2
+	SidebarDividerSlotH float32 = 9
+	SidebarNavTileLeft  float32 = (SidebarRailWidth - SidebarItemTileSize) / 2
 )
 
 var (
@@ -45,15 +44,19 @@ var (
 )
 
 type railPalette struct {
-	bg           s.Color
-	divider      s.Color
-	iconActive   s.Color
-	iconInactive s.Color
-	selectedBg   s.Color
-	hoverBg      s.Color
-	labelMuted   s.Color
-	statusActive s.Color
-	indicatorRed s.Color
+	bg            s.Color
+	divider       s.Color
+	iconActive    s.Color
+	iconInactive  s.Color
+	selectedBg    s.Color
+	bigSelectedBg s.Color
+	hoverBg       s.Color
+	focusBg       s.Color
+	focusRim      s.Color
+	focusShadow   s.BoxShadow
+	labelMuted    s.Color
+	statusActive  s.Color
+	indicatorRed  s.Color
 }
 
 func resolveRailPalette(sc studio.Colors) railPalette {
@@ -79,15 +82,19 @@ func resolveRailPalette(sc studio.Colors) railPalette {
 			labelMuted = sc.TextMuted
 		}
 		return railPalette{
-			bg:           baseBg,
-			divider:      divider,
-			iconActive:   iconActive,
-			iconInactive: iconInactive,
-			selectedBg:   s.RGBA(255, 255, 255, 0.12),
-			hoverBg:      s.RGBA(255, 255, 255, 0.06),
-			labelMuted:   labelMuted,
-			statusActive: sc.Brand,
-			indicatorRed: s.Hex("#EF4444"),
+			bg:            baseBg,
+			divider:       divider,
+			iconActive:    iconActive,
+			iconInactive:  iconInactive,
+			selectedBg:    s.RGBA(255, 255, 255, 0.12),
+			bigSelectedBg: s.RGBA(255, 255, 255, 0.12),
+			hoverBg:       s.RGBA(255, 255, 255, 0.06),
+			focusBg:       s.RGBA(255, 255, 255, 0.22),
+			focusRim:      s.RGBA(255, 255, 255, 0.72),
+			focusShadow:   s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(0, 0, 0, 0.38)},
+			labelMuted:    labelMuted,
+			statusActive:  sc.Brand,
+			indicatorRed:  s.Hex("#EF4444"),
 		}
 	}
 
@@ -112,15 +119,19 @@ func resolveRailPalette(sc studio.Colors) railPalette {
 		labelMuted = sc.TextMuted
 	}
 	return railPalette{
-		bg:           baseBg,
-		divider:      divider,
-		iconActive:   iconActive,
-		iconInactive: iconInactive,
-		selectedBg:   s.Hex("#EFEFEF"),
-		hoverBg:      s.RGBA(0, 0, 0, 0.045),
-		labelMuted:   labelMuted,
-		statusActive: sc.Brand,
-		indicatorRed: s.Hex("#EF4444"),
+		bg:            baseBg,
+		divider:       divider,
+		iconActive:    iconActive,
+		iconInactive:  iconInactive,
+		selectedBg:    s.Hex("#EFEFEF"),
+		bigSelectedBg: s.RGBA(15, 23, 42, 0.08),
+		hoverBg:       s.RGBA(0, 0, 0, 0.045),
+		focusBg:       sc.Brand.Alpha(0.15),
+		focusRim:      sc.Brand,
+		focusShadow:   s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(15, 23, 42, 0.14)},
+		labelMuted:    labelMuted,
+		statusActive:  sc.Brand,
+		indicatorRed:  s.Hex("#EF4444"),
 	}
 }
 
@@ -131,6 +142,7 @@ type railNavItem struct {
 	tooltip        string
 	icons          railIconPair
 	active         func() bool
+	iconTint       func(railPalette) (s.Color, bool)
 	onClick        func()
 	showLabel      bool
 	showTooltip    bool
@@ -150,27 +162,36 @@ type railItemSlot struct {
 	height float32
 }
 
-// sidebarRailTopSpacer returns the top draggable spacer above the 48x48 brand
-// container (which has 8 DIP vertical padding and centers the 40x40 logo mark).
-// When window controls sit on the rail's edge (macOS traffic lights on the left),
-// it clears tb.Bottom cleanly; on Windows/Linux with right-side caption buttons
-// (tb.Left == 0) or fullscreen, it uses a compact 8 DIP spacer so the logo sits at
-// Y=20 DIP (symmetric with its 20 DIP left/right inset inside the 80 DIP rail).
+type railFocusTooltipState struct {
+	visible bool
+	label   string
+	centerY float32
+}
+
+// sidebarRailTopSpacer returns the top draggable clearance above the navigation rail.
 func sidebarRailTopSpacer(tb ui.TitleBar, rightAligned bool) float32 {
-	hasControlsOnRailEdge := tb.Left > 0
-	if rightAligned {
-		hasControlsOnRailEdge = tb.Right > 0
+	return sidebarRailTopSpacerFor(tb, rightAligned, false)
+}
+
+// sidebarRailTopSpacerFor aligns the 48x48 first nav tile vertically (same CenterY)
+// with the page header row across macOS traffic lights, native right caption bars,
+// Windows custom window controls (CenterY=40), and fullscreen windows.
+func sidebarRailTopSpacerFor(tb ui.TitleBar, rightAligned, customControls bool) float32 {
+	if customControls {
+		topPad, rowH := studio.EmbeddedRailHeaderMetrics(tb, true)
+		return max(float32(0), topPad+(rowH-SidebarItemTileSize)/2)
 	}
-	if hasControlsOnRailEdge {
-		return max(tb.Bottom, float32(22)) + 10
+	if rightAligned && tb.Right > 0 {
+		return max(float32(36), tb.Bottom+6)
 	}
-	return 8
+	topPad, rowH := studio.EmbeddedRailHeaderMetrics(tb, false)
+	return max(float32(0), topPad+(rowH-SidebarItemTileSize)/2)
 }
 
 // renderWelcomeSidebarRail renders the VidBee-desktop-style 80 DIP icon rail
-// with a pure solid background (no vibrancy/blur, no border), centered brand mark,
-// Fluid Functionalism traveling highlights, vertically centered primary destinations,
-// and bottom icon-only Settings & About actions.
+// floating at ZIndex(5) over the full-width Home stage (transparent when the
+// Cinema cover backdrop is active), with Fluid Functionalism traveling highlights,
+// top-aligned primary destinations, and bottom icon-only Settings & toggles.
 func (w *WelcomeWindow) renderWelcomeSidebarRail(
 	titleBar ui.Reader[ui.TitleBar],
 	colors func() studio.Colors,
@@ -187,92 +208,221 @@ func (w *WelcomeWindow) renderWelcomeSidebarRail(
 		if isImmersive != nil && isImmersive() {
 			if sc.Dark {
 				return railPalette{
-					bg:           s.Transparent,
-					divider:      s.RGBA(255, 255, 255, 0.12),
-					iconActive:   s.Hex("#FFFFFF"),
-					iconInactive: s.RGBA(255, 255, 255, 0.62),
-					selectedBg:   s.RGBA(255, 255, 255, 0.16),
-					hoverBg:      s.RGBA(255, 255, 255, 0.08),
-					labelMuted:   s.RGBA(255, 255, 255, 0.50),
-					statusActive: sc.Brand,
-					indicatorRed: s.Hex("#EF4444"),
+					bg:            s.Transparent,
+					divider:       s.RGBA(255, 255, 255, 0.12),
+					iconActive:    s.Hex("#FFFFFF"),
+					iconInactive:  s.RGBA(255, 255, 255, 0.72),
+					selectedBg:    s.RGBA(255, 255, 255, 0.18),
+					bigSelectedBg: s.RGBA(255, 255, 255, 0.14),
+					hoverBg:       s.RGBA(255, 255, 255, 0.10),
+					focusBg:       s.RGBA(255, 255, 255, 0.22),
+					focusRim:      s.RGBA(255, 255, 255, 0.72),
+					focusShadow:   s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(0, 0, 0, 0.38)},
+					labelMuted:    s.RGBA(255, 255, 255, 0.56),
+					statusActive:  sc.Brand,
+					indicatorRed:  s.Hex("#EF4444"),
 				}
 			}
 			return railPalette{
-				bg:           s.Transparent,
-				divider:      s.RGBA(15, 23, 42, 0.10),
-				iconActive:   s.Hex("#171717"),
-				iconInactive: s.Hex("#6B7280"),
-				selectedBg:   s.RGBA(15, 23, 42, 0.08),
-				hoverBg:      s.RGBA(15, 23, 42, 0.045),
-				labelMuted:   s.Hex("#50565C"),
-				statusActive: sc.Brand,
-				indicatorRed: s.Hex("#EF4444"),
+				bg:            s.Transparent,
+				divider:       s.RGBA(15, 23, 42, 0.10),
+				iconActive:    s.Hex("#171717"),
+				iconInactive:  s.Hex("#4B5563"),
+				selectedBg:    s.RGBA(15, 23, 42, 0.10),
+				bigSelectedBg: s.RGBA(15, 23, 42, 0.10),
+				hoverBg:       s.RGBA(15, 23, 42, 0.06),
+				focusBg:       sc.Brand.Alpha(0.15),
+				focusRim:      sc.Brand,
+				focusShadow:   s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(15, 23, 42, 0.14)},
+				labelMuted:    s.Hex("#50565C"),
+				statusActive:  sc.Brand,
+				indicatorRed:  s.Hex("#EF4444"),
 			}
 		}
 		return resolveRailPalette(sc)
 	}
 
-	railFocused := ui.NewSignal(false)
+	railBg := func() s.Color {
+		tk := w.layoutTokens()
+		bg := palette().bg
+		if tk.BigScreen && w.isReducedGlass() && colors().Dark {
+			bg = s.RGBA(12, 14, 20, 0.94)
+		} else if isFoldableUnfoldedLandscape() && (isImmersive == nil || !isImmersive()) {
+			sc := colors()
+			if sc.Dark {
+				bg = sc.Canvas.Alpha(0.90)
+			} else {
+				bg = sc.Canvas.Alpha(0.94)
+			}
+		}
+		return bg
+	}
 
-	ui.Column().
+	focusTip := ui.NewSignal(railFocusTooltipState{})
+	var railCol ui.Element
+	railCol = ui.Column().
 		Label("Welcome Sidebar Rail").
 		Style(
-			s.Position(s.Relative),
+			s.Position(s.Absolute),
+			s.Top(0),
+			s.Bottom(0),
 			s.ZIndex(5),
-			s.Height(s.Fill),
-			s.MinHeight(0),
-			s.NoShrink(true),
 			s.Align(s.Center),
 			s.Dynamic(func() s.Attr {
-				wPx := SidebarRailWidth
-				bg := palette().bg
-				if w.isBigScreen() {
-					tk := w.scaleTokens()
-					wPx = tk.RailWidth
-					if railFocused.Get() {
-						wPx = tk.RailExpandedWidth
-					}
-					if w.isReducedGlass() && colors().Dark {
-						bg = s.RGBA(12, 14, 20, 0.94)
+				wRail := effectiveRailWidth()
+				bg := railBg()
+				attrs := []s.Attr{s.Width(wRail), s.Background(bg)}
+				if isRightAlignedRail() {
+					attrs = append(attrs, s.Right(0))
+				} else {
+					attrs = append(attrs, s.Left(0))
+				}
+				if isFoldableUnfoldedLandscape() && (isImmersive == nil || !isImmersive()) {
+					div := palette().divider
+					if isRightAlignedRail() {
+						attrs = append(attrs, s.BorderWidth(0, 0, 0, 1), s.BorderColor(div))
+					} else {
+						attrs = append(attrs, s.BorderWidth(0, 1, 0, 0), s.BorderColor(div))
 					}
 				}
-				return s.Of(s.Width(wPx), s.Background(bg))
+				return s.Of(attrs...)
 			}),
-		).Children(func() {
-		// Draggable top spacer: clears macOS traffic lights when present on this rail's
-		// edge, and stays compact on Windows/Linux (right-side caption buttons) or fullscreen.
-		ui.Box().DragWindow().Style(s.Dynamic(func() s.Attr {
-			if w.isBigScreen() {
-				return s.Of(s.Width(s.Fill), s.Height(BigScreenOverscanPadY), s.NoShrink(true))
-			}
-			top := sidebarRailTopSpacer(readTB(), isRightAlignedRail())
-			return s.Of(s.Width(s.Fill), s.Height(top), s.NoShrink(true))
-		}))
-
-		// Brand header block: 48x48 icon container (40x40 BeePlayer mark, logo-only).
-		ui.Column().
-			DragWindow().
+		)
+	railCol.Children(func() {
+		// Edge-to-edge SafeArea background bleed so iPad / iPhone Duo unfolded rails
+		// never leave black bars above, below, or beside the rail.
+		ui.Box().
+			Role(ui.RoleNone).
+			Label("Welcome Sidebar Rail Safe Bleed").
+			PassThrough(true).
 			Style(
-				s.Width(s.Fill),
-				s.NoShrink(true),
-				s.Align(s.Center),
-				s.Padding(8, 0, 8, 0),
-			).Children(func() {
+				s.Position(s.Absolute),
+				s.ZIndex(0),
+				s.Dynamic(func() s.Attr {
+					safe := viewportSafeArea()
+					bg := railBg()
+					if isRightAlignedRail() {
+						return s.Of(
+							s.Top(-safe.Top),
+							s.Bottom(-safe.Bottom),
+							s.Left(0),
+							s.Right(-safe.Right),
+							s.Background(bg),
+						)
+					}
+					return s.Of(
+						s.Top(-safe.Top),
+						s.Bottom(-safe.Bottom),
+						s.Left(-safe.Left),
+						s.Right(0),
+						s.Background(bg),
+					)
+				}),
+			)
+
+		// Progressive backdrop blur + soft feathered canvas veil behind the floating
+		// sidebar icons so the poster wall backdrop still tints the rail and cards
+		// gliding underneath stay legible without adding any visible box or border.
+		ui.Show(func() bool { return isImmersive != nil && isImmersive() }, func() {
 			ui.Box().
 				Role(ui.RoleNone).
+				Label("Welcome Sidebar Rail Blur").
+				PassThrough(true).
+				MaterialFunc(func() ui.Material {
+					if w.isReducedGlass() {
+						return nil
+					}
+					angle := float32(90)
+					if isRightAlignedRail() {
+						angle = 270
+					}
+					return glass.Blur{
+						Radius: 22,
+						Mask: &ui.LinearGradient{
+							Angle: angle,
+							Stops: []ui.GradientStop{
+								{Color: s.RGBA(0, 0, 0, 1.00), At: 0.00},
+								{Color: s.RGBA(0, 0, 0, 0.92), At: 0.25},
+								{Color: s.RGBA(0, 0, 0, 0.74), At: 0.45},
+								{Color: s.RGBA(0, 0, 0, 0.42), At: 0.65},
+								{Color: s.RGBA(0, 0, 0, 0.14), At: 0.82},
+								{Color: s.Transparent, At: 1.00},
+							},
+						},
+					}
+				}).
 				Style(
-					s.Width(SidebarBrandLogoBox),
-					s.Height(SidebarBrandLogoBox),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-					s.NoShrink(true),
+					s.Position(s.Absolute),
+					s.ZIndex(0),
+					s.Dynamic(func() s.Attr {
+						safe := viewportSafeArea()
+						if isRightAlignedRail() {
+							return s.Of(
+								s.Top(-safe.Top),
+								s.Bottom(-safe.Bottom),
+								s.Left(-24),
+								s.Right(-safe.Right),
+							)
+						}
+						return s.Of(
+							s.Top(-safe.Top),
+							s.Bottom(-safe.Bottom),
+							s.Left(-safe.Left),
+							s.Right(-24),
+						)
+					}),
 				).Children(func() {
-				studio.BrandLogoMark(SidebarBrandLogoSize)
+				ui.Box().
+					Role(ui.RoleNone).
+					PassThrough(true).
+					Style(
+						s.Position(s.Absolute),
+						s.Insets(0),
+						s.Dynamic(func() s.Attr {
+							sc := colors()
+							c := sc.Canvas
+							angle := float32(90)
+							if isRightAlignedRail() {
+								angle = 270
+							}
+							var alphas [6]float32
+							switch {
+							case w.isReducedGlass() && sc.Dark:
+								alphas = [6]float32{0.88, 0.82, 0.66, 0.38, 0.12, 0.0}
+							case w.isReducedGlass():
+								alphas = [6]float32{0.92, 0.86, 0.70, 0.42, 0.14, 0.0}
+							case sc.Dark:
+								alphas = [6]float32{0.72, 0.66, 0.50, 0.26, 0.08, 0.0}
+							default:
+								alphas = [6]float32{0.82, 0.76, 0.60, 0.32, 0.10, 0.0}
+							}
+							pos := [6]float32{0.00, 0.25, 0.45, 0.65, 0.82, 1.00}
+							stops := make([]ui.GradientStop, len(pos))
+							for i := range pos {
+								stops[i] = ui.GradientStop{Color: c.Alpha(alphas[i]), At: pos[i]}
+							}
+							return ui.GradientFill(ui.LinearGradient{
+								Angle: angle,
+								Oklab: true,
+								Stops: stops,
+							})
+						}),
+					)
 			})
 		})
 
-		// Scrollable primary navigation rail, vertically centered when items fit.
+		// Draggable top spacer: clears macOS traffic lights when present on this rail's
+		// edge, and stays compact on Windows/Linux (right-side caption buttons) or fullscreen.
+		ui.Box().DragWindow().Style(s.Dynamic(func() s.Attr {
+			tk := w.layoutTokens()
+			top := sidebarRailTopSpacerFor(readTB(), isRightAlignedRail(), w.useCustomWindowControls())
+			if tk.BigScreen {
+				top = max(top, tk.Space.OverscanPadY)
+			}
+			return s.Of(s.Width(s.Fill), s.Height(top), s.NoShrink(true), s.ZIndex(1))
+		}))
+
+		// Scrollable primary navigation rail, top-aligned vertically.
 		navScroll := ui.ScrollView().
 			Label("Welcome Navigation").
 			Scrollbars(false).
@@ -280,48 +430,105 @@ func (w *WelcomeWindow) renderWelcomeSidebarRail(
 				s.Grow(1),
 				s.MinHeight(0),
 				s.Width(s.Fill),
+				s.ZIndex(1),
 			)
-		navScrollSize := navScroll.Size()
 		navScroll.Children(func() {
 			ui.Column().
 				Style(
 					s.Width(s.Fill),
 					s.Align(s.Center),
-					s.Justify(s.Center),
-					s.Padding(8, 0, 8, 0),
-					s.Dynamic(func() s.Attr {
-						if h := navScrollSize.Get().Height; h > 0 {
-							return s.MinHeight(h)
-						}
-						return s.Attr{}
-					}),
+					s.Justify(s.Start),
+					s.Padding(0, 0, 8, 0),
 				).Children(func() {
 				ui.Dynamic(func() {
 					_ = w.pluginRev.Get()
-					big := w.isBigScreen()
+					tk := w.layoutTokens()
+					railW := effectiveRailWidth()
 					entries := w.buildPrimaryRailEntries(colors)
-					w.renderRailNavGroup("primary", entries, palette, big, railFocused)
+					w.renderRailNavGroup("primary", entries, palette, tk, railW, railCol, focusTip)
 				})
 			})
 		})
 
-		// Bottom footer action group (Big Screen toggle, Settings & About).
+		// Bottom footer action group (Studio, Big Screen toggle, Settings).
 		ui.Column().
 			Style(
 				s.Width(s.Fill),
 				s.NoShrink(true),
 				s.Align(s.Center),
+				s.ZIndex(1),
 				s.Dynamic(func() s.Attr {
-					if w.isBigScreen() {
-						return s.Padding(8, 0, BigScreenOverscanPadY+BigScreenGlyphBarHeight, 0)
-					}
-					return s.Padding(8, 0, 16, 0)
+					tk := w.layoutTokens()
+					return s.Padding(8, 0, tk.Rail.FooterPadBottom, 0)
 				}),
 			).Children(func() {
 			ui.Dynamic(func() {
-				big := w.isBigScreen()
+				tk := w.layoutTokens()
+				railW := effectiveRailWidth()
 				bottomEntries := w.buildBottomRailEntries()
-				w.renderRailNavGroup("bottom", bottomEntries, palette, big, railFocused)
+				w.renderRailNavGroup("bottom", bottomEntries, palette, tk, railW, railCol, focusTip)
+			})
+		})
+
+		// Crisp floating right-side focus tooltip in Big Screen mode (zero width shift).
+		ui.Show(func() bool {
+			tip := focusTip.Get()
+			return w.isBigScreen() && tip.visible && tip.label != ""
+		}, func() {
+			ui.Box().
+				Label("Sidebar Focus Tooltip").
+				PassThrough(true).
+				Style(
+					s.Position(s.Absolute),
+					s.ZIndex(30),
+					s.Height(42),
+					s.Padding(0, 16),
+					s.Radius(12),
+					s.BorderWidth(1),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.NoShrink(true),
+					ui.Animate(studio.BigScreenFocusTransition),
+					s.Enter(s.Opacity(0), s.X(-6)),
+					s.Exit(s.Opacity(0), s.X(-6)),
+					s.Dynamic(func() s.Attr {
+						tip := focusTip.Get()
+						tk := w.layoutTokens()
+						sc := colors()
+						top := tip.centerY - 21
+						if top < 12 {
+							top = 12
+						}
+						bg := s.RGBA(20, 22, 30, 0.94)
+						border := s.RGBA(255, 255, 255, 0.18)
+						shadow := s.BoxShadow{Y: 8, Blur: 24, Color: s.RGBA(0, 0, 0, 0.48)}
+						if !sc.Dark {
+							bg = s.RGBA(255, 255, 255, 0.96)
+							border = s.RGBA(15, 23, 42, 0.12)
+							shadow = s.BoxShadow{Y: 8, Blur: 22, Color: s.RGBA(15, 23, 42, 0.16)}
+						}
+						return s.Of(
+							s.Left(tk.Rail.Width+10),
+							s.Top(top),
+							s.Background(bg),
+							s.BorderColor(border),
+							s.Shadow(shadow),
+						)
+					}),
+				).Children(func() {
+				ui.Text(func() string { return focusTip.Get().label }).
+					Label("Sidebar Focus Tooltip Text").
+					Style(
+						s.FontWeight(s.Semibold),
+						s.SingleLine(true),
+						s.Dynamic(func() s.Attr {
+							tk := w.layoutTokens()
+							return s.Of(
+								s.FontSize(tk.Rail.TooltipFontSize),
+								s.TextColor(colors().TextPrimary),
+							)
+						}),
+					)
 			})
 		})
 	})
@@ -419,26 +626,27 @@ func (w *WelcomeWindow) buildPrimaryRailEntries(colors func() studio.Colors) []r
 				if len(srcs) > 0 {
 					m.Separator()
 				}
-				m.Item(i18n.T("welcome.sources.addBtn")).OnClick(func() { w.openAddSourceModal() })
+				m.Item(i18n.T("welcome.sources.addBtn")).OnClick(w.showSourceChoices)
 			},
 		}
 	}
 
-	downloadsItem := func(augs []pluginui.SlotMutation) *railNavItem {
-		label := i18n.T("welcome.nav.downloads")
+	meItem := func(augs []pluginui.SlotMutation) *railNavItem {
+		label := i18n.T("welcome.nav.me")
 		copied := append([]pluginui.SlotMutation(nil), augs...)
 		return &railNavItem{
-			id:          NavDownloads,
+			id:          NavMe,
 			label:       label,
 			tooltip:     label,
-			icons:       builtinRailIconPair(NavDownloads),
-			active:      func() bool { return w.isRailNavActive(NavDownloads) },
-			onClick:     func() { w.SelectNav(NavDownloads) },
+			icons:       builtinRailIconPair(NavMe),
+			active:      func() bool { return w.isRailNavActive(NavMe) },
+			onClick:     func() { w.SelectNav(NavMe) },
 			showLabel:   false,
 			showTooltip: true,
 			renderBadge: func() {
 				ui.DynamicOn(func() int {
 					_ = w.dataRev.Get()
+					_ = w.progressRev.Get()
 					if w.deps.Downloads == nil {
 						return 0
 					}
@@ -449,7 +657,7 @@ func (w *WelcomeWindow) buildPrimaryRailEntries(colors func() studio.Colors) []r
 					}
 				})
 				if len(copied) > 0 {
-					renderRailAugmentBadges(NavDownloads, copied, colors)
+					renderRailAugmentBadges(NavMe, copied, colors)
 				}
 			},
 		}
@@ -506,7 +714,7 @@ func (w *WelcomeWindow) buildPrimaryRailEntries(colors func() studio.Colors) []r
 			{item: homeItem(nil)},
 			{item: libraryItem(nil)},
 			{item: sourcesItem(nil)},
-			{item: downloadsItem(nil)},
+			{item: meItem(nil)},
 		}
 	}
 
@@ -514,14 +722,14 @@ func (w *WelcomeWindow) buildPrimaryRailEntries(colors func() studio.Colors) []r
 	navRes := slots.ResolveSlot(pluginui.SlotWelcomeSidebarNav, []pluginui.BuiltinItem{
 		{ID: NavHome, AnchorID: pluginui.AnchorWelcomeSidebarHome, Label: i18n.T("welcome.nav.home")},
 		{ID: NavAllMedia, AnchorID: pluginui.AnchorWelcomeSidebarLibrary, Label: i18n.T("welcome.group.library")},
-		{ID: NavDownloads, AnchorID: pluginui.AnchorWelcomeSidebarDownloads, Label: i18n.T("welcome.nav.downloads")},
+		{ID: NavMe, AnchorID: pluginui.AnchorWelcomeSidebarMe, Label: i18n.T("welcome.nav.me")},
 	}, evalCtx)
 
 	var (
-		entries       []railNavEntry
-		downloadsNode *pluginui.ResolvedItem
-		groupOrder    []string
-		groupedItems  = make(map[string][]pluginui.ResolvedItem)
+		entries      []railNavEntry
+		meNode       *pluginui.ResolvedItem
+		groupOrder   []string
+		groupedItems = make(map[string][]pluginui.ResolvedItem)
 	)
 
 	// 1. Top ungrouped items (Home, Library, plus ungrouped plugin items)
@@ -532,9 +740,9 @@ func (w *WelcomeWindow) buildPrimaryRailEntries(colors func() studio.Colors) []r
 				entries = append(entries, railNavEntry{item: homeItem(it.Augments)})
 			case NavAllMedia:
 				entries = append(entries, railNavEntry{item: libraryItem(it.Augments)})
-			case NavDownloads:
+			case NavMe:
 				cp := it
-				downloadsNode = &cp
+				meNode = &cp
 			}
 			continue
 		}
@@ -554,7 +762,7 @@ func (w *WelcomeWindow) buildPrimaryRailEntries(colors func() studio.Colors) []r
 		groupedItems[grp] = append(groupedItems[grp], it)
 	}
 
-	// 2. Ordered groups (Sources, Activity/Downloads, and plugin-contributed groups)
+	// 2. Ordered groups (Sources, Activity, and plugin-contributed groups)
 	groupRes := slots.ResolveSlot(pluginui.SlotWelcomeSidebarGroups, []pluginui.BuiltinItem{
 		{ID: "sources", AnchorID: pluginui.AnchorWelcomeSidebarSources, Label: i18n.T("welcome.group.sources")},
 		{ID: "activity", AnchorID: "builtin:welcome.sidebar.activity", Label: i18n.T("welcome.group.activity")},
@@ -595,8 +803,8 @@ func (w *WelcomeWindow) buildPrimaryRailEntries(colors func() studio.Colors) []r
 				entries = append(entries, railNavEntry{item: sourcesItem(nil)})
 			case "activity":
 				actItems := takeGroupItems("activity", "Activity", gIt.Builtin.Label)
-				if downloadsNode != nil {
-					entries = append(entries, railNavEntry{item: downloadsItem(downloadsNode.Augments)})
+				if meNode != nil {
+					entries = append(entries, railNavEntry{item: meItem(meNode.Augments)})
 				}
 				for _, navIt := range actItems {
 					if p := pluginItem(navIt); p != nil {
@@ -642,10 +850,6 @@ func (w *WelcomeWindow) buildPrimaryRailEntries(colors func() studio.Colors) []r
 
 func (w *WelcomeWindow) buildBottomRailEntries() []railNavEntry {
 	settingsLabel := i18n.T("welcome.footer.settings")
-	aboutLabel := i18n.T("settings.about.title")
-	if aboutLabel == "" || aboutLabel == "settings.about.title" {
-		aboutLabel = welcomeText("About", "关于")
-	}
 
 	entries := make([]railNavEntry, 0, 4)
 	if !platform.IsMobile() && !w.isBigScreen() && w.studio.available.Get() {
@@ -669,11 +873,19 @@ func (w *WelcomeWindow) buildBottomRailEntries() []railNavEntry {
 		}
 		entries = append(entries, railNavEntry{
 			item: &railNavItem{
-				id:          "bigscreen",
-				label:       bigLabel,
-				tooltip:     bigLabel,
-				icons:       builtinRailIconPair("bigscreen"),
-				active:      func() bool { return w.isBigScreen() },
+				id:      "bigscreen",
+				label:   bigLabel,
+				tooltip: bigLabel,
+				icons:   builtinRailIconPair("bigscreen"),
+				// Never draw a permanent Layer 1 selected background circle on the bottom
+				// toggle icon so it never competes with the active primary nav destination.
+				active: nil,
+				iconTint: func(pal railPalette) (s.Color, bool) {
+					if w.isBigScreen() {
+						return pal.statusActive, true
+					}
+					return s.Color{}, false
+				},
 				onClick:     w.triggerToggleBigScreen,
 				showLabel:   false,
 				showTooltip: true,
@@ -693,18 +905,6 @@ func (w *WelcomeWindow) buildBottomRailEntries() []railNavEntry {
 				showTooltip: true,
 			},
 		},
-		railNavEntry{
-			item: &railNavItem{
-				id:          NavAbout,
-				label:       aboutLabel,
-				tooltip:     aboutLabel,
-				icons:       builtinRailIconPair("about"),
-				active:      func() bool { return w.isRailNavActive(NavAbout) },
-				onClick:     func() { w.SelectNav(NavAbout) },
-				showLabel:   false,
-				showTooltip: true,
-			},
-		},
 	)
 	return entries
 }
@@ -720,26 +920,35 @@ func (w *WelcomeWindow) isRailNavActive(id string) bool {
 		return isSrc
 	case NavAllMedia:
 		return isLibraryNav(nav)
+	case NavMe:
+		return isMeNav(nav)
 	default:
 		return nav == id
 	}
 }
 
-func (w *WelcomeWindow) renderRailNavGroup(groupName string, entries []railNavEntry, palette func() railPalette, bigScreen bool, railFocused *ui.Signal[bool]) {
+func (w *WelcomeWindow) renderRailNavGroup(
+	groupName string,
+	entries []railNavEntry,
+	palette func() railPalette,
+	tk studio.LayoutTokens,
+	railWidth float32,
+	railCol ui.Element,
+	focusTip *ui.Signal[railFocusTooltipState],
+) {
 	if len(entries) == 0 {
 		return
 	}
 
-	tileSize := SidebarItemTileSize
-	iconSize := SidebarItemIconSize
-	tileLeft := SidebarNavTileLeft
-	tileRadius := SidebarItemRadius
-	if bigScreen {
-		tileSize = BigScreenRailTileSize
-		iconSize = BigScreenRailIconSize
-		tileLeft = (BigScreenRailWidth - tileSize) / 2
-		tileRadius = 16
+	bigScreen := tk.BigScreen
+	tileSize := tk.Rail.TileSize
+	iconSize := tk.Rail.IconSize
+	if railWidth <= 0 {
+		railWidth = tk.Rail.Width
 	}
+	tileLeft := (railWidth - tileSize) / 2
+	tileRadius := tk.Rail.Radius
+	itemGap := tk.Rail.Gap
 
 	// Pre-compute deterministic Y slot coordinates for every item tile inside the group so the
 	// traveling selected/hover highlights glide instantaneously with zero measurement lag.
@@ -750,7 +959,7 @@ func (w *WelcomeWindow) renderRailNavGroup(groupName string, entries []railNavEn
 	)
 	for i, e := range entries {
 		if i > 0 {
-			curY += SidebarItemGap
+			curY += itemGap
 		}
 		if e.item == nil {
 			curY += SidebarDividerSlotH
@@ -766,6 +975,7 @@ func (w *WelcomeWindow) renderRailNavGroup(groupName string, entries []railNavEn
 	}
 
 	hoveredIdx := ui.NewSignal(-1)
+	focusedIdx := ui.NewSignal(-1)
 
 	selectedIndex := func() int {
 		for idx := range items {
@@ -788,7 +998,7 @@ func (w *WelcomeWindow) renderRailNavGroup(groupName string, entries []railNavEn
 				containing = idx
 				break
 			}
-			center := sl.top + SidebarItemTileSize/2
+			center := sl.top + tileSize/2
 			dist := float32(math.Abs(float64(y - center)))
 			if dist < closestDist {
 				closestDist = dist
@@ -807,7 +1017,7 @@ func (w *WelcomeWindow) renderRailNavGroup(groupName string, entries []railNavEn
 			s.Position(s.Relative),
 			s.Width(s.Fill),
 			s.Align(s.Center),
-			s.Gap(SidebarItemGap),
+			s.Gap(itemGap),
 		).
 		OnPointerMove(func(_, y float32) {
 			next := resolveProximityIndex(y)
@@ -822,8 +1032,9 @@ func (w *WelcomeWindow) renderRailNavGroup(groupName string, entries []railNavEn
 		})
 
 	container.Children(func() {
-		// Layer 1: Traveling Selected Highlight (bg-primary/10 rounded-2xl, spring.moderate 160ms)
-		ui.Show(func() bool { return !bigScreen && selectedIndex() >= 0 }, func() {
+		// Layer 1: Traveling Selected Highlight (calm frosted circle; blended out when
+		// Big Screen focus sits on the selected item itself so two circles never stack).
+		ui.Show(func() bool { return selectedIndex() >= 0 }, func() {
 			ui.Box().
 				Role(ui.RoleNone).
 				Label("Sidebar Selected Highlight "+groupName).
@@ -845,16 +1056,29 @@ func (w *WelcomeWindow) renderRailNavGroup(groupName string, entries []railNavEn
 						if idx >= 0 && idx < len(slots) {
 							top = slots[idx].top
 						}
+						if bigScreen && focusedIdx.Get() == idx {
+							return s.Of(
+								s.Y(top),
+								s.Background(s.Transparent),
+								s.Opacity(0),
+							)
+						}
+						pal := palette()
+						bg := pal.selectedBg
+						if bigScreen {
+							bg = pal.bigSelectedBg
+						}
 						return s.Of(
 							s.Y(top),
-							s.Background(palette().selectedBg),
+							s.Background(bg),
+							s.Opacity(1),
 						)
 					}),
 				)
 		})
 
-		// Layer 2: Traveling Proximity-Hover Highlight (bg-hover rounded-2xl, spring.fast 80ms)
-		ui.Show(func() bool { return !bigScreen && hoveredIdx.Get() >= 0 }, func() {
+		// Layer 2: Traveling Proximity-Hover / Focus Highlight
+		ui.Show(func() bool { return (bigScreen && focusedIdx.Get() >= 0) || hoveredIdx.Get() >= 0 }, func() {
 			ui.Box().
 				Role(ui.RoleNone).
 				Label("Sidebar Hover Highlight "+groupName).
@@ -871,14 +1095,31 @@ func (w *WelcomeWindow) renderRailNavGroup(groupName string, entries []railNavEn
 					s.Enter(s.Opacity(0)),
 					s.Exit(s.Opacity(0)),
 					s.Dynamic(func() s.Attr {
-						idx := hoveredIdx.Get()
+						pal := palette()
+						fIdx := focusedIdx.Get()
+						idx := -1
+						if bigScreen && fIdx >= 0 {
+							idx = fIdx
+						} else {
+							idx = hoveredIdx.Get()
+						}
 						top := float32(0)
 						if idx >= 0 && idx < len(slots) {
 							top = slots[idx].top
 						}
+						if bigScreen && fIdx >= 0 {
+							return s.Of(
+								s.Y(top),
+								s.Background(pal.focusBg),
+								s.BorderWidth(1.5),
+								s.BorderColor(pal.focusRim),
+								s.Shadow(pal.focusShadow),
+							)
+						}
 						return s.Of(
 							s.Y(top),
-							s.Background(palette().hoverBg),
+							s.Background(pal.hoverBg),
+							s.BorderWidth(0),
 						)
 					}),
 				)
@@ -917,7 +1158,7 @@ func (w *WelcomeWindow) renderRailNavGroup(groupName string, entries []railNavEn
 			idx := itemIdx
 			item := items[idx]
 			itemIdx++
-			w.renderRailNavItem(item, idx, hoveredIdx, palette, bigScreen, tileSize, iconSize, tileRadius, railFocused)
+			w.renderRailNavItem(item, idx, hoveredIdx, focusedIdx, palette, bigScreen, tileSize, iconSize, tileRadius, railCol, focusTip)
 		}
 	})
 }
@@ -926,12 +1167,14 @@ func (w *WelcomeWindow) renderRailNavItem(
 	item railNavItem,
 	index int,
 	hoveredIdx *ui.Signal[int],
+	focusedIdx *ui.Signal[int],
 	palette func() railPalette,
 	bigScreen bool,
 	tileSize float32,
 	iconSize float32,
 	tileRadius float32,
-	railFocused *ui.Signal[bool],
+	railCol ui.Element,
+	focusTip *ui.Signal[railFocusTooltipState],
 ) {
 	itemFocused := ui.NewSignal(false)
 	isActive := func() bool {
@@ -956,9 +1199,12 @@ func (w *WelcomeWindow) renderRailNavItem(
 			s.ZIndex(2),
 			s.NoShrink(true),
 		).Children(func() {
-		btn := ui.ButtonBase().
+		var btn ui.Element
+		btn = ui.ButtonBase().
+			FocusRing(false).
 			Label(item.label).
 			OnClick(func() {
+				mobileHapticSelection()
 				if item.onClick != nil {
 					item.onClick()
 				}
@@ -970,15 +1216,40 @@ func (w *WelcomeWindow) renderRailNavItem(
 			}).
 			OnFocus(func(in bool) {
 				itemFocused.Set(in)
-				if railFocused != nil {
-					railFocused.Set(in)
+				if in {
+					focusedIdx.Set(index)
+					if bigScreen && focusTip != nil {
+						cy := float32(120)
+						if btn.Valid() && railCol.Valid() {
+							br := btn.Bounds()
+							rr := railCol.Bounds()
+							if br.H > 0 {
+								cy = br.Y - rr.Y + br.H/2
+							}
+						}
+						focusTip.Set(railFocusTooltipState{
+							visible: true,
+							label:   item.label,
+							centerY: cy,
+						})
+					}
+				} else {
+					if focusedIdx.Peek() == index {
+						focusedIdx.Set(-1)
+					}
+					if focusTip != nil && focusTip.Peek().label == item.label {
+						focusTip.Set(railFocusTooltipState{})
+					}
 				}
 			}).
 			Style(
 				s.Position(s.Relative),
+				s.Width(tileSize),
 				s.Height(tileSize),
 				s.Radius(tileRadius),
 				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.Background(s.Transparent),
 				s.Cursor(s.CursorPointer),
 				s.NoShrink(true),
 				ui.Animate(railIconColorTransition),
@@ -987,40 +1258,12 @@ func (w *WelcomeWindow) renderRailNavItem(
 					txtColor := pal.iconInactive
 					if isFilled() {
 						txtColor = pal.iconActive
+					} else if item.iconTint != nil {
+						if tinted, ok := item.iconTint(pal); ok {
+							txtColor = tinted
+						}
 					}
-					if !bigScreen {
-						return s.Of(
-							s.Width(tileSize),
-							s.Justify(s.Center),
-							s.Background(s.Transparent),
-							s.TextColor(txtColor),
-						)
-					}
-					expanded := railFocused != nil && railFocused.Get()
-					bg := s.Transparent
-					if isActive() {
-						bg = pal.selectedBg
-					} else if hoveredIdx.Get() == index {
-						bg = pal.hoverBg
-					}
-					attrs := []s.Attr{
-						s.TextColor(txtColor),
-						s.Background(bg),
-						s.Direction(s.Horizontal),
-					}
-					if expanded {
-						attrs = append(attrs, s.Width(BigScreenRailExpandedWidth-24), s.Padding(0, 16), s.Justify(s.Start), s.Gap(14))
-					} else {
-						attrs = append(attrs, s.Width(tileSize), s.Justify(s.Center))
-					}
-					if itemFocused.Get() {
-						attrs = append(attrs,
-							s.BorderWidth(BigScreenFocusRingWidth),
-							s.BorderColor(s.Hex("#FFFFFF")),
-							s.Scale(BigScreenFocusScale),
-						)
-					}
-					return s.Of(attrs...)
+					return s.TextColor(txtColor)
 				}),
 			)
 
@@ -1064,20 +1307,6 @@ func (w *WelcomeWindow) renderRailNavItem(
 				)
 			if item.id != "" {
 				iconEl.Label("Sidebar Icon " + item.id)
-			}
-
-			if bigScreen {
-				ui.Show(func() bool { return railFocused != nil && railFocused.Get() }, func() {
-					ui.Text(item.label).
-						Role(ui.RoleNone).
-						Label("BigScreen Rail Label "+item.id).
-						Style(
-							s.FontSize(19),
-							s.FontWeight(s.Semibold),
-							s.SingleLine(true),
-							s.Ellipsis("…"),
-						)
-				})
 			}
 
 			// Optional VidBee top-right indicator dot (top-2 right-2 h-2 w-2 rounded-full)
@@ -1168,28 +1397,42 @@ func renderRailCornerBadge(label, text, tone string, colors func() studio.Colors
 	ui.Badge(text).
 		Label(label).
 		Style(
-			s.Height(16),
-			s.MinWidth(16),
-			s.Padding(0, 4.5),
-			s.Radius(8),
 			s.Align(s.Center),
 			s.Justify(s.Center),
-			s.FontSize(9.5),
-			s.FontWeight(s.Semibold),
+			s.FontWeight(s.Bold),
 			s.FontFeatures("tnum"),
 			s.NoShrink(true),
 			s.Dynamic(func() s.Attr {
 				sc := colors()
+				tk := currentLayoutTokens()
+				h := float32(16)
+				padX := float32(4.5)
+				fs := float32(9.5)
+				if tk.BigScreen {
+					h = 22
+					padX = 6
+					fs = tk.Type.Badge
+				}
+				var bg s.Color
 				switch tone {
 				case "danger":
-					return s.Of(s.Background(s.Hex("#EF4444")), s.TextColor(s.Hex("#FFFFFF")))
+					bg = s.Hex("#EF4444")
 				case "positive":
-					return s.Of(s.Background(sc.Positive), s.TextColor(s.Hex("#FFFFFF")))
+					bg = sc.Positive
 				case "warning":
-					return s.Of(s.Background(sc.Warning), s.TextColor(s.Hex("#FFFFFF")))
+					bg = sc.Warning
 				default:
-					return s.Of(s.Background(sc.Brand), s.TextColor(s.Hex("#FFFFFF")))
+					bg = sc.Brand
 				}
+				return s.Of(
+					s.Height(h),
+					s.MinWidth(h),
+					s.Padding(0, padX),
+					s.Radius(h/2),
+					s.FontSize(fs),
+					s.Background(bg),
+					s.TextColor(s.Hex("#FFFFFF")),
+				)
 			}),
 		)
 }

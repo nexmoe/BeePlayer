@@ -4,7 +4,6 @@ import (
 	"context"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -15,14 +14,19 @@ import (
 )
 
 func (w *WelcomeWindow) catalogSelection(controls []catalogControl) catalogSelection {
-	sel := catalogSelection{scope: w.catalogScope.Get(), filter: w.libraryFilter.Get(), private: map[string]string{}}
+	sel := catalogSelection{scope: w.catalogScope.Get(), private: map[string]string{}}
+	sel.filter = w.libraryFilter.Get()
 	private := w.libraryFacets.Get()
 	for _, c := range controls {
 		switch c.Field {
 		case "genre":
 			sel.genre = w.libraryGenre.Get()
+		case "decade":
+			sel.decade = w.libraryDecade.Get()
 		case "year":
 			sel.year = w.libraryYear.Get()
+		case "rating":
+			sel.rating = w.libraryRating.Get()
 		case "region":
 			sel.region = w.libraryRegion.Get()
 		case "sort":
@@ -67,7 +71,14 @@ func (w *WelcomeWindow) renderCatalogGrid(ctx context.Context, rev, pRev uint64,
 			items = append(items, local[i])
 		}
 	}
-	items = filterFacetsAndSortMedia(items, sel.genre, sel.region, sel.year, sel.filter, SortRelevance)
+	// Host-side filters apply to the merged poster, preserving alternate playback sources.
+	posterFilters := libraryMediaFilters{filter: FilterAll, decade: sel.decade, rating: sel.rating}
+	indexedFilters := sel.libraryMediaFilters
+	indexedFilters.decade = 0
+	indexedFilters.rating = ""
+	if indexedFilters.activeCount() > 0 {
+		items = filterFacetsAndSortMedia(items, indexedFilters, SortRelevance)
+	}
 	// A queried card may omit a matching field: the provider has already filtered it.
 	for i := range wall.items {
 		if matchesLibraryFilterPtr(&wall.items[i], sel.filter) {
@@ -75,9 +86,14 @@ func (w *WelcomeWindow) renderCatalogGrid(ctx context.Context, rev, pRev uint64,
 		}
 	}
 	items, wall.origins = mergeCatalogCards(items)
+	items = wall.groupSearchSeries(items, q)
+	order := SortRelevance
 	switch sel.order {
 	case SortYear, SortRating, SortTitle, SortRecentlyAdded:
-		items = filterFacetsAndSortMedia(items, "", "", 0, FilterAll, sel.order)
+		order = sel.order
+	}
+	if order != SortRelevance || posterFilters.activeCount() > 0 {
+		items = filterFacetsAndSortMedia(items, posterFilters, order)
 	}
 
 	singleSource := sel.scope
@@ -85,19 +101,7 @@ func (w *WelcomeWindow) renderCatalogGrid(ctx context.Context, rev, pRev uint64,
 		singleSource = bindings[0].source.ID
 	}
 	rows := w.catalogRows(controls, raw, sel, sources, bindings, singleSource, q != "", colors)
-	active := len(sel.private)
-	if sel.genre != "" {
-		active++
-	}
-	if sel.year != 0 {
-		active++
-	}
-	if sel.region != "" {
-		active++
-	}
-	if sel.filter != FilterAll {
-		active++
-	}
+	active := sel.activeCount() + len(sel.private)
 	w.renderFacetRows(rows, nil, active, len(items), len(raw), colors)
 
 	maxCards := 0
@@ -119,7 +123,7 @@ func (w *WelcomeWindow) renderCatalogGrid(ctx context.Context, rev, pRev uint64,
 			)
 		} else {
 			title, description := i18n.T("welcome.library.filteredEmptyTitle"), i18n.T("welcome.library.filteredEmptyHint")
-			if q != "" {
+			if q != "" && (active == 0 || len(raw) == 0) {
 				title, description = i18n.T("welcome.search.emptyTitle"), i18n.T("welcome.search.emptyHint")
 			}
 			emptystate.Render(emptystate.Config{
@@ -165,7 +169,7 @@ func (w *WelcomeWindow) renderCatalogStatus(sources []CatalogSource, colors func
 			if p.err != nil {
 				label = welcomeText("Retry", "重试")
 			}
-			ui.ButtonBase().Label(label + " " + name).Style(studio.SecondaryBtnStyle(colors)).OnClick(func() {
+			ui.ButtonBase().FocusRing(false).Label(label + " " + name).Style(studio.SecondaryBtnStyle(colors)).OnClick(func() {
 				w.loadCatalogPage(p, p.err != nil)
 				w.catalogWall.rev.Set(w.catalogWall.rev.Peek() + 1)
 			}).Children(func() { ui.Text(label) })
@@ -176,6 +180,7 @@ func (w *WelcomeWindow) renderCatalogStatus(sources []CatalogSource, colors func
 
 func (w *WelcomeWindow) catalogRows(controls []catalogControl, raw []MediaCard, sel catalogSelection, sources []CatalogSource, bindings []catalogBinding, singleSource string, search bool, colors func() studio.Colors) []libraryFacetRowSpec {
 	var rows []libraryFacetRowSpec
+	var decadeRow, yearRow libraryFacetRowSpec
 	if sel.scope != "" && !slices.ContainsFunc(controls, func(c catalogControl) bool { return c.Field == "source" }) {
 		// The user must always have a way to leave an isolated, empty layout.
 		row := libraryFacetRowSpec{id: "source", label: welcomeText("Source", "来源"), selectedVal: sel.scope, options: w.sourceOptions(sources), onSelect: w.selectCatalogSource}
@@ -217,21 +222,29 @@ func (w *WelcomeWindow) catalogRows(controls []catalogControl, raw []MediaCard, 
 			}
 			row.selectedVal = sel.region
 			row.onSelect = w.libraryRegion.Set
-		case "year":
-			row.label = firstNonEmptyStr(row.label, i18n.T("welcome.library.facetYear"))
-			years := collectDistinctYears(raw)
-			for _, p := range w.catalogWall.pages {
-				years = appendChoices(years, p.facets.Years)
+		case "decade", "year":
+			if yearRow.id == "" {
+				years := collectDistinctYears(raw)
+				for _, p := range w.catalogWall.pages {
+					years = appendChoices(years, p.facets.Years)
+				}
+				slices.Sort(years)
+				slices.Reverse(years)
+				decadeRow, yearRow = w.libraryReleaseRows(years, sel.libraryMediaFilters)
 			}
-			slices.Sort(years)
-			slices.Reverse(years)
-			for _, year := range years {
-				choices = append(choices, strconv.Itoa(year))
+			row = yearRow
+			if c.Field == "decade" {
+				row = decadeRow
 			}
-			if sel.year > 0 {
-				row.selectedVal = strconv.Itoa(sel.year)
+			row.label = firstNonEmptyStr(c.Label, row.label)
+			row.control = c.Control
+		case "rating":
+			if sel.rating == "" && !hasLibraryRatings(raw) {
+				continue
 			}
-			row.onSelect = func(v string) { y, _ := strconv.Atoi(v); w.libraryYear.Set(y) }
+			row = w.libraryRatingRow(sel.rating)
+			row.label = firstNonEmptyStr(c.Label, row.label)
+			row.control = c.Control
 		default:
 			field := strings.TrimPrefix(c.Field, "filter:")
 			for _, p := range w.catalogWall.pages {

@@ -8,19 +8,29 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/compat"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/keybind"
 	"github.com/nexmoe/BeePlayer/internal/platform"
-	"github.com/nexmoe/BeePlayer/internal/subtitle"
 )
 
 func scrollUntilVisible(tt *ui.Tester, name string, maxScrolls int) (ui.Rect, bool) {
 	tt.Frame()
 	for i := 0; i <= maxScrolls; i++ {
-		if r, ok := tt.Find(name); ok && r.H > 0 && r.Y >= 56 && r.Y+r.H <= 640 {
-			return r, true
-		}
-		if i < maxScrolls {
+		if r, ok := tt.Find(name); ok && r.H > 0 {
+			if r.Y >= 56 && r.Y+r.H <= 640 {
+				return r, true
+			}
+			if i < maxScrolls {
+				delta := float32(220)
+				if r.Y < 56 {
+					delta = -220
+				}
+				tt.Scroll(ui.Point{X: 600, Y: 360}, 0, delta)
+				tt.Frame()
+				continue
+			}
+		} else if i < maxScrolls {
 			tt.Scroll(ui.Point{X: 600, Y: 360}, 0, 220)
 			tt.Frame()
 		}
@@ -258,21 +268,12 @@ func TestGlobalVideoSettingsInteractivePersistence(t *testing.T) {
 		t.Fatalf("KeyVideoCrop = %q, want 21:9", got)
 	}
 
-	// 4. Rotation segmented control.
-	if _, ok := scrollUntilVisible(tt, "90°", 6); !ok {
-		t.Fatalf("90° rotation segment not found")
-	}
-	if err := tt.Click("90°"); err != nil {
-		t.Fatalf("click 90°: %v", err)
-	}
-	tt.Frame()
+	// 4. Rotation select control.
+	clickSelectOption(t, tt, "Rotation", "90°")
 	if got := cfg.Int(config.KeyVideoRotate); got != 90 {
 		t.Fatalf("KeyVideoRotate = %d, want 90", got)
 	}
-	if err := tt.Click("270°"); err != nil {
-		t.Fatalf("click 270°: %v", err)
-	}
-	tt.Frame()
+	clickSelectOption(t, tt, "Rotation", "270°")
 	if got := cfg.Int(config.KeyVideoRotate); got != 270 {
 		t.Fatalf("KeyVideoRotate = %d, want 270", got)
 	}
@@ -686,20 +687,17 @@ func TestGlobalMediaSettingsLightDarkAndAlignment(t *testing.T) {
 	}
 }
 
-func containsUserFacingIINA(s string) bool {
-	// Strip technical package extension .beeplugin before checking for leftover IINA branding.
-	cleaned := strings.ReplaceAll(strings.ToLower(s), ".beeplugin", "")
-	cleaned = strings.ReplaceAll(cleaned, "iinaplgz", "")
-	return strings.Contains(cleaned, "iina")
+func containsRetiredBrand(s string) bool {
+	return strings.Contains(strings.ToLower(s), compat.LegacyNamespace)
 }
 
-func TestSettingsBrandingZeroUserFacingIINA(t *testing.T) {
-	// 1. Config enum display label is rebranded while JSON code remains "iina".
-	if got := config.IINAAutoLoadActionIina.Label(); got != "BeePlayer Matching" {
-		t.Fatalf("IINAAutoLoadActionIina.Label() = %q, want %q", got, "BeePlayer Matching")
+func TestSettingsUseCurrentBranding(t *testing.T) {
+	// 1. The matching mode uses the same name in the UI and configuration.
+	if got := config.SubtitleMatchingBeePlayer.Label(); got != "BeePlayer Matching" {
+		t.Fatalf("SubtitleMatchingBeePlayer.Label() = %q, want %q", got, "BeePlayer Matching")
 	}
-	if got := config.IINAAutoLoadActionIina.String(); got != "iina" {
-		t.Fatalf("IINAAutoLoadActionIina.String() = %q, want %q", got, "iina")
+	if got := config.SubtitleMatchingBeePlayer.String(); got != "beeplayer" {
+		t.Fatalf("SubtitleMatchingBeePlayer.String() = %q, want %q", got, "beeplayer")
 	}
 
 	cfg, err := config.OpenStore("")
@@ -711,11 +709,11 @@ func TestSettingsBrandingZeroUserFacingIINA(t *testing.T) {
 		Config:      cfg,
 		Keybinds:    keybind.NewManager(kbDir),
 		KeybindsDir: kbDir,
-		YTDLP:       &subtitle.YTDLPManager{ManagedByPlugin: true},
-		Extras:      &stubExtras{PlatformExtras: platform.NewPlatformExtras(), liveText: true, forceTouch: true},
+
+		Extras: &stubExtras{PlatformExtras: platform.NewPlatformExtras(), liveText: true, forceTouch: true},
 	})
 
-	// 2. Search index user-facing metadata across all 11 pages contains zero IINA branding or iina.io URLs.
+	// 2. Search index user-facing metadata across all 11 pages contains no retired branding or URLs.
 	for _, e := range w.searchIndex.Entries() {
 		for _, field := range []struct {
 			name string
@@ -726,14 +724,14 @@ func TestSettingsBrandingZeroUserFacingIINA(t *testing.T) {
 			{"Title", e.Title},
 			{"Description", e.Description},
 		} {
-			if containsUserFacingIINA(field.val) {
-				t.Errorf("SearchEntry %s.%s contains user-facing IINA text: %q", e.PageID, field.name, field.val)
+			if containsRetiredBrand(field.val) {
+				t.Errorf("SearchEntry %s.%s contains retired branding text: %q", e.PageID, field.name, field.val)
 			}
 		}
 	}
 
 	// 3. Render all 11 pages headlessly (without third-party plugin catalog entries) and verify zero
-	//    user-facing "IINA" or "iina.io" text appears anywhere in rendered texts or accessibility labels.
+	//    retired branding appears anywhere in rendered texts or accessibility labels.
 	tt := ui.NewTester(w.View(), 960, 760)
 	t.Cleanup(tt.Close)
 
@@ -741,13 +739,13 @@ func TestSettingsBrandingZeroUserFacingIINA(t *testing.T) {
 		w.SelectPage(p.ID)
 		tt.Frame()
 		for _, txt := range tt.Texts() {
-			if containsUserFacingIINA(txt) {
-				t.Errorf("page %q rendered user-facing IINA text: %q", p.ID, txt)
+			if containsRetiredBrand(txt) {
+				t.Errorf("page %q rendered retired branding text: %q", p.ID, txt)
 			}
 		}
 		for _, acc := range tt.AccessAll() {
-			if containsUserFacingIINA(acc.Name) {
-				t.Errorf("page %q exposed user-facing IINA accessibility name: %q", p.ID, acc.Name)
+			if containsRetiredBrand(acc.Name) {
+				t.Errorf("page %q exposed retired branding accessibility name: %q", p.ID, acc.Name)
 			}
 		}
 	}
@@ -758,8 +756,8 @@ func TestSettingsBrandingZeroUserFacingIINA(t *testing.T) {
 	if !tt.HasText("BeePlayer Default") {
 		t.Errorf("Key Bindings page should display 'BeePlayer Default' for built-in default profile")
 	}
-	if got := w.KeyBindings().ActiveProfile(); got != keybind.IINADefault {
-		t.Errorf("underlying ActiveProfile() = %q, want backward-compatible %q", got, keybind.IINADefault)
+	if got := w.KeyBindings().ActiveProfile(); got != keybind.BeePlayerDefault {
+		t.Errorf("underlying ActiveProfile() = %q, want backward-compatible %q", got, keybind.BeePlayerDefault)
 	}
 	// Open the Add/Edit Key Binding dialog and check checkbox label.
 	w.KeyBindings().openEditor(-1)
@@ -768,8 +766,8 @@ func TestSettingsBrandingZeroUserFacingIINA(t *testing.T) {
 		t.Errorf("Key Binding editor dialog should label checkbox 'BeePlayer command'")
 	}
 	for _, txt := range tt.Texts() {
-		if containsUserFacingIINA(txt) {
-			t.Errorf("Key Binding editor dialog rendered user-facing IINA text: %q", txt)
+		if containsRetiredBrand(txt) {
+			t.Errorf("Key Binding editor dialog rendered retired branding text: %q", txt)
 		}
 	}
 	w.KeyBindings().editorOpen.Set(false)
@@ -777,11 +775,11 @@ func TestSettingsBrandingZeroUserFacingIINA(t *testing.T) {
 
 	w.SelectPage(PageNetwork)
 	tt.Frame()
-	if !tt.HasText("Online Media plugin is active. Built-in yt-dlp settings are disabled to avoid conflicts.") {
-		t.Errorf("Network page missing rebranded Online Media plugin warning")
+	if got := w.selectedPage.Peek(); got != PageAdvanced {
+		t.Errorf("SelectPage(PageNetwork) selected %q, want %q", got, PageAdvanced)
 	}
-	if !tt.HasText("Handled by Online Media plugin") {
-		t.Errorf("Network page missing rebranded 'Handled by Online Media plugin' text")
+	if tt.HasText("yt-dlp") || tt.HasText("Online Media plugin") {
+		t.Error("Advanced page contains plugin-specific controls")
 	}
 
 	w.SelectPage(PagePlugin)
@@ -792,8 +790,8 @@ func TestSettingsBrandingZeroUserFacingIINA(t *testing.T) {
 	w.Plugins().githubOpen.Set(true)
 	tt.Frame()
 	for _, txt := range tt.Texts() {
-		if containsUserFacingIINA(txt) {
-			t.Errorf("Install from GitHub dialog rendered user-facing IINA text: %q", txt)
+		if containsRetiredBrand(txt) {
+			t.Errorf("Install from GitHub dialog rendered retired branding text: %q", txt)
 		}
 	}
 	w.Plugins().githubOpen.Set(false)
@@ -811,7 +809,7 @@ func TestSettingsBrandingZeroUserFacingIINA(t *testing.T) {
 	assertReactiveClean(t, tt)
 }
 
-func TestGeneralAtLaunchRemovedAndControlDefaults(t *testing.T) {
+func TestGeneralLaunchPreferenceRemovedAndControlDefaults(t *testing.T) {
 	storePath := filepath.Join(t.TempDir(), "prefs.json")
 	cfg, err := config.OpenStore(storePath)
 	if err != nil {
@@ -828,15 +826,13 @@ func TestGeneralAtLaunchRemovedAndControlDefaults(t *testing.T) {
 	t.Cleanup(tt.Close)
 	tt.Frame()
 
-	// General exposes "When BeePlayer launches" cleanly (replacing legacy "At launch") under App & Windows.
-	if tt.HasText("At launch") {
-		t.Errorf("General page should not render legacy 'At launch' label")
-	}
-	if !tt.HasText("When BeePlayer launches") {
-		t.Errorf("General page should render 'When BeePlayer launches' startup selector")
-	}
-	if res := w.Search("When BeePlayer launches"); len(res) == 0 || res[0].PageID != PageGeneral {
-		t.Errorf("expected 'When BeePlayer launches' indexed on General, got %+v", res)
+	for _, title := range []string{"At launch", "When BeePlayer launches"} {
+		if tt.HasText(title) {
+			t.Errorf("General page rendered retired launch setting %q", title)
+		}
+		if res := w.Search(title); len(res) != 0 {
+			t.Errorf("search returned results for retired launch setting %q: %+v", title, res)
+		}
 	}
 	if !tt.HasText("App & Windows") {
 		t.Errorf("General page should render 'App & Windows' section")

@@ -28,7 +28,7 @@ func TestLiveTextPausedStage(t *testing.T) {
 		// Given a paused frame containing text near its top edge.
 		const libraryPath = "../../../deps/darwin-" + runtime.GOARCH + "/libmpv.2.dylib"
 		if _, err := os.Stat(libraryPath); os.IsNotExist(err) {
-			t.Skip("requires IINA's installed libmpv")
+			t.Skip("requires an installed libmpv")
 		}
 		lib, err := mpv.LoadLibrary(libraryPath)
 		if err != nil {

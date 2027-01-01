@@ -12,6 +12,8 @@ import (
 
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/library"
+	"github.com/nexmoe/BeePlayer/internal/model"
+	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/ui/welcome"
 	"github.com/nexmoe/BeePlayer/internal/vfs"
 )
@@ -19,10 +21,14 @@ import (
 // The selected source belongs to this playback request. Never change shared
 // plugin configuration or store resolved URLs/headers in the library.
 type playbackSourceKey struct{}
+type pinnedPlaybackKey struct{}
 
 func (a *Application) playIndexedURL(ctx context.Context, u *url.URL) error {
 	if u.Scheme != "beeplayer-file" {
 		return fs.ErrInvalid
+	}
+	if model.PlaybackSourcePinned(u) {
+		ctx = context.WithValue(ctx, pinnedPlaybackKey{}, true)
 	}
 	file, err := a.LibraryDB.GetMediaFile(ctx, u.Opaque)
 	if err != nil {
@@ -47,7 +53,17 @@ func (a *Application) playLibraryVersion(ctx context.Context, id, version string
 		if err != nil {
 			return err
 		}
-		return a.playIndexedURL(ctx, u)
+		if u.Scheme == "beeplayer-file" {
+			return a.playIndexedURL(ctx, u)
+		}
+		if u.Scheme == "beeplayer-vfs" {
+			ctx, err = a.catalogPlaybackContext(ctx, u)
+			if err != nil {
+				return err
+			}
+			return a.PlayVFS(ctx, u.Query().Get("source"), u.Query().Get("path"))
+		}
+		break
 	}
 	return fmt.Errorf("unknown version for this item")
 }
@@ -69,6 +85,10 @@ func (idx welcomeLibraryIndex) movieVersions(files []library.MediaFile, base []w
 	auto := i18n.T("enum.seekOption.auto")
 	for i, file := range files {
 		v := base[i]
+		if file.IsLocalCopy {
+			out = append(out, v)
+			continue
+		}
 		item := idx.itemByID[file.ItemID]
 		if item == nil || item.Kind != "movie" {
 			return base
@@ -108,8 +128,9 @@ func (idx welcomeLibraryIndex) movieVersions(files []library.MediaFile, base []w
 			continue
 		}
 		if (i == 0 && len(sites) > 1) || v.IsLocalCopy {
-			v.Label = label(auto)
-			out = append(out, v)
+			smart := v
+			smart.Label, smart.Automatic = label(auto), true
+			out = append(out, smart)
 		}
 		for _, site := range sites {
 			name := label(site)
@@ -139,7 +160,7 @@ func (idx welcomeLibraryIndex) movieVersions(files []library.MediaFile, base []w
 // resolver. Only indexed files are allowed to activate a dormant provider.
 func (b welcomeLibrary) resolveVersionStream(ctx context.Context, v welcome.MediaVersion) (*vfs.PluginSource, vfs.PluginStream, error) {
 	u, err := url.Parse(v.PlayURL)
-	if err != nil || v.IsLocalCopy {
+	if err != nil || !v.CanProbeStream() {
 		return nil, vfs.PluginStream{}, fs.ErrInvalid
 	}
 	q := u.Query()
@@ -164,6 +185,9 @@ func (b welcomeLibrary) resolveVersionStream(ctx context.Context, v welcome.Medi
 		return nil, vfs.PluginStream{}, fs.ErrClosed
 	}
 	stream, err := ps.ResolvePlaybackStream(ctx, v.Path)
+	if err == nil && stream.Direct && ctx.Value(playbackAlternativesKey{}) == true {
+		stream = b.app.enrichPlaybackAlternatives(ctx, ps, v.Path, stream)
+	}
 	return ps, stream, err
 }
 
@@ -206,114 +230,197 @@ func (b welcomeLibrary) probeVersions(view context.Context, versions []welcome.M
 		defer cancel()
 		stop := context.AfterFunc(view, cancel)
 		defer stop()
-		probes := make([]streamProbe, 0, len(versions))
-		for _, v := range versions {
-			probes = append(probes, streamProbe{id: v.ID, resolve: func(ctx context.Context) (*vfs.PluginSource, vfs.PluginStream, error) {
-				return b.resolveVersionStream(ctx, v)
-			}})
-		}
-		probeStreams(ctx, probes, measureNetwork, func(id string, size vfs.StreamSize, network vfs.StreamNetworkSample) {
-			if view.Err() == nil {
+		publish := func(id string, size vfs.StreamSize, network vfs.StreamNetworkSample) {
+			if view.Err() == nil && ctx.Err() == nil {
 				report(id, size, network)
 			}
-		})
+		}
+		if measureNetwork && len(versions) > 1 && versions[0].Automatic && versions[0].CanProbeStream() {
+			auto := versions[0]
+			rows := sourceRows{"": auto.ID}
+			for _, v := range versions[1:] {
+				if v.SourceID != auto.SourceID || !v.CanProbeStream() || !rows.add(v.ID, v.Path, versionSite(v)) {
+					rows = nil
+					break
+				}
+			}
+			if rows != nil {
+				provider, _ := b.app.VFSRegistry.Get(auto.SourceID)
+				if ps, ok := provider.(*vfs.PluginSource); ok {
+					b.app.compareSources(ctx, ps, auto.Path, rows, func(ctx context.Context, report player.SourceReport) {
+						b.measureVersions(ctx, versions, true, report)
+					}, publish)
+					return
+				}
+			}
+		}
+		b.measureVersions(ctx, versions, measureNetwork, publish)
 	})
 }
 
+func versionSite(v welcome.MediaVersion) string {
+	u, err := url.Parse(v.PlayURL)
+	if err != nil {
+		return ""
+	}
+	q := u.Query()
+	if u.Scheme == "beeplayer-vfs" && q.Get("source") == v.SourceID && q.Get("path") == v.Path && q.Get("catalog") != "" {
+		return q.Get("route")
+	}
+	if u.Scheme == "beeplayer-file" {
+		return q.Get("playbackSource")
+	}
+	return ""
+}
+
+func (b welcomeLibrary) measureVersions(ctx context.Context, versions []welcome.MediaVersion, measureNetwork bool, report player.SourceReport) {
+	// Resolve the automatic route once. Explicit menu entries for the same
+	// episode can use those exact streams, including their headers and policy.
+	var auto welcome.MediaVersion
+	var ps *vfs.PluginSource
+	var eligible map[string]vfs.PluginStream
+	var primary vfs.PluginStream
+	if measureNetwork && len(versions) > 1 && versions[0].Automatic && versions[0].CanProbeStream() {
+		auto = versions[0]
+		resolve, done := context.WithTimeout(context.WithValue(ctx, playbackAlternativesKey{}, true), 10*time.Second)
+		var err error
+		ps, primary, err = b.resolveVersionStream(resolve, auto)
+		done()
+		if err == nil && primary.Direct {
+			eligible = automaticStreams(primary)
+		}
+	}
+	probes := make([]streamProbe, 0, len(versions))
+	for _, v := range versions {
+		if !v.CanProbeStream() {
+			report(v.ID, vfs.StreamSize{Resolution: v.Resolution, Bytes: v.Size}, vfs.StreamNetworkSample{})
+			continue
+		}
+		var resolved vfs.PluginStream
+		sameFile := v.SourceID == auto.SourceID && v.Path == auto.Path
+		site := versionSite(v)
+		if eligible != nil {
+			if v.ID == auto.ID {
+				resolved = primary
+			} else if sameFile {
+				resolved = eligible[site]
+			}
+		}
+		probes = append(probes, streamProbe{id: v.ID, eligible: func(source *vfs.PluginSource, stream vfs.PluginStream) bool {
+			return auto.ID == "" || resolved.URL != "" || sameFile && ps == source &&
+				strings.HasPrefix(v.PlayURL, "beeplayer-vfs:") && latePlaybackAlternative(primary, stream, site)
+		}, resolve: func(ctx context.Context) (*vfs.PluginSource, vfs.PluginStream, error) {
+			if resolved.URL != "" && !resolved.Expired() {
+				return ps, resolved, nil
+			}
+			return b.resolveVersionStream(ctx, v)
+		}})
+	}
+	probeStreams(ctx, probes, measureNetwork, report)
+}
+
+// Only routes accepted by automatic playback may receive its recommendation.
+// A provider can also expose manual versions in a different language or cut.
+func automaticStreams(stream vfs.PluginStream) map[string]vfs.PluginStream {
+	sites := make(map[string]vfs.PluginStream)
+	for _, item := range append([]vfs.PluginStream{stream}, stream.Alternatives...) {
+		if item.SourceLabel != "" {
+			item.Alternatives = nil
+			sites[item.SourceLabel] = item
+		}
+	}
+	return sites
+}
+
 type streamProbe struct {
-	id      string
-	resolve func(context.Context) (*vfs.PluginSource, vfs.PluginStream, error)
+	id       string
+	eligible func(*vfs.PluginSource, vfs.PluginStream) bool
+	resolve  func(context.Context) (*vfs.PluginSource, vfs.PluginStream, error)
 }
 
 // Shared by the detail menu and active player. This never opens media,
 // collects sidecars, or writes progress. The caller owns the worker.
-func probeStreams(parent context.Context, probes []streamProbe, measureNetwork bool, report func(string, vfs.StreamSize, vfs.StreamNetworkSample)) {
-	type result struct {
-		size    vfs.StreamSize
-		network vfs.StreamNetworkSample
+func probeStreams(parent context.Context, probes []streamProbe, measureNetwork bool, report player.SourceReport) {
+	if !measureNetwork {
+		probeSizes(parent, probes, report)
+		return
 	}
-	budget := 20 * time.Second
-	if measureNetwork {
-		budget = 35 * time.Second
-	}
-	ctx, cancel := context.WithTimeout(parent, budget)
-	defer cancel()
-
-	// Resolve serially through the plugin's JS loop. Probe at most two
-	// streams at once and share identical automatic and pinned requests.
-	limit := make(chan struct{}, 2)
-	var work sync.WaitGroup
-	defer work.Wait()
-	type probeKey struct {
-		source, url, headers, format string
-		referer                      bool
-	}
-	type probeResult struct {
-		mu      sync.Mutex
-		waiting []string
-		result  *result
-	}
-	pending := make(map[probeKey]*probeResult)
-	publish := func(id string, r result) {
-		if parent.Err() == nil {
-			report(id, r.size, r.network)
-		}
-	}
+	// Resolve just before probing so a queued signed URL cannot go stale.
+	// Startup and all other windows use the same VFS slot and sample store.
 	for _, v := range probes {
+		waitForStartup(parent)
 		if parent.Err() != nil {
 			return
 		}
-		if ctx.Err() != nil {
-			publish(v.id, result{})
+		resolve, done := context.WithTimeout(parent, 6*time.Second)
+		ps, stream, err := v.resolve(resolve)
+		done()
+		if err != nil {
+			report(v.id, vfs.StreamSize{}, vfs.StreamNetworkSample{})
 			continue
+		}
+		waitForStartup(parent)
+		size, sample := ps.ProbeStreamDetails(parent, stream)
+		if sample.BytesPerSecond > 0 {
+			sample.ManualOnly = v.eligible != nil && !v.eligible(ps, stream)
+		}
+		if parent.Err() == nil {
+			report(v.id, size, sample)
+		}
+	}
+}
+
+// The metadata-only API has no transfer tests or Smart ranking. Coalesce
+// aliases while allowing an independent file's size to finish.
+func probeSizes(parent context.Context, probes []streamProbe, report player.SourceReport) {
+	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
+	defer cancel()
+	type sizeRequest struct {
+		ps                   *vfs.PluginSource
+		url, headers, format string
+		referer              bool
+	}
+	type lookup struct {
+		done chan struct{}
+		size vfs.StreamSize
+	}
+	pending := make(map[sizeRequest]*lookup)
+	limit := make(chan struct{}, 2)
+	var work sync.WaitGroup
+	defer work.Wait()
+	for _, v := range probes {
+		if parent.Err() != nil {
+			return
 		}
 		resolve, done := context.WithTimeout(ctx, 6*time.Second)
 		ps, stream, err := v.resolve(resolve)
 		done()
 		if err != nil {
-			publish(v.id, result{})
+			report(v.id, vfs.StreamSize{}, vfs.StreamNetworkSample{})
 			continue
 		}
-		key := probeKey{ps.ID(), stream.URL, fmt.Sprintf("%#v", stream.Headers), stream.Format, stream.PreserveReferer}
-		if probe := pending[key]; probe != nil {
-			// Duplicate choices wait for the same response without
-			// occupying a second network slot.
-			probe.mu.Lock()
-			r := probe.result
-			if r == nil {
-				probe.waiting = append(probe.waiting, v.id)
-			}
-			probe.mu.Unlock()
-			if r != nil {
-				publish(v.id, *r)
-			}
-			continue
+		key := sizeRequest{ps, stream.URL, fmt.Sprintf("%#v", stream.Headers), stream.Format, stream.PreserveReferer}
+		item := pending[key]
+		if item == nil {
+			item = &lookup{done: make(chan struct{})}
+			pending[key] = item
+			work.Go(func() {
+				defer close(item.done)
+				select {
+				case limit <- struct{}{}:
+					defer func() { <-limit }()
+				case <-ctx.Done():
+					return
+				}
+				timeout, done := context.WithTimeout(ctx, 8*time.Second)
+				defer done()
+				item.size = ps.ProbeStreamSize(timeout, stream)
+			})
 		}
-		select {
-		case limit <- struct{}{}:
-		case <-ctx.Done():
-			publish(v.id, result{})
-			continue
-		}
-		probe := &probeResult{waiting: []string{v.id}}
-		pending[key] = probe
 		work.Go(func() {
-			defer func() { <-limit }()
-			timeout, done := context.WithTimeout(ctx, 8*time.Second)
-			r := result{size: ps.ProbeStreamSize(timeout, stream)}
-			done()
-			if measureNetwork && ctx.Err() == nil {
-				timeout, done := context.WithTimeout(ctx, 2500*time.Millisecond)
-				r.network = ps.ProbeStreamNetwork(timeout, stream)
-				done()
-			}
-			probe.mu.Lock()
-			probe.result = &r
-			waiting := probe.waiting
-			probe.waiting = nil
-			probe.mu.Unlock()
-			for _, id := range waiting {
-				publish(id, r)
+			<-item.done
+			if parent.Err() == nil {
+				report(v.id, item.size, vfs.StreamNetworkSample{})
 			}
 		})
 	}

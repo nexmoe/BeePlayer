@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"net/http"
@@ -9,12 +10,16 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	mygoi18n "github.com/egoist/mygo/i18n"
 	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/library"
 	"github.com/nexmoe/BeePlayer/internal/model"
+	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/ui/welcome"
 	"github.com/nexmoe/BeePlayer/internal/vfs"
 )
@@ -85,19 +90,37 @@ func TestCatalogPlayerSwitchSource(t *testing.T) {
 	if data, err := cmd.CombinedOutput(); err != nil {
 		t.Fatal(err, string(data))
 	}
+	// Given a detail comparison that is still waiting on the second origin.
+	var southManifests atomic.Int32
+	southStarted, releaseSouth := make(chan struct{}), make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Player-Route") != strings.Split(r.URL.Path, "/")[1] {
 			http.Error(w, "missing route header", 403)
 			return
 		}
+		if r.URL.Path == "/South/catalog/show/ep-2/index.m3u8" && southManifests.Add(1) == 1 {
+			close(southStarted)
+			select {
+			case <-r.Context().Done():
+				return
+			case <-releaseSouth:
+			}
+		}
 		http.ServeFile(w, r, filepath.Join(dir, filepath.Base(r.URL.Path)))
 	}))
 	defer server.Close()
+	defer func() {
+		select {
+		case <-releaseSouth:
+		default:
+			close(releaseSouth)
+		}
+	}()
 	const pluginID = "org.example.playlist"
 	installV2(t, dir, pluginID, true, map[string]any{"permissions": []string{"beeplayer-source", "network-request"}, "allowedDomains": []string{"127.0.0.1"}}, fmt.Sprintf(`
 	const card={id:"show",title:"A series",mediaKind:"series"}
 	const film={id:"film",title:"A film",mediaKind:"movie"}
-	const ep=n=>({season:1,episode:n,name:"第"+n+"集",path:"catalog/show/ep-"+n,sources:["North","South","Broken"]})
+	const ep=n=>({season:1,episode:n,name:"第"+n+"集",path:"catalog/show/ep-"+n,sources:n===1?["North","Broken"]:["North","South","Broken"]})
 	beeplayer.vfs.registerProvider({
 		id:"queue", name:"Queue", multiInstance:true, scan:false, scrape:false,
 		library:{catalog:{version:1,categories:["series","movies"]},playbackSourceFilter:"route",filters:[{id:"route",label:"Route"}]},
@@ -125,15 +148,44 @@ func TestCatalogPlayerSwitchSource(t *testing.T) {
 	checkPluginE2E(t, err)
 	play, err := a.catalogPlaybackContext(ctx, u)
 	checkPluginE2E(t, err)
+	ep := play.Value(catalogPlaybackKey{}).(*library.CatalogPlayback).Episode
+	_, cat, _ := a.activeCatalog(src.ID)
+	choices := catalogEpisodeVersions(cat, page.Items[0].ID, ep, false)
+	auto := welcome.MediaVersion{ID: "smart", Automatic: true, SourceKind: welcome.SourcePlugin, SourceID: src.ID, Path: ep.Path, PlayURL: u.String()}
+	detail, leave := context.WithCancel(ctx)
+	defer leave()
+	north := make(chan model.StreamNetworkSample, 1)
+	lib.ProbeVersionDetails(detail, append([]welcome.MediaVersion{auto}, choices...), func(id string, _ model.StreamSize, sample model.StreamNetworkSample) {
+		if id == choices[0].ID {
+			north <- sample
+		}
+	})
+	var detailNorth model.StreamNetworkSample
+	select {
+	case detailNorth = <-north:
+	case <-time.After(3 * time.Second):
+		t.Fatal("detail did not measure North while South was loading")
+	}
+	select {
+	case <-southStarted:
+	case <-time.After(time.Second):
+		t.Fatal("second origin never started")
+	}
+	// When entering the player and closing the first popup mid-comparison.
+	leave()
 	checkPluginE2E(t, a.PlayVFS(play, src.ID, u.Query().Get("path")))
 	c := a.Players.Active()
 	defer c.Shutdown()
 	wait := func(n int, label, selected string, state model.PlayerState) {
 		t.Helper()
+		wantOptions := 3
+		if n == 1 {
+			wantOptions = 2
+		}
 		if !awaitPluginCondition(9*time.Second, func() bool {
 			s := c.Info.Snapshot()
 			options, pin, active, switching := c.PlaybackSources()
-			return len(options) == 3 && pin == selected && active == label && !switching && s.State == state && s.CurrentPlaylistIndex == n-1 && len(s.Playlist) == 3 && s.Duration > 30 && !s.Seeking && strings.Contains(s.CurrentURL, fmt.Sprintf("/%s/catalog/show/ep-%d/index.m3u8", label, n))
+			return len(options) == wantOptions && pin == selected && active == label && !switching && s.State == state && s.CurrentPlaylistIndex == n-1 && len(s.Playlist) == 3 && s.Duration > 30 && !s.Seeking && strings.Contains(s.CurrentURL, fmt.Sprintf("/%s/catalog/show/ep-%d/index.m3u8", label, n))
 		}) {
 			s := c.Info.Snapshot()
 			opt, pin, active, busy := c.PlaybackSources()
@@ -141,10 +193,44 @@ func TestCatalogPlayerSwitchSource(t *testing.T) {
 		}
 	}
 	wait(2, "North", "", model.StatePlaying)
+	view, dismiss := context.WithCancel(ctx)
+	defer dismiss()
+	replayed := make(chan model.StreamNetworkSample, 1)
+	if !c.ProbePlaybackSources(view, c.Info.Snapshot().SourceRevision, func(id string, _ model.StreamSize, sample model.StreamNetworkSample) {
+		if id == "North" {
+			replayed <- sample
+		}
+	}, nil) {
+		t.Fatal("player comparison unavailable")
+	}
+	select {
+	case sample := <-replayed:
+		if sample != detailNorth {
+			t.Fatal("player lost the completed detail measurement")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("player did not show North until South finished")
+	}
+	dismiss()
+	close(releaseSouth)
+	// Then the next popup receives both original results, even after detail eviction.
+	historyURL := catalogPlayURL(page.Items[0].ID, src.ID, "catalog/show/ep-2", "")
+	if entries := a.History.Entries(); len(entries) != 1 || entries[0].URL != historyURL ||
+		entries[0].Name != "S01E02 · 第2集" || !entries[0].IsNetwork {
+		t.Fatalf("catalog playback history = %+v", entries)
+	}
 	s := c.Info.Snapshot()
-	if s.DisplayTitle(true) != "A series · 第2集" || s.Playlist[1].Title != "S01E02 · 第2集" || s.Playlist[2].Subtitle != "A series" {
+	prevLoc := i18n.Locale()
+	t.Cleanup(func() { mygoi18n.SetLocaleFunc(func() string { return prevLoc }) })
+	mygoi18n.SetLocaleFunc(func() string { return i18n.LangEnglish })
+	if s.DisplayTitle(true) != "A series · S01E02" || s.Playlist[1].Title != "S01E02 · 第2集" || s.Playlist[2].Subtitle != "A series" {
 		t.Fatalf("bad titles %s / %+v", s.DisplayTitle(true), s.Playlist)
 	}
+	mygoi18n.SetLocaleFunc(func() string { return i18n.LangChineseSimplified })
+	if got := s.DisplayTitle(true); got != "A series · 第1季 第2集" {
+		t.Fatalf("zh-Hans DisplayTitle = %q, want %q", got, "A series · 第1季 第2集")
+	}
+	mygoi18n.SetLocaleFunc(func() string { return prevLoc })
 	checkPluginE2E(t, c.Pause())
 	checkPluginE2E(t, c.SeekAbsolute(13, true))
 	if !awaitPluginCondition(4*time.Second, func() bool {
@@ -164,9 +250,16 @@ func TestCatalogPlayerSwitchSource(t *testing.T) {
 	before := c.Info.Snapshot()
 	results := make(chan measurement, 3)
 	recommended := make(chan string, 1)
+	var reported atomic.Int32
 	if !c.ProbePlaybackSources(ctx, before.SourceRevision, func(id string, size model.StreamSize, network model.StreamNetworkSample) {
+		reported.Add(1)
 		results <- measurement{id, size, network}
-	}, func(id, label string) { recommended <- id + "/" + label }) {
+	}, func(id, label string) {
+		if reported.Load() != 3 {
+			t.Error("recommendation published before all source probes finished")
+		}
+		recommended <- id + "/" + label
+	}) {
 		t.Fatal("could not probe active episode")
 	}
 	got := make(map[string]measurement)
@@ -184,7 +277,18 @@ func TestCatalogPlayerSwitchSource(t *testing.T) {
 			t.Fatalf("missing source details for %s: %+v", site, m)
 		}
 	}
-	if len(got) != 3 || len(recommended) != 1 || <-recommended != "North/North" || got["Broken"].size.Bytes != 0 {
+	select {
+	case rec := <-recommended:
+		if rec != "North/North" {
+			t.Fatalf("unexpected recommendation %q", rec)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing recommendation")
+	}
+	if got["North"].network != detailNorth || southManifests.Load() != 1 {
+		t.Fatalf("reopened popup replaced a measurement or repeated requests: South manifest count %d, want one shared size and transfer probe", southManifests.Load())
+	}
+	if len(got) != 3 || got["Broken"].size.Bytes != 0 {
 		t.Fatalf("incorrect smart or failed source measurements: %+v", got)
 	}
 	if after := c.Info.Snapshot(); after.State != model.StatePaused || after.PlaybackGeneration != before.PlaybackGeneration || after.CurrentURL != before.CurrentURL || math.Abs(after.Position-before.Position) > .5 {
@@ -207,6 +311,37 @@ func TestCatalogPlayerSwitchSource(t *testing.T) {
 	wait(3, "North", "", model.StatePlaying)
 	checkPluginE2E(t, c.PlayPlaylistIndex(0))
 	wait(1, "North", "", model.StatePlaying)
+	pinnedURL, err := url.Parse(catalogPlayURL(page.Items[0].ID, src.ID, "catalog/show/ep-2", "South"))
+	checkPluginE2E(t, err)
+	pinned, err := a.catalogPlaybackContext(ctx, pinnedURL)
+	checkPluginE2E(t, err)
+	checkPluginE2E(t, a.PlayVFS(pinned, src.ID, pinnedURL.Query().Get("path")))
+	pinCore := a.Players.Active()
+	if pinCore != c {
+		defer pinCore.Shutdown()
+	}
+	if !awaitPluginCondition(5*time.Second, func() bool {
+		_, selected, _, _ := pinCore.PlaybackSources()
+		return selected == "South" && pinCore.Info.Snapshot().State == model.StatePlaying
+	}) {
+		t.Fatal("could not start playback on the pinned source")
+	}
+	checkPluginE2E(t, a.Config.Set(config.KeyOnPlaybackError, config.PlaybackErrorSkip))
+	checkPluginE2E(t, pinCore.PlayPlaylistIndex(0))
+	waitPinnedFailure := func(previous *player.PlaybackFailure) *player.PlaybackFailure {
+		t.Helper()
+		var failed *player.PlaybackFailure
+		if !awaitPluginCondition(5*time.Second, func() bool {
+			failed = pinCore.Info.Snapshot().PlaybackFailure
+			return failed != nil && failed != previous && failed.Network && failed.CanRetry()
+		}) {
+			t.Fatal("missing pinned source should display a retryable network error")
+		}
+		return failed
+	}
+	failure := waitPinnedFailure(nil)
+	checkPluginE2E(t, pinCore.RetryPlaybackFailure(failure))
+	waitPinnedFailure(failure)
 
 	// Editions are choices in the same movie row, even if two share a site.
 	page, err = lib.CatalogPage(ctx, src.ID, vfs.CatalogQueryRequest{}, false)
@@ -260,8 +395,13 @@ func TestCatalogPlayerSwitchSource(t *testing.T) {
 			t.Fatalf("missing edition %s", option.Label)
 		}
 	}
-	if len(preview) != 1 || <-preview != options[3].ID+"/North" {
-		t.Fatal("manual site replaced the automatic recommendation")
+	select {
+	case rec := <-preview:
+		if rec != options[3].ID+"/North" {
+			t.Fatalf("manual site replaced the automatic recommendation: %q", rec)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing pinned movie recommendation")
 	}
 	waitEdition("cut", "South")
 }

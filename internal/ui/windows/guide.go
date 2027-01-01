@@ -24,7 +24,7 @@ var DefaultGuidePages = []GuidePage{
 	{
 		Icon:        "play",
 		Title:       "Welcome to BeePlayer",
-		Description: "A modern, fast, cross-platform media player faithful to IINA's design and powered by libmpv.",
+		Description: "A fast, cross-platform media player powered by libmpv.",
 		Highlights: []string{
 			"Hardware-accelerated 4K HDR playback with zero-copy GPU rendering",
 			"Consistent Liquid Glass UI across macOS, Windows, and Linux",
@@ -53,7 +53,7 @@ var DefaultGuidePages = []GuidePage{
 	},
 	{
 		Icon:        "plugins",
-		Title:       "IINA-Compatible Plugin System",
+		Title:       "BeePlayer Plugin System",
 		Description: "Extend BeePlayer with JavaScript plugins, custom sidebar panels, and online subtitle providers.",
 		Highlights: []string{
 			"Sandboxed pure-Go JS runtime with granular permissions",
@@ -108,7 +108,7 @@ func defaultGuidePages() []GuidePage {
 	}
 }
 
-// GuideWindow implements IINA's GuideWindowController first-run / release highlights guide.
+// GuideWindow presents onboarding and release highlights.
 type GuideWindow struct {
 	cfg         *config.Store
 	pages       []GuidePage
@@ -174,6 +174,8 @@ func (w *GuideWindow) Show() *mygo.Window {
 		win.Focus()
 		return win
 	}
+	w.mu.Unlock()
+
 	win := mygo.NewWindow(mygo.WindowOptions{
 		Title:         i18n.T("win.guide.title"),
 		Width:         560,
@@ -182,6 +184,7 @@ func (w *GuideWindow) Show() *mygo.Window {
 		StateKey:      "beeplayer.guide",
 		Content:       ui.View(w.View),
 	})
+	w.mu.Lock()
 	w.win = win
 	w.mu.Unlock()
 

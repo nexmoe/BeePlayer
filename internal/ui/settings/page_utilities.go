@@ -50,6 +50,14 @@ func newUtilitiesPageState(w *SettingsWindow) *UtilitiesPageState {
 func (us *UtilitiesPageState) setStatus(msg string, isErr bool) {
 	us.statusIsErr.Set(isErr)
 	us.statusMsg.Set(msg)
+	if msg == "" {
+		return
+	}
+	if isErr {
+		us.w.toastError(msg)
+		return
+	}
+	us.w.toastSuccess(msg)
 }
 
 // RefreshStats recomputes thumbnail cache MB, subtitle cache MB, artwork cache MB,

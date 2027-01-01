@@ -23,7 +23,7 @@ func assertDevToolReactiveClean(t *testing.T, tt *ui.Tester) {
 
 func installTestV2Plugin(t *testing.T, pluginsDir, folderName string, infoJSON string, entryJS string) string {
 	t.Helper()
-	root := filepath.Join(pluginsDir, folderName+".iinaplugin")
+	root := filepath.Join(pluginsDir, folderName+".beeplugin")
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		t.Fatalf("mkdir plugin %s: %v", root, err)
 	}
@@ -73,11 +73,11 @@ func TestPluginDevToolAllTabsAndReactiveClean(t *testing.T) {
 	mgr, _, id := newTestPluginManagerWithDemo(t)
 	cfg := openMemConfig(t)
 	win := NewPluginDevToolWindow(PluginDevToolDeps{
-		Plugins: mgr,
-		Slots:   pluginui.NewSlotRegistry(),
-		SDUI:    pluginui.NewSDUISurfaceStore(),
+		Plugins:  mgr,
+		Slots:    pluginui.NewSlotRegistry(),
+		SDUI:     pluginui.NewSDUISurfaceStore(),
 		Surfaces: pluginui.NewSurfacePool(pluginui.SurfacePoolConfig{}),
-		Config:  cfg,
+		Config:   cfg,
 	})
 	t.Cleanup(win.Close)
 

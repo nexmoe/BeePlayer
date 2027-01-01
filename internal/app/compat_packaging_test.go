@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/compat"
 	"github.com/nexmoe/BeePlayer/internal/diagnostics"
 	"github.com/nexmoe/BeePlayer/internal/logger"
 	"github.com/nexmoe/BeePlayer/internal/model"
@@ -52,8 +53,8 @@ func TestCompatURLSchemes(t *testing.T) {
 	}
 	for _, tc := range []struct{ name, raw string }{
 		{"javascript", "javascript:alert(1)"}, {"data", "data:text/html,hello"}, {"unknown", "shell://open"},
-		{"IINA open", "iina://open?url=https%3A%2F%2Fexample.org"},
-		{"IINA weblink", "iina://weblink?url=https%3A%2F%2Fexample.org"},
+		{"legacy open", compat.LegacyNamespace + "://open?url=https%3A%2F%2Fexample.org"},
+		{"legacy weblink", compat.LegacyNamespace + "://weblink?url=https%3A%2F%2Fexample.org"},
 		{"missing host", "rtsp:///clip"}, {"invalid escape", "beeplayer://open?url=%Q0"},
 		{"empty URL", "beeplayer://weblink?url="}, {"duplicate URL", "beeplayer://open?url=a&url=b"},
 		{"duplicate option", "beeplayer://open?url=x&mpv_start=1&mpv_start=2"},

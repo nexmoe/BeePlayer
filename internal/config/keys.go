@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"runtime"
 
 	"github.com/nexmoe/BeePlayer/internal/model"
 )
@@ -9,7 +10,10 @@ import (
 // DefaultScreenshotTemplate is the default filename template for saved screenshots.
 const DefaultScreenshotTemplate = "beeplayer.org-%F-%n"
 
-// Key is the spelling stored by IINA, including historical capitalization and typos.
+// CloudSyncFeatureEnabled gates Sync v2 settings, MCP tools, and automatic sync.
+const CloudSyncFeatureEnabled = true
+
+// Key is the name used for a persisted preference.
 type Key = string
 
 const (
@@ -20,7 +24,6 @@ const (
 	KeyAutoCheckUpdates                        Key = "autoCheckUpdates"
 	KeyAutoDownloadUpdates                     Key = "autoDownloadUpdates"
 	KeyAutoUpdateIntervalHours                 Key = "autoUpdateIntervalHours"
-	KeyActionAfterLaunch                       Key = "actionAfterLaunch"
 	KeyAlwaysOpenInNewWindow                   Key = "alwaysOpenInNewWindow"
 	KeyGroupSimultaneousOpensInPlaylist        Key = "groupSimultaneousOpensInPlaylist"
 	KeyAllowDuplicatePlayers                   Key = "allowDuplicatePlayers"
@@ -194,7 +197,7 @@ const (
 	KeyReplayGainFallback                      Key = "replayGainFallback"
 	KeyGaplessAudio                            Key = "gaplessAudio"
 	KeyUserEQPresets                           Key = "userEQPresets"
-	KeySubAutoLoadIINA                         Key = "subAutoLoadIINA"
+	KeySubtitleMatching                        Key = "subtitleMatching"
 	KeySubVisible                              Key = "subVisible"
 	KeySecondSubVisible                        Key = "secondSubVisible"
 	KeySubScale                                Key = "subScale"
@@ -249,9 +252,6 @@ const (
 	KeyShowSeekingThrobber                     Key = "showSeekingThrobber"
 	KeyUserAgent                               Key = "userAgent"
 	KeyTransportRTSPThrough                    Key = "transportRTSPThrough"
-	KeyYtdlEnabled                             Key = "ytdlEnabled"
-	KeyYtdlSearchPath                          Key = "ytdlSearchPath"
-	KeyYtdlRawOptions                          Key = "ytdlRawOptions"
 	KeyTmdbMirrorURL                           Key = "tmdbMirrorURL"
 	KeyTmdbImageMirrorURL                      Key = "tmdbImageMirrorURL"
 	KeyOmdbMirrorURL                           Key = "omdbMirrorURL"
@@ -287,6 +287,17 @@ const (
 	KeyCloudSyncEnabled                        Key = "cloudSyncEnabled"
 	KeyCloudSyncSourceID                       Key = "cloudSyncSourceID"
 	KeyCloudSyncPath                           Key = "cloudSyncPath"
+	KeySyncV2Transport                         Key = "syncV2Transport"
+	KeySyncV2DomainPlayback                    Key = "syncV2DomainPlayback"
+	KeySyncV2DomainLibrary                     Key = "syncV2DomainLibrary"
+	KeySyncV2DomainSettings                    Key = "syncV2DomainSettings"
+	KeySyncV2DomainPluginsReview               Key = "syncV2DomainPluginsReview"
+	KeySyncV2DomainSecrets                     Key = "syncV2DomainSecrets"
+	KeySyncV2DesktopScanOnly                   Key = "syncV2DesktopScanOnly"
+	KeySyncV2E2EEEnabled                       Key = "syncV2E2EEEnabled"
+	KeySyncV2VaultID                           Key = "syncV2VaultID"
+	KeySyncV2VaultSalt                         Key = "syncV2VaultSalt"
+	KeySyncV2KDFMode                           Key = "syncV2KDFMode"
 	KeyDownloadDir                             Key = "downloadDir"
 	KeyDownloadConcurrency                     Key = "downloadConcurrency"
 	KeyDownloadSpeedLimitKB                    Key = "downloadSpeedLimitKB"
@@ -330,7 +341,6 @@ const (
 	KeyWatchProperties                         Key = "watchProperties"
 	KeySavedVideoFilters                       Key = "savedVideoFilters"
 	KeySavedAudioFilters                       Key = "savedAudioFilters"
-	KeyIinaEnablePluginSystem                  Key = "iinaEnablePluginSystem"
 	KeyEnableRecentDocumentsWorkaround         Key = "enableRecentDocumentsWorkaround"
 	KeyRecentDocuments                         Key = "recentDocuments"
 	KeyEnableFFmpegImageDecoder                Key = "enableFFmpegImageDecoder"
@@ -357,7 +367,7 @@ const (
 	KeyDismissDefaultPlayerPrompt Key = "dismissDefaultPlayerPrompt"
 )
 
-// userEQPresets has no registered default in IINA. A missing value remains absent.
+// userEQPresets has no registered default. A missing value remains absent.
 var preferenceDefaults = encodeDefaults(map[Key]any{
 	KeyPluginDeveloperMode:                     false,
 	KeyMCPServerEnabled:                        true,
@@ -366,7 +376,6 @@ var preferenceDefaults = encodeDefaults(map[Key]any{
 	KeyAutoCheckUpdates:                        true,
 	KeyAutoDownloadUpdates:                     true,
 	KeyAutoUpdateIntervalHours:                 24,
-	KeyActionAfterLaunch:                       ActionAfterLaunchWelcomeWindow,
 	KeyAlwaysOpenInNewWindow:                   true,
 	KeyGroupSimultaneousOpensInPlaylist:        false,
 	KeyAllowDuplicatePlayers:                   false,
@@ -380,7 +389,7 @@ var preferenceDefaults = encodeDefaults(map[Key]any{
 	KeyUseLiquidGlassSidebar:                   true,
 	KeySoftVolume:                              100,
 	KeyPauseWhenOpen:                           false,
-	KeyFullScreenWhenOpen:                      false,
+	KeyFullScreenWhenOpen:                      true,
 	KeyUseLegacyFullScreen:                     false,
 	KeyBlackOutMonitor:                         false,
 	KeyQuitWhenNoOpenedWindow:                  false,
@@ -539,7 +548,7 @@ var preferenceDefaults = encodeDefaults(map[Key]any{
 	KeyReplayGainClip:                          false,
 	KeyReplayGainFallback:                      0,
 	KeyGaplessAudio:                            GaplessAudioOptionWeak,
-	KeySubAutoLoadIINA:                         IINAAutoLoadActionIina,
+	KeySubtitleMatching:                        SubtitleMatchingBeePlayer,
 	KeySubVisible:                              true,
 	KeySecondSubVisible:                        true,
 	KeySubScale:                                float64(1),
@@ -581,7 +590,7 @@ var preferenceDefaults = encodeDefaults(map[Key]any{
 	KeyStartupSeconds:                          3,
 	KeyPausedReadAhead:                         600,
 	KeyRewindSeconds:                           120,
-	KeyStreamDiskBudgetMB:                      10240,
+	KeyStreamDiskBudgetMB:                      2048,
 	KeyPreloadNext:                             true,
 	KeyAutoFailover:                            true,
 	KeyDiskBuffer:                              true,
@@ -594,9 +603,6 @@ var preferenceDefaults = encodeDefaults(map[Key]any{
 	KeyShowSeekingThrobber:                     true,
 	KeyUserAgent:                               "",
 	KeyTransportRTSPThrough:                    RTSPTransportationTcp,
-	KeyYtdlEnabled:                             true,
-	KeyYtdlSearchPath:                          "",
-	KeyYtdlRawOptions:                          "",
 	KeyTmdbMirrorURL:                           "",
 	KeyTmdbImageMirrorURL:                      "",
 	KeyOmdbMirrorURL:                           "",
@@ -632,6 +638,17 @@ var preferenceDefaults = encodeDefaults(map[Key]any{
 	KeyCloudSyncEnabled:                        false,
 	KeyCloudSyncSourceID:                       "",
 	KeyCloudSyncPath:                           "/beeplayer-sync/snapshot.json",
+	KeySyncV2Transport:                         defaultSyncV2Transport(),
+	KeySyncV2DomainPlayback:                    true,
+	KeySyncV2DomainLibrary:                     true,
+	KeySyncV2DomainSettings:                    true,
+	KeySyncV2DomainPluginsReview:               true,
+	KeySyncV2DomainSecrets:                     true,
+	KeySyncV2DesktopScanOnly:                   true,
+	KeySyncV2E2EEEnabled:                       true,
+	KeySyncV2VaultID:                           "",
+	KeySyncV2VaultSalt:                         "",
+	KeySyncV2KDFMode:                           "recovery_key",
 	KeyDownloadDir:                             "",
 	KeyDownloadConcurrency:                     2,
 	KeyDownloadSpeedLimitKB:                    0,
@@ -663,7 +680,7 @@ var preferenceDefaults = encodeDefaults(map[Key]any{
 	KeyFollowGlobalSeekTypeWhenAdjustSlider:    false,
 	KeyUseMediaKeys:                            true,
 	KeyUseAppleRemote:                          false,
-	KeyCurrentInputConfigName:                  "IINA Default",
+	KeyCurrentInputConfigName:                  "BeePlayer Default",
 	KeyEnableAdvancedSettings:                  false,
 	KeyUseMpvOsd:                               false,
 	KeyEnableLogging:                           false,
@@ -675,7 +692,6 @@ var preferenceDefaults = encodeDefaults(map[Key]any{
 	KeyWatchProperties:                         []string{},
 	KeySavedVideoFilters:                       []model.SavedFilter{},
 	KeySavedAudioFilters:                       []model.SavedFilter{},
-	KeyIinaEnablePluginSystem:                  false,
 	KeyEnableRecentDocumentsWorkaround:         false,
 	KeyRecentDocuments:                         []any{},
 	KeyEnableFFmpegImageDecoder:                true,
@@ -701,6 +717,15 @@ var preferenceDefaults = encodeDefaults(map[Key]any{
 
 	KeyDismissDefaultPlayerPrompt: false,
 })
+
+func defaultSyncV2Transport() string {
+	switch runtime.GOOS {
+	case "darwin", "ios":
+		return "icloud"
+	default:
+		return "none"
+	}
+}
 
 func encodeDefaults(values map[Key]any) map[Key]json.RawMessage {
 	defaults := make(map[Key]json.RawMessage, len(values))

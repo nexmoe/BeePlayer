@@ -23,7 +23,8 @@ type ManagerDeps struct {
 	Filters                 *config.FilterStore
 	Keybinds                *keybind.Manager
 	Subtitles               *subtitle.Registry
-	YTDLP                   *subtitle.YTDLPManager
+	DataDir                 string
+	Resolver                plugin.StreamResolver
 	FFmpeg                  *ffmpeg.Controller
 	ThumbnailCache          *ffmpeg.ThumbnailCache
 	LoadArtwork             func(ctx context.Context, key string) ([]byte, error)
@@ -55,11 +56,9 @@ func NewManager(deps ManagerDeps) *Manager {
 		deps.Config, _ = config.OpenStore("")
 	}
 	if deps.NewMPV == nil {
-		var once sync.Once
-		var library *mpv.Library
+		load := sync.OnceValues(func() (*mpv.Library, error) { return mpv.LoadLibrary() })
 		deps.NewMPV = func() *mpv.Controller {
-			once.Do(func() { library, _ = mpv.LoadLibrary() })
-			return mpv.NewNativeController(library)
+			return mpv.NewLazyNativeController(load)
 		}
 	}
 	return &Manager{Deps: deps, created: map[uint64]func(*Core){}, changed: map[uint64]func(*Core){}}

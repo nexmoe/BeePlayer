@@ -22,7 +22,7 @@ import (
 )
 
 func displayProfileName(name string) string {
-	if strings.EqualFold(name, keybind.IINADefault) {
+	if strings.EqualFold(name, keybind.BeePlayerDefault) {
 		return i18n.T("settings.keybind.beeplayerDefault")
 	}
 	return name
@@ -230,12 +230,12 @@ type KeyBindingsState struct {
 	errorMsg      *ui.Signal[string]
 
 	// Editor modal state
-	editorOpen     *ui.Signal[bool]
-	editingIndex   int // -1 for adding a new mapping
-	editorShortcut *ui.Signal[ui.KeyShortcut]
-	editorKeyText  *ui.Signal[string]
-	editorAction   *ui.Signal[string]
-	editorIINA     *ui.Signal[bool]
+	editorOpen       *ui.Signal[bool]
+	editingIndex     int // -1 for adding a new mapping
+	editorShortcut   *ui.Signal[ui.KeyShortcut]
+	editorKeyText    *ui.Signal[string]
+	editorAction     *ui.Signal[string]
+	editorAppCommand *ui.Signal[bool]
 
 	// Duplicate profile modal state
 	dupOpen *ui.Signal[bool]
@@ -245,26 +245,26 @@ type KeyBindingsState struct {
 func newKeyBindingsState(w *SettingsWindow) *KeyBindingsState {
 	profile := w.deps.Config.String(config.KeyCurrentInputConfigName)
 	if profile == "" {
-		profile = keybind.IINADefault
+		profile = keybind.BeePlayerDefault
 	}
 	st := &KeyBindingsState{
-		w:              w,
-		profiles:       ui.NewSignalFunc(keybind.PresetNames(), slices.Equal[[]string]),
-		activeProfile:  ui.NewSignal(profile),
-		mappings:       ui.NewSignalFunc([]keybind.KeyMapping{}, nil),
-		conflicts:      ui.NewSignalFunc([]keybind.Conflict{}, nil),
-		filterQuery:    ui.NewSignal(""),
-		selectedRow:    ui.NewSignal(-1),
-		statusMsg:      ui.NewSignal(""),
-		errorMsg:       ui.NewSignal(""),
-		editorOpen:     ui.NewSignal(false),
-		editingIndex:   -1,
-		editorShortcut: ui.NewSignal(ui.KeyShortcut{}),
-		editorKeyText:  ui.NewSignal(""),
-		editorAction:   ui.NewSignal(""),
-		editorIINA:     ui.NewSignal(false),
-		dupOpen:        ui.NewSignal(false),
-		dupName:        ui.NewSignal(""),
+		w:                w,
+		profiles:         ui.NewSignalFunc(keybind.PresetNames(), slices.Equal[[]string]),
+		activeProfile:    ui.NewSignal(profile),
+		mappings:         ui.NewSignalFunc([]keybind.KeyMapping{}, nil),
+		conflicts:        ui.NewSignalFunc([]keybind.Conflict{}, nil),
+		filterQuery:      ui.NewSignal(""),
+		selectedRow:      ui.NewSignal(-1),
+		statusMsg:        ui.NewSignal(""),
+		errorMsg:         ui.NewSignal(""),
+		editorOpen:       ui.NewSignal(false),
+		editingIndex:     -1,
+		editorShortcut:   ui.NewSignal(ui.KeyShortcut{}),
+		editorKeyText:    ui.NewSignal(""),
+		editorAction:     ui.NewSignal(""),
+		editorAppCommand: ui.NewSignal(false),
+		dupOpen:          ui.NewSignal(false),
+		dupName:          ui.NewSignal(""),
 	}
 	st.RefreshProfiles()
 	st.LoadProfile(profile)
@@ -306,16 +306,30 @@ func (kb *KeyBindingsState) RefreshProfiles() {
 	}
 	names, err := kb.w.deps.Keybinds.Names()
 	if err != nil {
-		kb.errorMsg.Set(err.Error())
+		kb.notifyError(err.Error())
 		return
 	}
 	kb.profiles.Set(names)
 }
 
+func (kb *KeyBindingsState) notifyStatus(msg string) {
+	kb.statusMsg.Set(msg)
+	if msg != "" {
+		kb.w.toastSuccess(msg)
+	}
+}
+
+func (kb *KeyBindingsState) notifyError(msg string) {
+	kb.errorMsg.Set(msg)
+	if msg != "" {
+		kb.w.toastError(msg)
+	}
+}
+
 // LoadProfile switches to and loads mappings for the named profile.
 func (kb *KeyBindingsState) LoadProfile(name string) error {
 	if name == "" {
-		name = keybind.IINADefault
+		name = keybind.BeePlayerDefault
 	}
 	var (
 		list []keybind.KeyMapping
@@ -329,7 +343,7 @@ func (kb *KeyBindingsState) LoadProfile(name string) error {
 		err = fmt.Errorf("unknown profile %q", name)
 	}
 	if err != nil {
-		kb.errorMsg.Set(err.Error())
+		kb.notifyError(err.Error())
 		return err
 	}
 	kb.activeProfile.Set(name)
@@ -354,11 +368,11 @@ func (kb *KeyBindingsState) DuplicateProfile(newName string) error {
 		return errors.New("profile name is required")
 	}
 	if err := kb.w.deps.Keybinds.Duplicate(kb.activeProfile.Peek(), newName); err != nil {
-		kb.errorMsg.Set(err.Error())
+		kb.notifyError(err.Error())
 		return err
 	}
 	kb.RefreshProfiles()
-	kb.statusMsg.Set(i18n.Tf("settings.keybind.statusCreated", map[string]any{"name": newName}))
+	kb.notifyStatus(i18n.Tf("settings.keybind.statusCreated", map[string]any{"name": newName}))
 	return kb.LoadProfile(newName)
 }
 
@@ -368,11 +382,11 @@ func (kb *KeyBindingsState) ImportProfile(name, path string) error {
 		return errors.New("keybind manager unavailable")
 	}
 	if err := kb.w.deps.Keybinds.Import(name, path); err != nil {
-		kb.errorMsg.Set(err.Error())
+		kb.notifyError(err.Error())
 		return err
 	}
 	kb.RefreshProfiles()
-	kb.statusMsg.Set(i18n.Tf("settings.keybind.statusImported", map[string]any{"name": name}))
+	kb.notifyStatus(i18n.Tf("settings.keybind.statusImported", map[string]any{"name": name}))
 	return kb.LoadProfile(name)
 }
 
@@ -382,23 +396,23 @@ func (kb *KeyBindingsState) ExportProfile(path string) error {
 		return errors.New("keybind manager unavailable")
 	}
 	if err := kb.w.deps.Keybinds.Export(kb.activeProfile.Peek(), path); err != nil {
-		kb.errorMsg.Set(err.Error())
+		kb.notifyError(err.Error())
 		return err
 	}
-	kb.statusMsg.Set(i18n.Tf("settings.keybind.statusExported", map[string]any{"path": path}))
+	kb.notifyStatus(i18n.Tf("settings.keybind.statusExported", map[string]any{"path": path}))
 	return nil
 }
 
-// DeleteProfile deletes a custom profile from KeybindsDir and switches back to IINA Default.
+// DeleteProfile deletes a custom profile from KeybindsDir and switches back to BeePlayer Default.
 func (kb *KeyBindingsState) DeleteProfile(name string) error {
 	if kb.IsBuiltin(name) {
 		err := fmt.Errorf("built-in profile %q cannot be deleted", name)
-		kb.errorMsg.Set(err.Error())
+		kb.notifyError(err.Error())
 		return err
 	}
 	if kb.w.deps.KeybindsDir == "" {
 		err := errors.New("keybindings directory is not configured")
-		kb.errorMsg.Set(err.Error())
+		kb.notifyError(err.Error())
 		return err
 	}
 	clean := filepath.Base(name)
@@ -407,16 +421,16 @@ func (kb *KeyBindingsState) DeleteProfile(name string) error {
 	}
 	target := filepath.Join(kb.w.deps.KeybindsDir, name+".conf")
 	if err := os.Remove(target); err != nil {
-		kb.errorMsg.Set(err.Error())
+		kb.notifyError(err.Error())
 		return err
 	}
 	kb.RefreshProfiles()
-	kb.statusMsg.Set(i18n.Tf("settings.keybind.statusDeleted", map[string]any{"name": name}))
-	return kb.LoadProfile(keybind.IINADefault)
+	kb.notifyStatus(i18n.Tf("settings.keybind.statusDeleted", map[string]any{"name": name}))
+	return kb.LoadProfile(keybind.BeePlayerDefault)
 }
 
 // AddBinding appends a keybinding to a custom profile and persists it.
-func (kb *KeyBindingsState) AddBinding(rawKey, rawAction string, isIINA bool) error {
+func (kb *KeyBindingsState) AddBinding(rawKey, rawAction string, appCommand bool) error {
 	name := kb.activeProfile.Peek()
 	if kb.IsBuiltin(name) {
 		return fmt.Errorf("duplicate %q before editing bindings", name)
@@ -435,13 +449,13 @@ func (kb *KeyBindingsState) AddBinding(rawKey, rawAction string, isIINA bool) er
 		NormalizedKey: keybind.NormalizeKey(rawKey),
 		RawAction:     rawAction,
 		Action:        strings.Fields(rawAction),
-		IsIINACommand: isIINA,
+		IsAppCommand:  appCommand,
 	})
 	return kb.saveMappings(name, next)
 }
 
 // UpdateBinding replaces a keybinding at idx in the active custom profile.
-func (kb *KeyBindingsState) UpdateBinding(idx int, rawKey, rawAction string, isIINA bool) error {
+func (kb *KeyBindingsState) UpdateBinding(idx int, rawKey, rawAction string, appCommand bool) error {
 	name := kb.activeProfile.Peek()
 	if kb.IsBuiltin(name) {
 		return fmt.Errorf("duplicate %q before editing bindings", name)
@@ -459,7 +473,7 @@ func (kb *KeyBindingsState) UpdateBinding(idx int, rawKey, rawAction string, isI
 	next[idx].NormalizedKey = keybind.NormalizeKey(rawKey)
 	next[idx].RawAction = rawAction
 	next[idx].Action = strings.Fields(rawAction)
-	next[idx].IsIINACommand = isIINA
+	next[idx].IsAppCommand = appCommand
 	return kb.saveMappings(name, next)
 }
 
@@ -486,7 +500,7 @@ func (kb *KeyBindingsState) saveMappings(name string, next []keybind.KeyMapping)
 		return errors.New("keybind manager unavailable")
 	}
 	if err := kb.w.deps.Keybinds.Save(name, next); err != nil {
-		kb.errorMsg.Set(err.Error())
+		kb.notifyError(err.Error())
 		return err
 	}
 	kb.mappings.Set(next)
@@ -538,7 +552,7 @@ func (kb *KeyBindingsState) openEditor(idx int) {
 			m := list[idx]
 			kb.editorKeyText.Set(m.RawKey)
 			kb.editorAction.Set(m.RawAction)
-			kb.editorIINA.Set(m.IsIINACommand)
+			kb.editorAppCommand.Set(m.IsAppCommand)
 			if sc, err := ui.ParseKeyShortcut(mpvKeyToAccelerator(m.RawKey)); err == nil {
 				kb.editorShortcut.Set(sc)
 			} else {
@@ -548,7 +562,7 @@ func (kb *KeyBindingsState) openEditor(idx int) {
 	} else {
 		kb.editorKeyText.Set("")
 		kb.editorAction.Set("")
-		kb.editorIINA.Set(false)
+		kb.editorAppCommand.Set(false)
 		kb.editorShortcut.Set(ui.KeyShortcut{})
 	}
 	kb.editorOpen.Set(true)
@@ -572,19 +586,21 @@ func (w *SettingsWindow) buildKeyBindingsSections() []*Section {
 	cfg := w.deps.Config
 	return []*Section{
 		{
-			ID:    sectionID(PageKeyBindings, "System Media Keys"),
-			Title: i18n.T("settings.keybind.sec.mediaKeys"),
+			ID:          sectionID(PageKeyBindings, "System Media Keys"),
+			Title:       i18n.T("settings.keybind.sec.mediaKeys"),
+			DesktopOnly: true,
 			Items: []*Item{
 				SwitchRow(cfg, config.KeyUseMediaKeys,
 					i18n.T("settings.keybind.useMediaKeys"),
-					i18n.T("settings.keybind.useMediaKeysDesc"),
+					"",
 					"media keys", "now playing", "keyboard",
 				).WithIcon("keybind"),
 			},
 		},
 		{
-			ID:    sectionID(PageKeyBindings, "Configuration"),
-			Title: i18n.T("settings.keybind.sec.config"),
+			ID:          sectionID(PageKeyBindings, "Configuration"),
+			Title:       i18n.T("settings.keybind.sec.config"),
+			DesktopOnly: true,
 			Items: []*Item{
 				CustomRow(i18n.T("settings.keybind.profilesShortcuts"),
 					i18n.T("settings.keybind.profilesShortcutsDesc"),
@@ -1044,8 +1060,8 @@ func (w *SettingsWindow) renderKeyBindingsEditor(rc *renderCtx) {
 							ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(8)).Children(func() {
 								ui.Text(func() string {
 									if rawModeSig.Get() {
-										if row.Mapping.IsIINACommand {
-											return "#@iina " + row.Mapping.RawAction
+										if row.Mapping.IsAppCommand {
+											return keybind.AppCommandPrefix + " " + row.Mapping.RawAction
 										}
 										return row.Mapping.RawAction
 									}
@@ -1147,17 +1163,6 @@ func (w *SettingsWindow) renderKeyBindingsEditor(rc *renderCtx) {
 				})
 			})
 		})
-
-		ui.Show(func() bool { return kb.statusMsg.Get() != "" }, func() {
-			ui.Text(kb.statusMsg).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
-				return s.TextColor(rc.sc().positive)
-			}))
-		})
-		ui.Show(func() bool { return kb.errorMsg.Get() != "" }, func() {
-			ui.Text(kb.errorMsg).Style(s.FontSize(11.5), s.Dynamic(func() s.Attr {
-				return s.TextColor(rc.sc().danger)
-			}))
-		})
 	})
 
 	studioColors := func() studio.Colors { return toStudioColors(rc.sc()) }
@@ -1222,7 +1227,7 @@ func (w *SettingsWindow) renderKeyBindingsEditor(rc *renderCtx) {
 				Placeholder(i18n.T("settings.keybind.mpvCmdPlaceholder")).
 				Label(i18n.T("settings.keybind.col.action")).
 				Style(s.Width(s.Fill))
-			settingsCheckbox(rc, kb.editorIINA, i18n.T("settings.keybind.iinaCommand"))
+			settingsCheckbox(rc, kb.editorAppCommand, i18n.T("settings.keybind.appCommand"))
 		},
 		Footer: func() {
 			studio.Button(i18n.T("common.cancel"), studio.ButtonSecondary, studioColors, func() {
@@ -1231,9 +1236,9 @@ func (w *SettingsWindow) renderKeyBindingsEditor(rc *renderCtx) {
 			studio.Button(i18n.T("settings.keybind.saveBinding"), studio.ButtonPrimary, studioColors, func() {
 				var err error
 				if kb.editingIndex >= 0 {
-					err = kb.UpdateBinding(kb.editingIndex, kb.editorKeyText.Peek(), kb.editorAction.Peek(), kb.editorIINA.Peek())
+					err = kb.UpdateBinding(kb.editingIndex, kb.editorKeyText.Peek(), kb.editorAction.Peek(), kb.editorAppCommand.Peek())
 				} else {
-					err = kb.AddBinding(kb.editorKeyText.Peek(), kb.editorAction.Peek(), kb.editorIINA.Peek())
+					err = kb.AddBinding(kb.editorKeyText.Peek(), kb.editorAction.Peek(), kb.editorAppCommand.Peek())
 				}
 				if err == nil {
 					kb.editorOpen.Set(false)

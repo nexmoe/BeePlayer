@@ -133,6 +133,7 @@ func (a *Application) refreshLocalizedChrome() {
 	}
 	if a.WelcomeWindow != nil {
 		a.WelcomeWindow.UpdateTitle()
+		a.WelcomeWindow.Refresh()
 	}
 	if a.InspectorWindow != nil {
 		a.InspectorWindow.UpdateTitle()

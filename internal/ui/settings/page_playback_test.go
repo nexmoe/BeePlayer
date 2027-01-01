@@ -197,16 +197,32 @@ func TestPlaybackPageBindingsAndDefaultResets(t *testing.T) {
 		t.Fatalf("expected KeySpeedAudioPitchCorrection=false after selecting Fast")
 	}
 
+	resetFloatModal := func(rowTitle string) {
+		t.Helper()
+		scrollPlayback(rowTitle)
+		if err := tt.Click(rowTitle); err != nil {
+			t.Fatalf("open %q modal: %v", rowTitle, err)
+		}
+		tt.Frame()
+		resetLabel := "Reset " + rowTitle + " to default"
+		if err := tt.Click(resetLabel); err != nil {
+			t.Fatalf("click %q: %v", resetLabel, err)
+		}
+		tt.Frame()
+		if err := tt.Click("Cancel"); err != nil {
+			t.Fatalf("close %q modal: %v", rowTitle, err)
+		}
+		tt.Frame()
+		tt.Advance(200 * time.Millisecond)
+		tt.Frame()
+	}
+
 	// Speed step: mutate via config, confirm UI sync, click Default reset button -> 0.1.
 	if err := cfg.Set(config.KeySpeedStep, 0.25); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	scrollPlayback("Reset Speed adjustment step to default")
-	if err := tt.Click("Reset Speed adjustment step to default"); err != nil {
-		t.Fatalf("click Speed adjustment step Default: %v", err)
-	}
-	tt.Frame()
+	resetFloatModal("Speed adjustment step")
 	if got := cfg.Float(config.KeySpeedStep); math.Abs(got-0.1) > 1e-6 {
 		t.Fatalf("KeySpeedStep after Default reset = %v, want 0.1", got)
 	}
@@ -219,19 +235,11 @@ func TestPlaybackPageBindingsAndDefaultResets(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	scrollPlayback("Reset Right arrow hold speed to default")
-	if err := tt.Click("Reset Right arrow hold speed to default"); err != nil {
-		t.Fatalf("click Right arrow hold speed Default: %v", err)
-	}
-	tt.Frame()
+	resetFloatModal("Right arrow hold speed")
 	if got := cfg.Float(config.KeyArrowHoldSpeedForward); math.Abs(got-2.0) > 1e-6 {
 		t.Fatalf("KeyArrowHoldSpeedForward after Default reset = %v, want 2.0", got)
 	}
-	scrollPlayback("Reset Left arrow hold speed to default")
-	if err := tt.Click("Reset Left arrow hold speed to default"); err != nil {
-		t.Fatalf("click Left arrow hold speed Default: %v", err)
-	}
-	tt.Frame()
+	resetFloatModal("Left arrow hold speed")
 	if got := cfg.Float(config.KeyArrowHoldSpeedBackward); math.Abs(got-0.5) > 1e-6 {
 		t.Fatalf("KeyArrowHoldSpeedBackward after Default reset = %v, want 0.5", got)
 	}
@@ -292,33 +300,27 @@ func TestPlaybackPageBindingsAndDefaultResets(t *testing.T) {
 		if got := cfg.Float(row.key); math.Abs(got-row.custom) > 1e-6 {
 			t.Fatalf("%s = %v, want %v", row.key, got, row.custom)
 		}
-		resetLabel := "Reset " + row.name + " to default"
-		scrollPlayback(resetLabel)
-		if err := tt.Click(resetLabel); err != nil {
-			t.Fatalf("click %q: %v", resetLabel, err)
-		}
-		tt.Frame()
+		resetFloatModal(row.name)
 		if got := cfg.Float(row.key); math.Abs(got-row.wantDef) > 1e-6 {
 			t.Fatalf("%s after Default reset = %v, want %v", row.key, got, row.wantDef)
 		}
 	}
 
-	// Verify stepping a seek interval via the NumberInput updates config and persists on disk.
+	// Verify stepping a seek interval via the modal NumberInput updates config and persists on disk.
 	scrollPlayback("Left / Right Arrow")
-	var numRect ui.Rect
-	foundNum := false
-	for _, info := range tt.AccessAll() {
-		if info.Name == "Left / Right Arrow" && info.UnclippedBounds.X > 450 {
-			numRect = info.UnclippedBounds
-			foundNum = true
-			break
-		}
+	if err := tt.Click("Left / Right Arrow"); err != nil {
+		t.Fatalf("open Left / Right Arrow modal: %v", err)
 	}
-	if !foundNum {
-		t.Fatalf("NumberInput for Left / Right Arrow not found")
+	tt.Frame()
+	if err := tt.Click("Increase"); err != nil {
+		t.Fatalf("click Increase in Left / Right Arrow modal: %v", err)
 	}
-	// Click the '+' stepper button at the right end of the NumberInput control.
-	tt.ClickAt(ui.Point{X: numRect.X + numRect.W - 14, Y: numRect.Y + numRect.H/2})
+	tt.Frame()
+	if err := tt.Click("Save"); err != nil {
+		t.Fatalf("save Left / Right Arrow modal: %v", err)
+	}
+	tt.Frame()
+	tt.Advance(200 * time.Millisecond)
 	tt.Frame()
 	if got := cfg.Float(config.KeySeekStepNormal); math.Abs(got-6) > 1e-6 {
 		t.Fatalf("KeySeekStepNormal after '+' click = %v, want 6", got)

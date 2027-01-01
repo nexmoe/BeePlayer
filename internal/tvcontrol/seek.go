@@ -1,4 +1,4 @@
-// Package tvcontrol provides interaction state and LAN pairing for the TV UI.
+// Package tvcontrol provides interaction state for the TV UI.
 package tvcontrol
 
 import (

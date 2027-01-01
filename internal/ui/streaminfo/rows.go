@@ -12,13 +12,9 @@ import (
 )
 
 func SmartRow(label string, recommendation func() string, colors func() studio.Colors) {
-	ui.Box().Style(s.Width(28), s.Height(28), s.NoShrink(true), s.Radius(8), s.Align(s.Center), s.Justify(s.Center),
-		s.Dynamic(func() s.Attr { return s.Background(colors().Brand.Alpha(0.14)) }),
-	).Children(func() {
-		studio.LineIconView(line.Sparkles(), 16, 1.8, func(bool) s.Color { return colors().Brand })
-	})
 	ui.Box().Style(s.Grow(1), s.MinWidth(0), s.Direction(s.Vertical), s.Gap(2)).Children(func() {
-		ui.Text(label).Style(s.FontSize(14), s.FontWeight(s.Semibold),
+		ui.Text(label).Style(s.FontSize(13.5), s.FontWeight(s.Semibold),
+			s.SingleLine(true), s.Ellipsis("…"),
 			s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }))
 		ui.Text(recommendation).Style(s.FontSize(11.5), s.SingleLine(true), s.Ellipsis("…"),
 			s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }))

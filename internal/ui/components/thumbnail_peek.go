@@ -7,13 +7,14 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
 
 const (
 	thumbnailPeekRadius      = float32(11)
-	thumbnailPeekBorderW     = float32(1.75)
+	thumbnailPeekBorderW     = float32(1)
 	thumbnailPeekStackGap    = float32(8)
 	thumbnailPeekPillRadius  = float32(999)
 	thumbnailPeekPillHeight  = float32(28)
@@ -21,16 +22,14 @@ const (
 	thumbnailPeekEdgeMargin  = float32(12)
 	thumbnailPeekDefaultW    = float32(280)
 	thumbnailPeekMaxW        = float32(360)
-	thumbnailPeekMinH        = float32(48)
 	thumbnailPeekMaxH        = float32(210)
 )
 
 var (
-	thumbnailPeekBorderColor = s.RGBA(255, 255, 255, 0.92)
+	thumbnailPeekBorderColor = s.RGBA(255, 255, 255, 0.16)
 	thumbnailPeekMatteBg     = s.RGBA(18, 18, 22, 0.90)
-	thumbnailPeekPillBg      = s.RGBA(18, 18, 20, 0.72)
-	thumbnailPeekPillTint    = s.RGBA(18, 18, 20, 0.58)
-	thumbnailPeekPillBorder  = s.RGBA(255, 255, 255, 0.10)
+	thumbnailPeekPillBg      = s.RGBA(18, 18, 20, 0.78)
+	thumbnailPeekPillTint    = s.RGBA(18, 18, 20, 0.62)
 
 	thumbnailPeekAnim = s.Of(
 		ui.Animate(&ui.Transition{
@@ -45,6 +44,16 @@ var (
 	)
 )
 
+type ThumbnailPreviewStatus uint8
+
+const (
+	ThumbnailPreviewUnavailable ThumbnailPreviewStatus = iota
+	ThumbnailPreviewLoading
+	ThumbnailPreviewReady
+	ThumbnailPreviewFailed
+	ThumbnailPreviewHidden
+)
+
 // ThumbnailPeekState holds the live hover preview state for PlaySlider.
 type ThumbnailPeekState struct {
 	Visible       bool
@@ -52,6 +61,9 @@ type ThumbnailPeekState struct {
 	AnchorX       float32 // Window-relative X of the hovered position
 	AnchorY       float32 // Window-relative Y above which the floating stack appears
 	Thumbnail     *model.Thumbnail
+	Status        ThumbnailPreviewStatus
+	VideoWidth    int
+	VideoHeight   int
 	ChapterTitle  string
 	SegmentLabel  string
 	SegmentColor  string
@@ -72,46 +84,18 @@ type ThumbnailPeekProps struct {
 	Palette          func() theme.Palette
 }
 
-// ThumbnailPeekSize computes the display (width, height) of the floating thumbnail frame.
-// It uses a generous minimum display width of 280px (respecting larger configured widths
-// up to 360px), clamps width cleanly to containerWidth - 24 on narrow/portrait stages,
-// and caps height at 210px while preserving the thumbnail's aspect ratio.
-func ThumbnailPeekSize(configuredW, containerW float32, thumb *model.Thumbnail) (float32, float32) {
-	targetW := configuredW
-	if targetW < thumbnailPeekDefaultW {
-		targetW = thumbnailPeekDefaultW
+// ThumbnailPeekSize fits the video's display aspect ratio within the card and stage limits.
+func ThumbnailPeekSize(configuredW, containerW float32, videoW, videoH int) (float32, float32) {
+	width := min(thumbnailPeekMaxW, max(thumbnailPeekDefaultW, configuredW))
+	if containerW > 0 {
+		width = min(width, max(1, containerW-2*thumbnailPeekEdgeMargin))
 	}
-	if targetW > thumbnailPeekMaxW {
-		targetW = thumbnailPeekMaxW
-	}
-	maxStageW := float32(0)
-	if containerW > 2*thumbnailPeekEdgeMargin {
-		maxStageW = containerW - 2*thumbnailPeekEdgeMargin
-		if targetW > maxStageW {
-			targetW = maxStageW
-		}
-	}
-
 	aspect := float32(9) / float32(16)
-	if hasValidThumbnail(thumb) {
-		aspect = float32(thumb.Height) / float32(thumb.Width)
+	if videoW > 0 && videoH > 0 {
+		aspect = float32(videoH) / float32(videoW)
 	}
-	w := targetW
-	h := w * aspect
-	if h > thumbnailPeekMaxH {
-		h = thumbnailPeekMaxH
-		if aspect > 0 {
-			w = h / aspect
-		}
-	}
-	if h < thumbnailPeekMinH {
-		h = thumbnailPeekMinH
-	}
-	if maxStageW > 0 && w > maxStageW {
-		w = maxStageW
-		h = max(thumbnailPeekMinH, min(thumbnailPeekMaxH, w*aspect))
-	}
-	return w, h
+	width = min(width, thumbnailPeekMaxH/aspect)
+	return width, width * aspect
 }
 
 // TimePreviewProps configures the standalone TimePreviewView floating pill.
@@ -204,20 +188,15 @@ func TimePreviewView(props TimePreviewProps) ui.Element {
 			s.Gap(9),
 			s.Padding(5, 13),
 			s.Radius(thumbnailPeekPillRadius),
-			s.BorderWidth(1),
-			s.BorderColor(thumbnailPeekPillBorder),
-			s.Shadow(s.BoxShadow{Y: 4, Blur: 14, Color: s.RGBA(0, 0, 0, 0.42)}),
-		)).
-		MaterialFunc(func() ui.Material {
-			return theme.SurfaceMaterial(resolveLiquidGlass(props.UseLiquidGlass), false, thumbnailPeekPillTint)
-		})
-
-	pill.Draw(func(p *ui.Painter, r ui.Rect) {
-		if r.W <= 0 || r.H <= 0 {
-			return
-		}
-		radius := r.H / 2
-		p.Fill(r, thumbnailPeekPillBg, radius)
+		))
+	pillShadow := s.BoxShadow{Y: 4, Blur: 14, Color: s.RGBA(0, 0, 0, 0.42)}
+	ApplyCinemaGlassSurface(pill, CinemaSurfaceOptions{
+		Kind:           CinemaSurfaceHUD,
+		Radius:         thumbnailPeekPillRadius,
+		UseLiquidGlass: props.UseLiquidGlass,
+		Tint:           thumbnailPeekPillTint,
+		FallbackBg:     thumbnailPeekPillBg,
+		Shadow:         &pillShadow,
 	})
 
 	return pill.Children(func() {
@@ -279,10 +258,7 @@ func ThumbnailPeekView(props ThumbnailPeekProps) {
 		return 0
 	}
 	showThumbFrame := func() bool {
-		if props.ShowThumbnail != nil && !props.ShowThumbnail() {
-			return false
-		}
-		return true
+		return getState().Status != ThumbnailPreviewHidden && (props.ShowThumbnail == nil || props.ShowThumbnail())
 	}
 	hasThumbImage := func() bool {
 		return showThumbFrame() && hasValidThumbnail(getState().Thumbnail)
@@ -325,11 +301,15 @@ func ThumbnailPeekView(props ThumbnailPeekProps) {
 		return height
 	}
 	computeThumbSize := func(st ThumbnailPeekState) (float32, float32) {
-		w, h := ThumbnailPeekSize(getConfiguredThumbW(), getContainerW(), st.Thumbnail)
+		videoW, videoH := st.VideoWidth, st.VideoHeight
+		if (videoW <= 0 || videoH <= 0) && hasValidThumbnail(st.Thumbnail) {
+			videoW, videoH = st.Thumbnail.Width, st.Thumbnail.Height
+		}
+		w, h := ThumbnailPeekSize(getConfiguredThumbW(), getContainerW(), videoW, videoH)
 		// Prevent clipping off the top of very short windows while preserving aspect ratio.
 		if st.AnchorY > 0 {
-			availH := st.AnchorY - labelHeight() - 18
-			if availH >= thumbnailPeekMinH && h > availH {
+			availH := max(1, st.AnchorY-labelHeight()-18)
+			if h > availH {
 				scale := availH / h
 				h = availH
 				w *= scale
@@ -362,10 +342,13 @@ func ThumbnailPeekView(props ThumbnailPeekProps) {
 			Style(thumbnailPeekAnim).
 			Style(s.Dynamic(func() s.Attr {
 				st := getState()
-				var stackW, stackH float32
+				var stackW float32
+				stackH := labelHeight()
 				if showThumbFrame() {
-					stackW, stackH = computeThumbSize(st)
-					stackH += labelHeight()
+					frameW, frameH := computeThumbSize(st)
+					stackW, stackH = frameW, stackH+frameH
+				} else {
+					stackH = max(0, stackH-thumbnailPeekStackGap)
 				}
 				if showChapter() {
 					stackW = max(stackW, estimatePreviewPillWidth("", st.ChapterTitle))
@@ -376,14 +359,11 @@ func ThumbnailPeekView(props ThumbnailPeekProps) {
 				if showTimestamp() {
 					timeStr := FormatPlaybackTime(st.TimeSec, false, props.ShowMilliseconds != nil && props.ShowMilliseconds())
 					stackW = max(stackW, estimatePreviewPillWidth(timeStr, ""))
-					if !showThumbFrame() {
-						stackH = thumbnailPeekPillHeight
-					}
 				}
 				containerW := getContainerW()
 				var maxStackW float32
-				if containerW > 2*thumbnailPeekEdgeMargin {
-					maxStackW = containerW - 2*thumbnailPeekEdgeMargin
+				if containerW > 0 {
+					maxStackW = max(1, containerW-2*thumbnailPeekEdgeMargin)
 					if stackW > maxStackW {
 						stackW = maxStackW
 					}
@@ -412,7 +392,6 @@ func ThumbnailPeekView(props ThumbnailPeekProps) {
 					}).Label("Chapter Preview Pill")
 				})
 
-				// 1. Crisp white-bordered full-bleed thumbnail frame (no outer card wrapper)
 				ui.Show(showThumbFrame, func() {
 					ui.Box().
 						Label("Thumbnail Preview Frame").
@@ -423,35 +402,48 @@ func ThumbnailPeekView(props ThumbnailPeekProps) {
 								s.Height(thumbH),
 								s.Radius(thumbnailPeekRadius),
 								s.Overflow(s.Clip),
+								s.NoShrink(true),
 								s.Background(thumbnailPeekMatteBg),
 								s.Shadow(s.BoxShadow{Y: 6, Blur: 22, Color: s.RGBA(0, 0, 0, 0.52)}),
 							)
 						})).
 						Children(func() {
 							ui.Show(hasThumbImage, func() {
-								ui.Image(thumbSource).Fit(ui.Cover).Style(s.Width(s.Fill), s.Height(s.Fill))
+								ui.Image(thumbSource).Fit(ui.Contain).Style(s.Position(s.Absolute), s.Insets(0))
 							})
 
-							// Subtle dark matte placeholder while thumbnail frame is decoding
 							ui.Show(func() bool { return !hasThumbImage() }, func() {
-								ui.Box().
+								ui.Column().
 									Label("Thumbnail Placeholder").
 									Style(s.Of(
 										s.Width(s.Fill),
 										s.Height(s.Fill),
 										s.Align(s.Center),
 										s.Justify(s.Center),
+										s.Gap(7),
+										s.Padding(4, 6),
 									)).
 									Children(func() {
-										ui.Icon(theme.Icon("video")).Style(s.Of(
-											s.Width(22),
-											s.Height(22),
-											s.TextColor(s.RGBA(255, 255, 255, 0.30)),
-										))
+										ui.Show(func() bool {
+											_, height := computeThumbSize(getState())
+											return height >= 54 && getState().Status == ThumbnailPreviewLoading
+										}, func() {
+											ui.Spinner().Style(s.Width(16), s.Height(16))
+										})
+										ui.Text(func() string {
+											switch getState().Status {
+											case ThumbnailPreviewLoading:
+												return i18n.T("osc.preview.loading")
+											case ThumbnailPreviewFailed:
+												return i18n.T("osc.preview.failed")
+											default:
+												return i18n.T("osc.preview.unavailable")
+											}
+										}).Style(s.FontSize(12), s.FontWeight(s.Medium),
+											s.Width(s.Fill), s.TextAlign(s.Center), s.MaxLines(2), s.TextColor(s.RGBA(255, 255, 255, 0.84)))
 									})
 							})
 
-							// Crisp white border drawn cleanly over the clipped full-bleed thumbnail edge
 							ui.Box().
 								PassThrough(true).
 								Style(s.Of(
@@ -477,18 +469,15 @@ func ThumbnailPeekView(props ThumbnailPeekProps) {
 							s.Gap(7),
 							s.Padding(4, 11),
 							s.Radius(thumbnailPeekPillRadius),
-							s.BorderWidth(1),
-							s.BorderColor(thumbnailPeekPillBorder),
-							s.Shadow(s.BoxShadow{Y: 4, Blur: 14, Color: s.RGBA(0, 0, 0, 0.42)}),
-						)).
-						MaterialFunc(func() ui.Material {
-							return theme.SurfaceMaterial(resolveLiquidGlass(props.UseLiquidGlass), false, thumbnailPeekPillTint)
-						})
-					segPill.Draw(func(p *ui.Painter, r ui.Rect) {
-						if r.W <= 0 || r.H <= 0 {
-							return
-						}
-						p.Fill(r, thumbnailPeekPillBg, r.H/2)
+						))
+					segShadow := s.BoxShadow{Y: 4, Blur: 14, Color: s.RGBA(0, 0, 0, 0.42)}
+					ApplyCinemaGlassSurface(segPill, CinemaSurfaceOptions{
+						Kind:           CinemaSurfaceHUD,
+						Radius:         thumbnailPeekPillRadius,
+						UseLiquidGlass: props.UseLiquidGlass,
+						Tint:           thumbnailPeekPillTint,
+						FallbackBg:     thumbnailPeekPillBg,
+						Shadow:         &segShadow,
 					})
 					segPill.Children(func() {
 						ui.Box().Style(

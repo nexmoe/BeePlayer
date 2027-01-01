@@ -33,7 +33,7 @@ type ChapterSegment struct {
 	Title     string
 }
 
-// PlaySliderProps configures the IINA-faithful timeline progress slider.
+// PlaySliderProps configures the playback timeline slider.
 type PlaySliderProps struct {
 	Position         func() float64
 	Duration         func() float64
@@ -47,6 +47,7 @@ type PlaySliderProps struct {
 	DisableScrolling func() bool
 	DeferArrowKeys   func() bool
 	Compact          func() bool
+	TouchMode        func() bool
 	Palette          func() theme.Palette
 	StageState       *pluginui.StageState
 
@@ -61,18 +62,23 @@ type PlaySliderProps struct {
 }
 
 const (
-	playSliderKnobW         = 12.0
-	playSliderKnobHoverW    = 14.0
-	playSliderKnobH         = 12.0
-	playSliderKnobHoverH    = 14.0
-	playSliderLoopKnobW     = 3.0
-	playSliderLoopKnobH     = 11.0
-	playSliderBarH          = 3.5
-	playSliderSingleHoverH  = 5.0
-	playSliderChapterHoverH = 6.0
-	playSliderChapterGap    = 3.0
-	playSliderMinSegW       = 2.0
-	playSliderHitMargin     = 9.0
+	playSliderKnobW           = 12.0
+	playSliderKnobHoverW      = 14.0
+	playSliderKnobTouchHoverW = 16.0
+	playSliderKnobH           = 12.0
+	playSliderKnobHoverH      = 14.0
+	playSliderKnobTouchHoverH = 16.0
+	playSliderLoopKnobW       = 3.0
+	playSliderLoopKnobH       = 11.0
+	playSliderBarH            = 3.5
+	playSliderTouchBarH       = 4.5
+	playSliderSingleHoverH    = 5.0
+	playSliderChapterHoverH   = 6.0
+	playSliderTouchHoverH     = 7.0
+	playSliderChapterGap      = 3.0
+	playSliderMinSegW         = 2.0
+	playSliderHitMargin       = 9.0
+	playSliderTouchHitMargin  = 14.0
 )
 
 // ChapterSegments splits a horizontal track [0, trackW] into discrete chapter segments
@@ -248,13 +254,24 @@ func HoveredChapterSegmentIndex(segs []ChapterSegment, localX float32) int {
 // ChapterSegmentHeight computes the vertical height of segment idx during hover/scrub,
 // expanding the hovered chapter segment (~6px) while keeping non-hovered segments slim (~3.5px).
 func ChapterSegmentHeight(idx, total, activeIdx, prevIdx int, expand, switchT float32) float32 {
+	return chapterSegmentHeightForMode(idx, total, activeIdx, prevIdx, expand, switchT, false)
+}
+
+func chapterSegmentHeightForMode(idx, total, activeIdx, prevIdx int, expand, switchT float32, touchMode bool) float32 {
 	baseH := float32(playSliderBarH)
+	singleHoverH := float32(playSliderSingleHoverH)
+	chapterHoverH := float32(playSliderChapterHoverH)
+	if touchMode {
+		baseH = float32(playSliderTouchBarH)
+		singleHoverH = float32(playSliderTouchHoverH)
+		chapterHoverH = float32(playSliderTouchHoverH)
+	}
 	e := max(float32(0), min(float32(1), expand))
 	if e <= 0 {
 		return baseH
 	}
 	if total <= 1 {
-		return baseH + float32(playSliderSingleHoverH-playSliderBarH)*e
+		return baseH + (singleHoverH-baseH)*e
 	}
 	st := max(float32(0), min(float32(1), switchT))
 	var factor float32
@@ -263,7 +280,7 @@ func ChapterSegmentHeight(idx, total, activeIdx, prevIdx int, expand, switchT fl
 	} else if idx == prevIdx && prevIdx >= 0 {
 		factor = e * (1 - st)
 	}
-	return baseH + float32(playSliderChapterHoverH-playSliderBarH)*factor
+	return baseH + (chapterHoverH-baseH)*factor
 }
 
 func segmentTimeFillWidth(seg ChapterSegment, t float64) float32 {
@@ -322,28 +339,32 @@ func ChapterAtTime(chapters []model.Chapter, sec float64) (model.Chapter, bool) 
 	return current, found
 }
 
-// HitTestSliderKnob mirrors IINA's PlaySliderLoopKnob priority order when knobs overlap:
+// HitTestSliderKnob uses the following knob priority when knobs overlap:
 // 1. Primary play knob
 // 2. Loop B knob (when LoopBSet)
 // 3. Loop A knob (when LoopASet or LoopBSet)
 // Otherwise defaults to SliderDragPlay (track click-to-seek).
 func HitTestSliderKnob(x, width, duration, pos, loopA, loopB float64, loopStatus model.LoopStatus) SliderDragTarget {
+	return hitTestSliderKnobWithMargin(x, width, duration, pos, loopA, loopB, loopStatus, playSliderHitMargin)
+}
+
+func hitTestSliderKnobWithMargin(x, width, duration, pos, loopA, loopB float64, loopStatus model.LoopStatus, margin float64) SliderDragTarget {
 	if width <= 0 || duration <= 0 {
 		return SliderDragPlay
 	}
 	playX := SliderXForValue(pos, duration, width)
-	if math.Abs(x-playX) <= playSliderHitMargin {
+	if math.Abs(x-playX) <= margin {
 		return SliderDragPlay
 	}
 	if loopStatus == model.LoopBSet {
 		bX := SliderXForValue(loopB, duration, width)
-		if math.Abs(x-bX) <= playSliderHitMargin {
+		if math.Abs(x-bX) <= margin {
 			return SliderDragLoopB
 		}
 	}
 	if loopStatus == model.LoopASet || loopStatus == model.LoopBSet {
 		aX := SliderXForValue(loopA, duration, width)
-		if math.Abs(x-aX) <= playSliderHitMargin {
+		if math.Abs(x-aX) <= margin {
 			return SliderDragLoopA
 		}
 	}
@@ -415,6 +436,9 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 		}
 		return false
 	}
+	getTouchMode := func() bool {
+		return props.TouchMode != nil && props.TouchMode()
+	}
 
 	var el ui.Element
 	updateHoverSegment := func(localX float32) {
@@ -451,7 +475,9 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 		)).
 		Style(s.Dynamic(func() s.Attr {
 			h := float32(22)
-			if props.Compact != nil && props.Compact() {
+			if getTouchMode() {
+				h = 32
+			} else if props.Compact != nil && props.Compact() {
 				h = 18
 			}
 			return s.Height(h)
@@ -491,9 +517,14 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 				if ev.Button != 0 || dur <= 0 || w <= 0 {
 					return
 				}
-				target := HitTestSliderKnob(
+				hitMargin := playSliderHitMargin
+				if ui.Untrack(getTouchMode) {
+					hitMargin = playSliderTouchHitMargin
+				}
+				target := hitTestSliderKnobWithMargin(
 					float64(ev.X), w, dur,
 					ui.Untrack(getPos), ui.Untrack(getLoopA), ui.Untrack(getLoopB), ui.Untrack(getLoopStatus),
+					hitMargin,
 				)
 				dragging.Set(target)
 				hoverScale.Set(1)
@@ -556,7 +587,7 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 		}).
 		OnScroll(func(ev ui.ScrollEvent) bool {
 			if props.DisableScrolling != nil && ui.Untrack(props.DisableScrolling) {
-				return true // swallow without seeking, matching IINA
+				return true // swallow without seeking
 			}
 			if props.OnScroll != nil {
 				return props.OnScroll(ev)
@@ -627,6 +658,7 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 
 		expand := max(float32(0), min(float32(1), hoverScale.Peek()))
 		switchT := max(float32(0), min(float32(1), segSwitch.Peek()))
+		touchMode := ui.Untrack(getTouchMode)
 		dark := isDarkPalette(pal)
 
 		unfilledCol := s.RGBA(255, 255, 255, 0.24)
@@ -642,6 +674,9 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 
 		if dur <= 0 {
 			barH := float32(playSliderBarH)
+			if touchMode {
+				barH = float32(playSliderTouchBarH)
+			}
 			barY := r.Y + (r.H-barH)/2
 			p.Fill(ui.Rect{X: r.X, Y: barY, W: r.W, H: barH}, unfilledCol, barH/2)
 			return
@@ -668,7 +703,7 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 			if seg.Width <= 0 {
 				continue
 			}
-			segH := ChapterSegmentHeight(i, len(segs), curActive, curPrev, expand, switchT)
+			segH := chapterSegmentHeightForMode(i, len(segs), curActive, curPrev, expand, switchT, touchMode)
 			segY := r.Y + (r.H-segH)/2
 			segRect := ui.Rect{X: r.X + seg.X, Y: segY, W: seg.Width, H: segH}
 			segRadius := min(segH/2, seg.Width/2)
@@ -732,9 +767,15 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 			p.Fill(ui.Rect{X: bX, Y: loopKnobY, W: loopKnobW, H: loopKnobH}, pal.Accent, loopKnobW/2)
 		}
 
-		// 6. Primary play knob: pure white circular thumb (12x12 resting, 14x14 + soft glow hovered/dragged)
-		knobW := float32(playSliderKnobW) + float32(playSliderKnobHoverW-playSliderKnobW)*expand
-		knobH := float32(playSliderKnobH) + float32(playSliderKnobHoverH-playSliderKnobH)*expand
+		// 6. Primary play knob: pure white circular thumb (12x12 resting, 14x14 desktop / 16x16 touch hovered/dragged)
+		knobHoverW := float32(playSliderKnobHoverW)
+		knobHoverH := float32(playSliderKnobHoverH)
+		if touchMode {
+			knobHoverW = float32(playSliderKnobTouchHoverW)
+			knobHoverH = float32(playSliderKnobTouchHoverH)
+		}
+		knobW := float32(playSliderKnobW) + (knobHoverW-float32(playSliderKnobW))*expand
+		knobH := float32(playSliderKnobH) + (knobHoverH-float32(playSliderKnobH))*expand
 		playCenterX := float32(SliderXForValue(pos, dur, float64(r.W)))
 		knobX := r.X + playCenterX - knobW/2
 		knobY := r.Y + (r.H-knobH)/2
@@ -755,6 +796,7 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 		_ = getLoopA()
 		_ = getLoopB()
 		_ = getChapters()
+		_ = getTouchMode()
 		if props.Palette != nil {
 			_ = props.Palette()
 		}

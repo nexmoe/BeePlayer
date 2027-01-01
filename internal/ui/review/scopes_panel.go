@@ -319,6 +319,8 @@ func (w *ScopesWindow) Show() *mygo.Window {
 		win.Focus()
 		return win
 	}
+	w.mu.Unlock()
+
 	win := mygo.NewWindow(mygo.WindowOptions{
 		Title:     "BeePlayer Scopes",
 		Width:     320,
@@ -328,6 +330,7 @@ func (w *ScopesWindow) Show() *mygo.Window {
 		StateKey:  "beeplayer.review.scopes",
 		Content:   ui.View(w.RenderView),
 	})
+	w.mu.Lock()
 	w.win = win
 	w.mu.Unlock()
 

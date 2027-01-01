@@ -280,9 +280,10 @@ func TestHangRegressionBitmapWorkers(t *testing.T) {
 		cancel()
 		close(release)
 		synctest.Wait()
-		if started.Load() != requests || finished.Load() != requests || len(w.posterSem) != 0 || len(w.inFlight) != 0 {
+		workers := w.posterReads.workers + w.posterLoads.workers
+		if started.Load() != requests || finished.Load() != requests || workers != 0 || len(w.inFlight) != 0 {
 			t.Fatalf("started %d, completed %d, %d workers and %d loads left",
-				started.Load(), finished.Load(), len(w.posterSem), len(w.inFlight))
+				started.Load(), finished.Load(), workers, len(w.inFlight))
 		}
 	})
 }

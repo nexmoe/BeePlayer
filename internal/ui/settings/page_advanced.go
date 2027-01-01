@@ -33,7 +33,7 @@ func (w *SettingsWindow) buildPageAdvanced() *Page {
 						i18n.T("settings.advanced.enable"),
 						i18n.T("settings.advanced.enableDesc"),
 						"advanced", "mpv", "enable",
-					).WithIcon("advanced"),
+					),
 				},
 			},
 			{
@@ -43,12 +43,12 @@ func (w *SettingsWindow) buildPageAdvanced() *Page {
 				Items: []*Item{
 					SwitchRow(cfg, config.KeyEnableLogging,
 						i18n.T("settings.advanced.enableLog"),
-						i18n.T("settings.advanced.enableLogDesc"),
+						"",
 						"logging", "log",
-					).WithIcon("terminal"),
+					),
 					SelectRow(cfg, config.KeyLogLevel,
 						i18n.T("settings.advanced.logLevel"),
-						i18n.T("settings.advanced.logLevelDesc"),
+						"",
 						[]SelectOption{
 							IntOpt(logger.LevelVerbose, i18n.T("enum.logLevel.verbose")),
 							IntOpt(logger.LevelDebug, i18n.T("enum.logLevel.debug")),
@@ -67,7 +67,7 @@ func (w *SettingsWindow) buildPageAdvanced() *Page {
 							}
 						},
 						"log directory", "folder",
-					).WithIcon("folder-open").desktopOnly(),
+					).desktopOnly(),
 					ActionRow(i18n.T("settings.advanced.logWindow"),
 						i18n.T("settings.advanced.logWindowDesc"),
 						i18n.T("settings.advanced.openLogWindowBtn"),
@@ -78,7 +78,7 @@ func (w *SettingsWindow) buildPageAdvanced() *Page {
 							}
 						},
 						"log window",
-					).WithIcon("terminal").desktopOnly(),
+					).desktopOnly(),
 				},
 			},
 			{
@@ -90,28 +90,82 @@ func (w *SettingsWindow) buildPageAdvanced() *Page {
 						i18n.T("settings.advanced.useMpvOsd"),
 						i18n.T("settings.advanced.useMpvOsdDesc"),
 						"mpv", "osd",
-					).WithIcon("layers"),
+					),
 					SwitchRow(cfg, config.KeyUseUserDefinedConfDir,
 						i18n.T("settings.advanced.useCustomConf"),
 						i18n.T("settings.advanced.useCustomConfDesc"),
 						"mpv.conf", "config dir",
-					).WithIcon("file-code").desktopOnly(),
+					).desktopOnly(),
 					PathChooserRow(cfg, config.KeyUserDefinedConfDir,
 						i18n.T("settings.advanced.customConfDir"),
 						i18n.T("settings.advanced.customConfDirDesc"),
 						true, w.Window,
 						"mpv.conf", "directory",
-					).WithIcon("folder").desktopOnly(),
+					).desktopOnly(),
 					InlineRow(i18n.T("settings.advanced.luaScripts"),
 						i18n.T("settings.advanced.luaScriptsDesc"),
 						func(rc *renderCtx) { w.renderLuaScriptsToggle(rc) },
 						"lua", "scripts", "autoload", "mpv",
-					).WithIcon("file-code"),
-					CustomRow(i18n.T("settings.advanced.additionalOpts"),
-						i18n.T("settings.advanced.additionalOptsDesc"),
-						func(rc *renderCtx) { w.renderUserOptionsTable(rc) },
-						"userOptions", "mpv options", "key value",
-					).WithIcon("sliders"),
+					),
+					ModalEditRow(ModalEditRowOptions{
+						Title:          i18n.T("settings.advanced.additionalOpts"),
+						DialogSubtitle: i18n.T("settings.advanced.additionalOptsDesc"),
+						DialogWidth:    520,
+						Keywords:       []string{"userOptions", "mpv options", "key value"},
+						Summary: func() string {
+							n := len(w.readUserOptions())
+							if n == 0 {
+								return i18n.T("common.none")
+							}
+							return i18n.Tf("settings.ai.providers.countBadge", map[string]any{"count": n})
+						},
+						RenderBody: func(rc *renderCtx, _ func()) {
+							w.renderUserOptionsTable(rc)
+						},
+					}),
+				},
+			},
+			{
+				ID:    sectionID(PageAdvanced, "Network"),
+				Title: i18n.T("settings.network.sec.network"),
+				Items: []*Item{
+					TextModalRow(cfg, config.KeyHttpProxy,
+						i18n.T("settings.network.httpProxy"),
+						"",
+						"http://127.0.0.1:7890",
+						i18n.T("common.default"),
+						"proxy", "http",
+					),
+					InlineRow(
+						i18n.T("settings.network.lanProxyBypass"),
+						i18n.T("settings.network.lanProxyBypassDesc"),
+						func(rc *renderCtx) {
+							ui.Text(i18n.T("settings.network.lanProxyBypassBadge")).Style(
+								s.FontSize(13),
+								s.NoShrink(true),
+								s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
+							)
+						},
+						"proxy", "lan", "rfc1918", "nas", "minio", "bypass", "local",
+					),
+					TextModalRow(cfg, config.KeyUserAgent,
+						i18n.T("settings.network.userAgent"),
+						"",
+						i18n.T("common.default"),
+						i18n.T("common.default"),
+						"user-agent", "user agent", "http",
+					),
+					SelectRow(cfg, config.KeyTransportRTSPThrough,
+						i18n.T("settings.network.rtsp"),
+						"",
+						[]SelectOption{
+							IntOpt(config.RTSPTransportationLavf, config.RTSPTransportationLavf.Label()),
+							IntOpt(config.RTSPTransportationTcp, config.RTSPTransportationTcp.Label()),
+							IntOpt(config.RTSPTransportationUdp, config.RTSPTransportationUdp.Label()),
+							IntOpt(config.RTSPTransportationHttp, config.RTSPTransportationHttp.Label()),
+						},
+						"rtsp", "tcp", "udp", "http",
+					),
 				},
 			},
 			{
@@ -128,28 +182,15 @@ func (w *SettingsWindow) buildPageAdvanced() *Page {
 							return cliDefaultDesc
 						},
 						func(rc *renderCtx) {
-							ui.Badge(func() string {
+							ui.Text(func() string {
 								if us.cliPath.Get() != "" {
 									return i18n.T("common.installed")
 								}
 								return i18n.T("common.notInstalledLower")
 							}).Style(
-								s.Height(22),
-								s.Padding(0, 8),
-								s.Radius(999),
-								s.Align(s.Center),
-								s.Justify(s.Center),
-								s.FontSize(11.5),
-								s.FontWeight(s.Medium),
-								s.FontFeatures("tnum"),
+								s.FontSize(13),
 								s.NoShrink(true),
-								s.Dynamic(func() s.Attr {
-									sc := rc.sc()
-									if us.cliPath.Get() != "" {
-										return s.Of(s.Background(sc.positive.Alpha(0.14)), s.TextColor(sc.positive))
-									}
-									return s.Of(s.Background(sc.mutedBg), s.TextColor(sc.textSecondary))
-								}),
+								s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
 							)
 							ui.Button(i18n.T("settings.utilities.checkStatus")).Style(kubaiSecondaryBtnStyle(rc.sc)).OnClick(func() {
 								us.RefreshStats()
@@ -157,7 +198,7 @@ func (w *SettingsWindow) buildPageAdvanced() *Page {
 							})
 						},
 						"cli", "beeplayer-cli", "terminal", "path",
-					).WithIcon("terminal"),
+					),
 				},
 			},
 			{
@@ -176,70 +217,7 @@ func (w *SettingsWindow) buildPageAdvanced() *Page {
 							us.setStatus(i18n.T("settings.utilities.resetDone"), false)
 						},
 						"reset", "defaults", "factory",
-					).WithIcon("rotate-ccw"),
-				},
-			},
-			{
-				ID:        sectionID(PageAdvanced, "Status"),
-				Frameless: true,
-				Items: []*Item{
-					{
-						Render: func(rc *renderCtx) {
-							ui.Show(func() bool { return us.statusMsg.Get() != "" }, func() {
-								ui.Row().Style(
-									s.Width(s.Fill),
-									s.Padding(10, 14),
-									s.Radius(10),
-									s.BorderWidth(1),
-									s.Align(s.Center),
-									s.Gap(10),
-									s.Dynamic(func() s.Attr {
-										sc := rc.sc()
-										if us.statusIsErr.Get() {
-											return s.Of(
-												s.Background(sc.danger.Alpha(0.10)),
-												s.BorderColor(sc.danger.Alpha(0.32)),
-											)
-										}
-										return s.Of(
-											s.Background(sc.positive.Alpha(0.10)),
-											s.BorderColor(sc.positive.Alpha(0.32)),
-										)
-									}),
-								).Children(func() {
-									ui.Text(us.statusMsg).Style(
-										s.Grow(1),
-										s.MinWidth(0),
-										s.FontSize(12),
-										s.FontWeight(s.Medium),
-										s.Dynamic(func() s.Attr {
-											sc := rc.sc()
-											if us.statusIsErr.Get() {
-												return s.TextColor(sc.danger)
-											}
-											return s.TextColor(sc.positive)
-										}),
-									)
-									ui.ButtonBase().
-										Label(i18n.T("settings.utilities.dismissStatus")).
-										OnClick(func() { us.statusMsg.Set("") }).
-										Style(
-											s.Width(20),
-											s.Height(20),
-											s.Radius(10),
-											s.Align(s.Center),
-											s.Justify(s.Center),
-											s.Cursor(s.CursorPointer),
-											s.Dynamic(func() s.Attr {
-												return s.Hover(s.Background(rc.sc().hoverBg))
-											}),
-										).Children(func() {
-										kubaiLineIconView("circle-x", 14, 1.75, kubaiSubtleIconColor)
-									})
-								})
-							})
-						},
-					},
+					),
 				},
 			},
 		},

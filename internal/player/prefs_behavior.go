@@ -43,7 +43,7 @@ func (c *Core) bindPlaybackBehavior() {
 		cfg.Subscribe(config.KeyVideoShuffle, shuffle),
 		cfg.Subscribe(config.KeyAudioShuffle, shuffle),
 		cfg.Subscribe(config.KeyEdgeToEdgeVideo, applyFill),
-		cfg.Subscribe(config.KeySubAutoLoadIINA, applySubtitleMatching),
+		cfg.Subscribe(config.KeySubtitleMatching, applySubtitleMatching),
 	}
 	c.behavior.unsubscribe = func() {
 		for _, off := range offs {
@@ -115,8 +115,8 @@ func (c *Core) SetEdgeToEdgeSuspended(suspended bool) {
 }
 
 func mpvSubtitleMatching(cfg *config.Store) string {
-	var mode config.IINAAutoLoadAction
-	if cfg.JSON(config.KeySubAutoLoadIINA, &mode) == nil && mode == config.IINAAutoLoadActionMpvFuzzy {
+	var mode config.SubtitleMatching
+	if cfg.JSON(config.KeySubtitleMatching, &mode) == nil && mode == config.SubtitleMatchingMpvFuzzy {
 		return "fuzzy"
 	}
 	return "no"

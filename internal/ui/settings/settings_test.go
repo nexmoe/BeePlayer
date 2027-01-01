@@ -25,7 +25,6 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/keybind"
 	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
-	"github.com/nexmoe/BeePlayer/internal/subtitle"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
 
@@ -70,10 +69,10 @@ func TestAll11PagesPresentAndSearchable(t *testing.T) {
 		{PageControl, "Playback"},
 		{PageStorage, "System & Files"},
 		{PageAssociations, "System & Files"},
-		{PageNetwork, "System & Files"},
 		{PageAI, "Extensions & Tools"},
 		{PagePlugin, "Extensions & Tools"},
 		{PageAdvanced, "Extensions & Tools"},
+		{PageAbout, "Extensions & Tools"},
 	}
 	for i, want := range wantPages {
 		if pages[i].ID != want.id {
@@ -85,8 +84,8 @@ func TestAll11PagesPresentAndSearchable(t *testing.T) {
 	}
 
 	// Backward-compatible redirects:
-	// SelectPage(PageUI) -> PageGeneral, SelectPage(PageDownloads/PageSync/"cloud-sync") -> PageLibrary,
-	// SelectPage(PageKeyBindings) -> PageControl, SelectPage(PageUtilities) -> PageAdvanced.
+	// SelectPage(PageUI/PageSync/"cloud-sync") -> PageGeneral, SelectPage(PageDownloads) -> PageLibrary,
+	// SelectPage(PageKeyBindings) -> PageControl, SelectPage(PageNetwork/PageUtilities) -> PageAdvanced.
 	w.SelectPage(PageVideo)
 	w.SelectPage(PageUI)
 	if got := w.selectedPage.Peek(); got != PageGeneral {
@@ -96,19 +95,32 @@ func TestAll11PagesPresentAndSearchable(t *testing.T) {
 	if got := w.selectedPage.Peek(); got != PageLibrary {
 		t.Errorf("SelectPage(PageDownloads) selected %q, want %q", got, PageLibrary)
 	}
-	w.SelectPage(PageGeneral)
+	w.SelectPage(PageLibrary)
 	w.SelectPage(PageSync)
-	if got := w.selectedPage.Peek(); got != PageLibrary {
-		t.Errorf("SelectPage(PageSync) selected %q, want %q", got, PageLibrary)
+	if got := w.selectedPage.Peek(); got != PageGeneral {
+		t.Errorf("SelectPage(PageSync) selected %q, want %q", got, PageGeneral)
 	}
-	w.SelectPage(PageGeneral)
+	if got := w.selectedSec.Peek(); got != sectionID(PageGeneral, "Cloud Sync") {
+		t.Errorf("SelectPage(PageSync) selectedSec = %q, want %q", got, sectionID(PageGeneral, "Cloud Sync"))
+	}
+	w.SelectPage(PageLibrary)
 	w.SelectPage("cloud-sync")
-	if got := w.selectedPage.Peek(); got != PageLibrary {
-		t.Errorf("SelectPage(\"cloud-sync\") selected %q, want %q", got, PageLibrary)
+	if got := w.selectedPage.Peek(); got != PageGeneral {
+		t.Errorf("SelectPage(\"cloud-sync\") selected %q, want %q", got, PageGeneral)
+	}
+	if got := w.selectedSec.Peek(); got != sectionID(PageGeneral, "Cloud Sync") {
+		t.Errorf("SelectPage(\"cloud-sync\") selectedSec = %q, want %q", got, sectionID(PageGeneral, "Cloud Sync"))
 	}
 	w.SelectPage(PageKeyBindings)
 	if got := w.selectedPage.Peek(); got != PageControl {
 		t.Errorf("SelectPage(PageKeyBindings) selected %q, want %q", got, PageControl)
+	}
+	w.SelectPage(PageNetwork)
+	if got := w.selectedPage.Peek(); got != PageAdvanced {
+		t.Errorf("SelectPage(PageNetwork) selected %q, want %q", got, PageAdvanced)
+	}
+	if got := w.selectedSec.Peek(); got != sectionID(PageAdvanced, "Network") {
+		t.Errorf("SelectPage(PageNetwork) selectedSec %q, want %q", got, sectionID(PageAdvanced, "Network"))
 	}
 	w.SelectPage(PageUtilities)
 	if got := w.selectedPage.Peek(); got != PageAdvanced {
@@ -119,9 +131,20 @@ func TestAll11PagesPresentAndSearchable(t *testing.T) {
 		t.Errorf("SelectPage(PageControl) selected %q, want %q", got, PageControl)
 	}
 
-	// General is streamlined to ONLY 2 essential sections (Appearance & Language, App & Windows).
-	if len(pages[0].Sections) != 2 {
-		t.Fatalf("General page has %d sections, want 2", len(pages[0].Sections))
+	// General has 4 clean sections (Appearance & Language, Cloud Sync, Synced Devices, App & Windows).
+	if len(pages[0].Sections) != 4 {
+		t.Fatalf("General page has %d sections, want 4", len(pages[0].Sections))
+	}
+	wantGeneralOrder := []string{
+		sectionID(PageGeneral, "Appearance & Language"),
+		sectionID(PageGeneral, "Cloud Sync"),
+		sectionID(PageGeneral, "Synced Devices"),
+		sectionID(PageGeneral, "App & Windows"),
+	}
+	for i, want := range wantGeneralOrder {
+		if pages[0].Sections[i].ID != want {
+			t.Fatalf("General section[%d] = %q, want %q", i, pages[0].Sections[i].ID, want)
+		}
 	}
 
 	// Verify zero duplicate PrefKeys across all 14 pages.
@@ -142,15 +165,12 @@ func TestAll11PagesPresentAndSearchable(t *testing.T) {
 		query  string
 		pageID string
 	}{
-		{"when beeplayer launches", PageGeneral},
 		{"allow multiple player windows", PageGeneral},
 		{"always float on top", PageGeneral},
 		{"auto-scan media library", PageLibrary},
 		{"tmdb api key", PageLibrary},
 		{"download directory", PageLibrary},
 		{"concurrent downloads", PageLibrary},
-		{"enable cloud sync", PageLibrary},
-		{"snapshot path", PageLibrary},
 		{"seek intervals", PagePlayback},
 		{"picture in picture", PagePlayback},
 		{"tone mapping", PageVideo},
@@ -174,12 +194,15 @@ func TestAll11PagesPresentAndSearchable(t *testing.T) {
 		{"streaming playback cache", PageStorage},
 		{"enable cache", PageStorage},
 		{"autoplay", PageAssociations},
-		{"yt-dlp", PageNetwork},
+		{"yt-dlp", PagePlugin},
 		{"codex", PageAI},
 		{"mcp", PageAI},
 		{"skills", PageAI},
 		{"plugin store", PagePlugin},
 		{"mpv.conf", PageAdvanced},
+		{"http proxy", PageAdvanced},
+		{"user-agent", PageAdvanced},
+		{"rtsp", PageAdvanced},
 		{"beeplayer-cli", PageAdvanced},
 		{"reset", PageAdvanced},
 	}
@@ -228,7 +251,7 @@ func TestDeprecatedUIControlsRemoved(t *testing.T) {
 		"legacy fullscreen",
 		"dedicated gpu",
 		"first mouse",
-		"enable iina-compatible javascript plugin system",
+		"enable the retired plugin runtime",
 		"Progress Bar & Preview",
 		"Show thumbnail preview on seek bar",
 		"Show chapter title at top",
@@ -252,7 +275,6 @@ func TestDeprecatedUIControlsRemoved(t *testing.T) {
 		query  string
 		pageID string
 	}{
-		{"when beeplayer launches", PageGeneral},
 		{"theme", PageGeneral},
 		{"initial window size", PagePlayback},
 		{"auto-resize", PagePlayback},
@@ -315,7 +337,7 @@ func TestKeyBindingsProfileCRUDAndConflicts(t *testing.T) {
 
 	// All 4 built-in presets should be present.
 	names := kb.Profiles()
-	for _, want := range []string{keybind.IINADefault, keybind.MPVDefault, keybind.VLCDefault, keybind.MovistDefault} {
+	for _, want := range []string{keybind.BeePlayerDefault, keybind.MPVDefault, keybind.VLCDefault, keybind.MovistDefault} {
 		found := false
 		for _, n := range names {
 			if n == want {
@@ -332,7 +354,7 @@ func TestKeyBindingsProfileCRUDAndConflicts(t *testing.T) {
 	if err := kb.AddBinding("Meta+x", "quit", false); err == nil {
 		t.Fatalf("expected error editing built-in profile")
 	}
-	if err := kb.DeleteProfile(keybind.IINADefault); err == nil {
+	if err := kb.DeleteProfile(keybind.BeePlayerDefault); err == nil {
 		t.Fatalf("expected error deleting built-in profile")
 	}
 
@@ -400,12 +422,12 @@ func TestKeyBindingsProfileCRUDAndConflicts(t *testing.T) {
 		t.Fatalf("ActiveProfile = %q, want Imported Set", kb.ActiveProfile())
 	}
 
-	// Delete custom profile and verify fallback to IINA Default.
+	// Delete custom profile and verify fallback to BeePlayer Default.
 	if err := kb.DeleteProfile("Imported Set"); err != nil {
 		t.Fatalf("DeleteProfile failed: %v", err)
 	}
-	if kb.ActiveProfile() != keybind.IINADefault {
-		t.Fatalf("expected fallback to %q, got %q", keybind.IINADefault, kb.ActiveProfile())
+	if kb.ActiveProfile() != keybind.BeePlayerDefault {
+		t.Fatalf("expected fallback to %q, got %q", keybind.BeePlayerDefault, kb.ActiveProfile())
 	}
 	if len(changedProfiles) == 0 {
 		t.Fatalf("expected OnKeybindsChanged callback to fire")
@@ -427,7 +449,7 @@ func TestLivePreferenceBindingsAndSmokeRenderAll11Pages(t *testing.T) {
 	// Plugin store test server
 	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(rw).Encode([]plugin.StoreEntry{
-			{Name: "Online Media", ID: "io.iina.ytdl", URL: "https://example.com/ytdl.beeplugin", Description: "Play online videos"},
+			{Name: "Online Media", ID: "example.plugin.ytdl", URL: "https://example.com/ytdl.beeplugin", Description: "Play online videos"},
 		})
 	}))
 	defer srv.Close()
@@ -439,7 +461,7 @@ func TestLivePreferenceBindingsAndSmokeRenderAll11Pages(t *testing.T) {
 		History:     hist,
 		Keybinds:    keybind.NewManager(kbDir),
 		KeybindsDir: kbDir,
-		YTDLP:       &subtitle.YTDLPManager{ManagedByPlugin: true},
+
 		PluginStore: &plugin.StoreClient{URL: srv.URL, Client: srv.Client()},
 		ThumbCache:  thumbCache,
 		SubCacheDir: subCacheDir,
@@ -448,7 +470,7 @@ func TestLivePreferenceBindingsAndSmokeRenderAll11Pages(t *testing.T) {
 
 	// Fetch plugin store catalog directly
 	entries, err := w.Plugins().FetchStore(context.Background())
-	if err != nil || len(entries) != 1 || entries[0].ID != "io.iina.ytdl" {
+	if err != nil || len(entries) != 1 || entries[0].ID != "example.plugin.ytdl" {
 		t.Fatalf("FetchStore got %+v, err=%v", entries, err)
 	}
 
@@ -488,11 +510,14 @@ func TestLivePreferenceBindingsAndSmokeRenderAll11Pages(t *testing.T) {
 		t.Fatalf("expected KeyShowRemainingTime to become true after switch click")
 	}
 
-	// Network page: verify yt-dlp managed-by-plugin warning banner renders
+	// Networking preferences live in Advanced (via legacy PageNetwork redirect) and are independent of the optional resolver.
 	w.SelectPage(PageNetwork)
 	tt.Frame()
-	if !tt.HasText("Managed by Plugin") {
-		t.Fatalf("expected Network page to show Managed by Plugin badge, texts=%v", tt.Texts())
+	if got := w.selectedPage.Peek(); got != PageAdvanced {
+		t.Fatalf("SelectPage(PageNetwork) selected %q, want %q", got, PageAdvanced)
+	}
+	if tt.HasText("yt-dlp") || tt.HasText("Managed by Plugin") {
+		t.Fatalf("unexpected resolver controls on Advanced page, texts=%v", tt.Texts())
 	}
 
 	// Smoke render every single remaining page (including legacy PageKeyBindings alias -> PageControl)
@@ -638,15 +663,15 @@ func TestSidebarFlatWithoutSecondarySubmenus(t *testing.T) {
 
 	wantCategories := []string{
 		"General",
-		"Media & Sync",
+		"Library",
 		"Playback", "Video", "Audio", "Subtitles", "Controls & Shortcuts",
-		"Storage", "Associations", "Network",
-		"AI Assistant", "Plugins", "Advanced",
+		"Storage", "Associations",
+		"AI Assistant", "Plugins", "Advanced", "About",
 	}
 	wantGroups := []string{"Playback", "System & Files", "Extensions & Tools"}
 
 	// Verify across every single page that the left sidebar rail (x < 224) renders
-	// ONLY the 13 top-level categories in 3 static groups (with General and Media & Sync ungrouped at top)
+	// ONLY the 12 top-level categories in 3 static groups (with General and Library ungrouped at top)
 	// and zero secondary sub-section items.
 	for _, page := range w.Pages() {
 		w.SelectPage(page.ID)
@@ -730,7 +755,7 @@ func TestKubaiIconsAndLightDarkThemes(t *testing.T) {
 	}
 	w := New(SettingsDeps{
 		Config: cfg,
-		YTDLP:  &subtitle.YTDLPManager{ManagedByPlugin: true},
+
 		Extras: &stubExtras{PlatformExtras: platform.NewPlatformExtras(), liveText: true, forceTouch: true},
 	})
 
@@ -794,7 +819,6 @@ func TestKubaiIconsAndLightDarkThemes(t *testing.T) {
 				PageStorage:      true,
 				PageAssociations: true,
 				PageKeyBindings:  true,
-				PageNetwork:      true,
 				PageAdvanced:     true,
 			}
 			for _, p := range w.Pages() {
@@ -818,7 +842,7 @@ func TestKubaiIconsAndLightDarkThemes(t *testing.T) {
 				}
 			}
 
-			// Verify theme switching via SegmentedRow on General page (Appearance & Language)
+			// Verify theme switching via SelectRow on General page (Appearance & Language)
 			w.SelectPage(PageGeneral)
 			tt.Frame()
 			targetLabel := "Light"
@@ -827,8 +851,12 @@ func TestKubaiIconsAndLightDarkThemes(t *testing.T) {
 				targetLabel = "Dark"
 				wantTheme = config.ThemeDark
 			}
+			if err := tt.Click("Theme"); err != nil {
+				t.Fatalf("[%s] open Theme select: %v", tc.name, err)
+			}
+			tt.Frame()
 			if err := tt.Click(targetLabel); err != nil {
-				t.Fatalf("[%s] click Theme segment %q: %v", tc.name, targetLabel, err)
+				t.Fatalf("[%s] click Theme option %q: %v", tc.name, targetLabel, err)
 			}
 			tt.Frame()
 			if got := config.Theme(cfg.Int(config.KeyThemeMaterial)); got != wantTheme {
@@ -900,7 +928,7 @@ func TestSettingsPixelAlignment(t *testing.T) {
 	}
 	w := New(SettingsDeps{
 		Config: cfg,
-		YTDLP:  &subtitle.YTDLPManager{ManagedByPlugin: true},
+
 		Extras: &stubExtras{PlatformExtras: platform.NewPlatformExtras(), liveText: true, forceTouch: true},
 	})
 
@@ -968,14 +996,14 @@ func TestSettingsPixelAlignment(t *testing.T) {
 				}
 				assertDIPNear(t, "sidebarGroup("+g+").Left", grpRect.X, wantIconBoxX, tol)
 			}
-			// Standalone General and Media & Sync sit above the first named group header ("Playback") with breathing room.
-			msPillInfoTop, okMS := tt.AccessByRole(ui.RoleButton, "Media & Sync")
+			// Standalone General and Library sit above the first named group header ("Playback") with breathing room.
+			msPillInfoTop, okMS := tt.AccessByRole(ui.RoleButton, "Library")
 			pbGrpTop, okPB := tt.Find("Sidebar Group Label Playback")
 			if !okMS || !okPB {
-				t.Fatal("missing Media & Sync pill or Playback group header")
+				t.Fatal("missing Library pill or Playback group header")
 			}
 			if gap := pbGrpTop.Y - (msPillInfoTop.UnclippedBounds.Y + msPillInfoTop.UnclippedBounds.H); gap < 10 {
-				t.Errorf("breathing room between Media & Sync pill and Playback group header = %.2f DIP, want >= 10 DIP", gap)
+				t.Errorf("breathing room between Library pill and Playback group header = %.2f DIP, want >= 10 DIP", gap)
 			}
 			for _, page := range w.Pages() {
 				pillInfo, ok := tt.AccessByRole(ui.RoleButton, page.Title)
@@ -1039,7 +1067,6 @@ func TestSettingsPixelAlignment(t *testing.T) {
 				"Theme",
 				"Edge-to-edge video",
 				"Disable UI animations",
-				"When BeePlayer launches",
 				"Allow multiple player windows",
 				"Quit after all windows are closed",
 			} {
@@ -1154,30 +1181,24 @@ func TestSettingsPixelAlignment(t *testing.T) {
 				assertDIPNear(t, "hairline("+rowTitle+").Right", hlRect.X+hlRect.W, 960-settingsContentPadX-1-settingsCardPadX, tol)
 			}
 
-			// ExpandableSection children and their inset hairlines must also align at 48px (0px delta) on Playback.
+			// ExpandableSection now opens its child settings in a responsive ModalDialog/Drawer.
 			w.SelectPage(PagePlayback)
 			tt.Frame()
 			if _, ok := scrollUntilVisible(tt, "When media is opened", 10); !ok {
 				t.Fatal("When media is opened not found on Playback")
 			}
 			if err := tt.Click("When media is opened"); err != nil {
-				t.Fatalf("expand When media is opened: %v", err)
+				t.Fatalf("open When media is opened modal: %v", err)
 			}
 			tt.Frame()
-			expChildRect, ok := tt.Find("Row Text Pause when media is opened")
-			if !ok {
-				t.Fatal("expanded child 'Pause when media is opened' not found")
+			if _, ok := tt.Find("Row Text Pause when media is opened"); !ok {
+				t.Fatal("modal child 'Pause when media is opened' not found")
 			}
-			assertDIPNear(t, "expandedChild.Left", expChildRect.X, wantTitleX, 0.01)
-			expHairlineRect, ok := tt.Find("Hairline before Pause when media is opened")
-			if !ok {
-				t.Fatal("Hairline before Pause when media is opened not found")
+			if err := tt.Click("Close"); err != nil {
+				t.Fatalf("close When media is opened modal: %v", err)
 			}
-			assertDIPNear(t, "expandedHairline.Left", expHairlineRect.X, wantTitleX, 0.01)
-			// Collapse back for next subtest.
-			if err := tt.Click("When media is opened"); err != nil {
-				t.Fatalf("collapse When media is opened: %v", err)
-			}
+			tt.Frame()
+			tt.Advance(200 * time.Millisecond)
 			tt.Frame()
 			w.SelectPage(PageGeneral)
 			tt.Frame()
@@ -1243,15 +1264,9 @@ func TestSettingsPixelAlignment(t *testing.T) {
 						assertDIPNear(t, p.ID+".card0.Left", c0.X, wantContentLeft, tol)
 						assertDIPNear(t, p.ID+".card0.Right", c0.X+c0.W, 960-settingsContentPadX, tol)
 					} else if p.ID == PagePlugin {
-						sh, ok := tt.Find("Installed Plugins")
+						c0, ok := tt.Find("Plugins Browser Content")
 						if !ok {
-							t.Fatalf("page %q missing Installed Plugins section header", p.ID)
-						}
-						assertDIPNear(t, p.ID+".section(Installed Plugins).Left", sh.X, wantInnerRailLeft, 0.01)
-						assertDIPNear(t, p.ID+".pageTitleVsSection(Installed Plugins)", pt.X, sh.X, 0.01)
-						c0, ok := tt.Find("Installed Plugins Card")
-						if !ok {
-							t.Fatalf("page %q missing Installed Plugins Card", p.ID)
+							t.Fatalf("page %q missing Plugins Browser Content", p.ID)
 						}
 						assertDIPNear(t, p.ID+".card0.Left", c0.X, wantContentLeft, tol)
 						assertDIPNear(t, p.ID+".card0.Right", c0.X+c0.W, 960-settingsContentPadX, tol)
@@ -1259,7 +1274,8 @@ func TestSettingsPixelAlignment(t *testing.T) {
 				}
 			}
 
-			// Audit Audio page WithNested ("Set initial volume" -> "Initial volume" + hairline).
+			// Audit Audio page WithNestedWhen ("Set initial volume" -> "Initial volume" + hairline).
+			_ = cfg.Set(config.KeyEnableInitialVolume, true)
 			w.SelectPage(PageAudio)
 			tt.Frame()
 			initVolParent, ok := tt.Find("Row Text Set initial volume")
@@ -1327,12 +1343,10 @@ func TestSettingsPixelAlignment(t *testing.T) {
 			}{
 				{PageLibrary, "Scanning & Sources", "0", "Library overview"},
 				{PageLibrary, "Offline Downloads", "0", "Download directory"},
-				{PageLibrary, "Cloud Sync", "0", "Enable cloud sync"},
 				{PagePlayback, "Window & Speed", "0", "Initial window size & position"},
 				{PageKeyBindings, "Configuration", "0", "Profiles & Shortcuts"},
 				{PageStorage, "Clear Cache", "0", "Artwork & poster cache"},
 				{PageAssociations, "File Extensions", "0", "Associated formats"},
-				{PageAdvanced, "Master Toggle", "0", "Enable advanced settings"},
 			} {
 				w.SelectPage(check.pageID)
 				tt.Frame()
@@ -1468,7 +1482,7 @@ func TestUtilitiesRedirectToAdvanced(t *testing.T) {
 	tt.Frame()
 
 	wantCardLeft := settingsSidebarWidth + settingsContentPadX
-	wantTextRailX := wantCardLeft + settingsCardBorderWidth + settingsCardIconInset
+	wantTextRailX := wantCardLeft + settingsCardBorderWidth + settingsCardPadX
 	wantBtnRight := winW - settingsContentPadX - settingsCardBorderWidth - settingsCardPadX
 
 	// 1. Redundant Default Application / File Associations jump button is removed.
@@ -1476,8 +1490,16 @@ func TestUtilitiesRedirectToAdvanced(t *testing.T) {
 		t.Fatal("redundant File Associations Manage… button should not appear on Advanced page")
 	}
 
+	// 1.5. Proxy & Connection section merged into PageAdvanced: always enabled even when KeyEnableAdvancedSettings == false.
+	if _, ok := scrollUntilVisible(tt, "HTTP proxy", 24); !ok {
+		t.Fatal("HTTP proxy row not found on Advanced page")
+	}
+	if !tt.HasText("Local network direct connection") {
+		t.Fatal("LAN proxy bypass row not found on Advanced page")
+	}
+
 	// 2. Command Line Tool on PageAdvanced: always enabled even when KeyEnableAdvancedSettings == false.
-	if _, ok := scrollUntilVisible(tt, "Check Status", 24); !ok {
+	if _, ok := scrollUntilVisible(tt, "Check Status", 32); !ok {
 		t.Fatal("Check Status button not found on Advanced page")
 	}
 	cliText, ok := tt.Find("Row Text beeplayer-cli helper")
@@ -1496,18 +1518,15 @@ func TestUtilitiesRedirectToAdvanced(t *testing.T) {
 		t.Fatalf("click Check Status while KeyEnableAdvancedSettings=false: %v", err)
 	}
 	tt.Frame()
-	if _, ok := scrollUntilVisible(tt, "Dismiss Status", 12); !ok {
-		t.Fatalf("expected status banner after Check Status, texts=%v", tt.Texts())
-	}
 	if !tt.HasText("CLI status:") {
-		t.Fatalf("expected CLI status text in banner, texts=%v", tt.Texts())
+		t.Fatalf("expected CLI status text in unified toast, texts=%v", tt.Texts())
 	}
-	if err := tt.Click("Dismiss Status"); err != nil {
-		t.Fatalf("click Dismiss Status: %v", err)
+	if err := tt.Click("Dismiss"); err != nil {
+		t.Fatalf("click Dismiss toast: %v", err)
 	}
 	tt.Frame()
 	if tt.HasText("CLI status:") {
-		t.Fatalf("expected status banner to be dismissed")
+		t.Fatalf("expected status toast to be dismissed")
 	}
 
 	// 3. Reset Preferences on PageAdvanced: always enabled even when KeyEnableAdvancedSettings == false.
@@ -1586,7 +1605,7 @@ func TestSettingsLiveLocaleSwitchingAndLanguageSelector(t *testing.T) {
 			}
 		}
 		for _, page := range []struct{ id, titleKey string }{
-			{PageLibrary, "settings.library.mergedTitle"},
+			{PageLibrary, "settings.library.title"},
 			{PageControl, "settings.control.mergedTitle"},
 			{PageAssociations, "settings.associations.title"},
 			{PageStorage, "settings.storage.title"},
@@ -1621,7 +1640,7 @@ func TestSettingsLiveLocaleSwitchingAndLanguageSelector(t *testing.T) {
 				}
 			}
 		}
-		for _, key := range []string{"settings.storage.sec.defaultFolders", "settings.storage.defaultOpenDesc", "common.choose"} {
+		for _, key := range []string{"settings.storage.sec.defaultFolders", "settings.storage.defaultOpen", "common.default"} {
 			if label := i18n.In(tc.locale, key); !tt.HasText(label) {
 				t.Errorf("locale %s: missing Storage label %q", tc.locale, label)
 			}
@@ -1679,13 +1698,12 @@ func TestOpeningSettingsDoesNotPersistUntouchedDefaults(t *testing.T) {
 	tt := ui.NewTester(w.View(), 960, 820)
 	t.Cleanup(tt.Close)
 
-	for _, page := range []string{PageGeneral, PageLibrary, PagePlayback, PageVideo, PageAudio, PageSubtitles, PageControl, PageNetwork, PageAdvanced} {
+	for _, page := range []string{PageGeneral, PageLibrary, PagePlayback, PageVideo, PageAudio, PageSubtitles, PageControl, PageAdvanced} {
 		w.SelectPage(page)
 		tt.Frame()
 	}
 
 	for _, key := range []config.Key{
-		config.KeyActionAfterLaunch,
 		config.KeySingleClickAction,
 		config.KeyDoubleClickAction,
 		config.KeyRightClickAction,
@@ -1742,4 +1760,177 @@ func TestSettingsWindowsCustomWindowControls(t *testing.T) {
 		t.Fatal("expected custom Close Window button in compact Settings Level 2")
 	}
 	assertReactiveClean(t, ttCompact)
+}
+
+func TestEmbeddedCustomRowsMatchGeneralStyle(t *testing.T) {
+	for _, mode := range []struct {
+		name    string
+		compact bool
+	}{
+		{name: "wide"},
+		{name: "compact", compact: true},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			w := newResponsiveTestWindow(t)
+			cfg := w.deps.Config
+			sec := &Section{
+				ID: "test:embedded-row-style",
+				Items: []*Item{
+					SwitchRow(cfg, config.KeyAlwaysOpenInNewWindow, "General switch", "").WithIcon("windows-multi"),
+					CustomRow("Custom control", "", nil).WithIcon("code"),
+					ExpandableSection("Disclosure", "", false, nil).WithIcon("layers"),
+				},
+			}
+			tt := ui.NewTester(func() {
+				w.renderSectionWithMode(sec, func() kubaiColors { return kubaiLightColors }, func() bool { return mode.compact }, true)
+			}, 360, 320)
+			t.Cleanup(tt.Close)
+			tt.Frame()
+
+			find := func(label string) ui.Rect {
+				t.Helper()
+				rect, ok := tt.Find(label)
+				if !ok {
+					t.Fatalf("missing %q", label)
+				}
+				return rect
+			}
+			generalTitle := find("Row Text General switch")
+			generalIcon := find("Row Icon General switch")
+			for _, title := range []string{"Custom control", "Disclosure"} {
+				assertDIPNear(t, title+" title", find("Row Text "+title).X, generalTitle.X, 0.01)
+				assertDIPNear(t, title+" divider", find("Hairline before "+title).X, generalTitle.X, 0.01)
+				icon := find("Row Icon " + title)
+				assertDIPNear(t, title+" icon left", icon.X, generalIcon.X, 0.01)
+				assertDIPNear(t, title+" icon width", icon.W, generalIcon.W, 0.01)
+				assertDIPNear(t, title+" icon height", icon.H, generalIcon.H, 0.01)
+			}
+		})
+	}
+}
+
+func TestSettingsWideCenteredMaxWidthColumn(t *testing.T) {
+	const (
+		winW = float32(1440)
+		winH = float32(900)
+		tol  = float32(1.0)
+	)
+	paneW := winW - settingsSidebarWidth
+	wantColLeft := settingsSidebarWidth + (paneW-settingsContentMaxWidth)/2
+
+	t.Run("embedded_centered_and_aligned", func(t *testing.T) {
+		cfg, err := config.OpenStore("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := New(SettingsDeps{Config: cfg})
+		w.goos = "darwin"
+		tt := ui.NewTester(w.EmbeddedView(), winW, winH)
+		t.Cleanup(tt.Close)
+		tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78, Bottom: 30, ControlsLeft: 20})
+		tt.Frame()
+
+		header, ok := tt.Find("Settings Header")
+		if !ok {
+			t.Fatal("missing Settings Header")
+		}
+		assertDIPNear(t, "embedded header.W", header.W, paneW, tol)
+
+		title, ok := tt.Find("Settings Page Title")
+		if !ok {
+			t.Fatal("missing Settings Page Title")
+		}
+		secHeader, ok := tt.Find("Appearance & Language")
+		if !ok {
+			t.Fatal("missing Appearance & Language section header")
+		}
+		card0, ok := tt.Find("Settings Card " + sectionID(PageGeneral, "Appearance & Language") + " 0")
+		if !ok {
+			t.Fatal("missing Appearance & Language card 0")
+		}
+		assertDIPNear(t, "embedded card0.W", card0.W, settingsContentMaxWidth, tol)
+		assertDIPNear(t, "embedded card0.Left", card0.X, wantColLeft, tol)
+		assertDIPNear(t, "embedded title.Left", title.X, wantColLeft, tol)
+		assertDIPNear(t, "embedded secHeader.Left", secHeader.X, wantColLeft, tol)
+
+		// Search results card shares the same centered max-width column.
+		w.searchQuery.Set("language")
+		tt.Frame()
+		resCard, ok := tt.Find("Settings Search Results Card")
+		if !ok {
+			t.Fatal("missing Settings Search Results Card")
+		}
+		assertDIPNear(t, "embedded searchCard.W", resCard.W, settingsContentMaxWidth, tol)
+		assertDIPNear(t, "embedded searchCard.Left", resCard.X, wantColLeft, tol)
+		w.searchQuery.Set("")
+		tt.Frame()
+
+		// Plugins page stays full-width for its multi-column store/installed grid.
+		w.SelectPage(PagePlugin)
+		tt.Frame()
+		pluginTitle, ok := tt.Find("Settings Page Title")
+		if !ok {
+			t.Fatal("missing Plugins Settings Page Title")
+		}
+		assertDIPNear(t, "embedded plugins title.Left", pluginTitle.X, settingsSidebarWidth+settingsContentPadX, tol)
+		assertReactiveClean(t, tt)
+	})
+
+	t.Run("standalone_centered_and_aligned", func(t *testing.T) {
+		cfg, err := config.OpenStore("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := New(SettingsDeps{Config: cfg})
+		w.goos = "darwin"
+		tt := ui.NewTester(w.View(), winW, winH)
+		t.Cleanup(tt.Close)
+		tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78, Bottom: 30, ControlsLeft: 20})
+		tt.Frame()
+
+		title, ok := tt.Find("Settings Page Title")
+		if !ok {
+			t.Fatal("missing Settings Page Title")
+		}
+		card0, ok := tt.Find("Settings Card " + sectionID(PageGeneral, "Appearance & Language") + " 0")
+		if !ok {
+			t.Fatal("missing Appearance & Language card 0")
+		}
+		assertDIPNear(t, "standalone card0.W", card0.W, settingsContentMaxWidth, tol)
+		assertDIPNear(t, "standalone card0.Left", card0.X, wantColLeft, tol)
+		assertDIPNear(t, "standalone title.Left", title.X, wantColLeft+settingsCardInnerRailX, tol)
+		assertReactiveClean(t, tt)
+	})
+
+	t.Run("windows_embedded_controls_stay_pinned_right", func(t *testing.T) {
+		cfg, err := config.OpenStore("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := New(SettingsDeps{Config: cfg})
+		w.goos = "windows"
+		tt := ui.NewTester(w.EmbeddedView(), winW, winH)
+		t.Cleanup(tt.Close)
+		tt.SetTitleBar(ui.TitleBar{})
+		tt.Frame()
+
+		title, ok := tt.Find("Settings Page Title")
+		if !ok {
+			t.Fatal("missing Settings Page Title")
+		}
+		card0, ok := tt.Find("Settings Card " + sectionID(PageGeneral, "Appearance & Language") + " 0")
+		if !ok {
+			t.Fatal("missing Appearance & Language card 0")
+		}
+		closeBtn, ok := tt.Find("Close Window")
+		if !ok {
+			t.Fatal("missing Close Window")
+		}
+		assertDIPNear(t, "win card0.W", card0.W, settingsContentMaxWidth, tol)
+		assertDIPNear(t, "win card0.Left", card0.X, wantColLeft, tol)
+		assertDIPNear(t, "win title.Left", title.X, wantColLeft, tol)
+		assertDIPNear(t, "win close.Right", closeBtn.X+closeBtn.W, winW-studio.CustomHeaderRightPad, tol)
+		assertDIPNear(t, "win close.CenterY", closeBtn.Y+closeBtn.H/2, 40, tol)
+		assertReactiveClean(t, tt)
+	})
 }

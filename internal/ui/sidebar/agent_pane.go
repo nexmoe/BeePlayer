@@ -197,7 +197,7 @@ type agentShellState struct {
 	svc            *agent.Service
 	unsubEvents    func()
 	unbindMedia    func()
-	boundURL       string
+	boundMediaKey  string
 
 	// Core reactive state.
 	configured     *ui.Signal[bool]
@@ -284,15 +284,15 @@ type agentShellState struct {
 }
 
 func newAgentShellState(ctrl *Controller) *agentShellState {
-	initURL := ""
+	initKey := ""
 	if ctrl != nil {
-		initURL = ctrl.snap.Peek().CurrentURL
+		initKey = agent.MediaKeyForSnapshot(ctrl.snap.Peek())
 	}
 	return &agentShellState{
 		ctrl:                    ctrl,
 		configured:              ui.NewSignal(false),
 		initErr:                 ui.NewSignal(""),
-		mediaKey:                ui.NewSignal(agent.MediaKeyForURL(initURL)),
+		mediaKey:                ui.NewSignal(initKey),
 		activeTabKey:            ui.NewSignal(agentOverviewTabKey),
 		activeThreadID:          ui.NewSignal(""),
 		tabsRev:                 ui.NewSignal[uint64](0),
@@ -498,13 +498,18 @@ func (a *agentShellState) attachService(svc *agent.Service) {
 		oldUnsub()
 	}
 
-	url := ""
+	key := ""
 	if a.ctrl != nil {
-		url = a.ctrl.snap.Peek().CurrentURL
+		key = agent.MediaKeyForSnapshot(a.ctrl.snap.Peek())
 	}
-	a.bindMediaForURL(svc, url)
+	a.ctrl.dispatch(func() {
+		if a.mediaKey.Peek() != key {
+			a.mediaKey.Set(key)
+		}
+	})
+	a.bindMediaForKey(svc, key)
 	a.refreshMetadataSync(svc)
-	a.reloadMediaThreadsSync(svc, agent.MediaKeyForURL(url))
+	a.reloadMediaThreadsSync(svc, key)
 	if !a.hasEnabledProvider() {
 		a.syncLocalCLIsAsync(false)
 	}
@@ -526,7 +531,7 @@ func (a *agentShellState) close() {
 	}
 }
 
-func (a *agentShellState) bindMediaForURL(svc *agent.Service, mediaURL string) {
+func (a *agentShellState) bindMediaForKey(svc *agent.Service, mediaKey string) {
 	if svc == nil {
 		return
 	}
@@ -545,15 +550,14 @@ func (a *agentShellState) bindMediaForURL(svc *agent.Service, mediaURL string) {
 	a.mu.Lock()
 	oldUnbind := a.unbindMedia
 	a.unbindMedia = unbind
-	a.boundURL = mediaURL
+	a.boundMediaKey = mediaKey
 	a.mu.Unlock()
 	if oldUnbind != nil {
 		oldUnbind()
 	}
 }
 
-func (a *agentShellState) onMediaURLChanged(mediaURL string) {
-	key := agent.MediaKeyForURL(mediaURL)
+func (a *agentShellState) onMediaKeyChanged(key string) {
 	if a.mediaKey.Peek() != key {
 		a.mediaKey.Set(key)
 		a.clearComposerError()
@@ -564,10 +568,10 @@ func (a *agentShellState) onMediaURLChanged(mediaURL string) {
 		return
 	}
 	a.mu.RLock()
-	same := a.boundURL == mediaURL
+	same := a.boundMediaKey == key
 	a.mu.RUnlock()
 	if !same {
-		a.bindMediaForURL(svc, mediaURL)
+		a.bindMediaForKey(svc, key)
 		a.reloadMediaThreadsSync(svc, key)
 	}
 }
@@ -986,6 +990,24 @@ func (a *agentShellState) reloadMediaThreadsSync(svc *agent.Service, mediaKey st
 	a.mu.Unlock()
 
 	a.ctrl.dispatch(func() {
+		if curTab := a.activeTabKey.Peek(); strings.HasPrefix(curTab, "agent:chat:") {
+			tid := strings.TrimPrefix(curTab, "agent:chat:")
+			a.mu.RLock()
+			_, belongs := a.threadToTab[tid]
+			var fallbackChatID string
+			if !belongs && len(a.openChats) > 0 {
+				fallbackChatID = a.openChats[0].ID
+			}
+			a.mu.RUnlock()
+			if !belongs {
+				if fallbackChatID != "" {
+					a.activeTabKey.Set(agentChatTabKey(fallbackChatID))
+				} else {
+					a.activeTabKey.Set(agentOverviewTabKey)
+				}
+				a.activeThreadID.Set("")
+			}
+		}
 		a.tabsRev.Update(func(v uint64) uint64 { return v + 1 })
 		a.historyRev.Update(func(v uint64) uint64 { return v + 1 })
 		// Re-bind the active tab's thread for the new media if we're currently viewing Agent.

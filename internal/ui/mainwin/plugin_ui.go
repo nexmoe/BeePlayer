@@ -537,9 +537,7 @@ func renderPluginBadgePill(text string, accent s.Color) {
 			s.NoShrink(true),
 			s.Align(s.Center),
 			s.Justify(s.Center),
-			s.Background(accent.Alpha(0.22)),
-			s.BorderWidth(1),
-			s.BorderColor(accent.Alpha(0.42)),
+			s.Background(accent.Alpha(0.24)),
 		)).
 		Children(func() {
 			ui.Text(text).Style(s.Of(
@@ -914,8 +912,16 @@ func (w *MainWindow) renderOSCBarResolved(stageSize ui.Reader[ui.Size], renderBu
 		ui.Column().
 			Label("Plugin Bottom Playback Controls").
 			IgnoreInput(func() bool { return !w.shouldShowFadeableControls() }).
-			OnHover(w.setControlsHovered).
+			OnHover(func(in bool) {
+				if w.isTouchGestureEnabled() || w.isMobileChromePeek() {
+					return
+				}
+				w.setControlsHovered(in)
+			}).
 			OnPointerMove(func(_, _ float32) {
+				if w.isTouchGestureEnabled() || w.isMobileChromePeek() {
+					return
+				}
 				if !w.cropActiveSig.Peek() {
 					w.FadeInControls()
 				}

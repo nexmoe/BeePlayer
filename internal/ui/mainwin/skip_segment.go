@@ -7,6 +7,8 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
+	"github.com/nexmoe/BeePlayer/internal/ui/components"
+	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
 
@@ -50,12 +52,16 @@ func (w *MainWindow) skipSegmentBottomInset() float32 {
 	return skipSegmentBottomHiddenOSC
 }
 
-func (w *MainWindow) renderSkipSegmentPill(stageSize ui.Reader[ui.Size]) {
+func (w *MainWindow) renderSkipSegmentPill(stageSize ui.Reader[ui.Size], foldMetrics ui.Reader[TabletopFoldMetrics]) {
 	safeArea := ui.Current().SafeArea()
-	rightInsetFor := func(stageW float32, safe ui.Insets) float32 {
+	rightInsetFor := func(stageW, stageH float32, safe ui.Insets) float32 {
 		if w.isBigScreen() {
 			ovX, _ := ComputeTVOverscanPadding(stageW, 0)
 			return ovX
+		}
+		if w.isMobileChrome() {
+			_, right, _, _ := ComputeMobilePlayerOuterInsets(stageW, stageH, safe)
+			return right
 		}
 		base := skipSegmentRightInset
 		if stageW > 0 && stageW < cinemaOSCMediumBreakpoint {
@@ -76,8 +82,14 @@ func (w *MainWindow) renderSkipSegmentPill(stageSize ui.Reader[ui.Size]) {
 					sz := stageSize.Get()
 					stageW, stageH = sz.Width, sz.Height
 				}
-				rightInset := rightInsetFor(stageW, safe)
-				bottomInset := w.skipSegmentBottomInset() + max(float32(0), safe.Bottom)
+				rightInset := rightInsetFor(stageW, stageH, safe)
+				var bottomInset float32
+				if foldMetrics != nil && foldMetrics.Get().Active {
+					// Float cleanly in the bottom-right corner of the upper video pane above the fold crease.
+					bottomInset = foldMetrics.Get().BottomReserve + 16
+				} else {
+					bottomInset = w.skipSegmentBottomInset() + max(float32(0), safe.Bottom)
+				}
 				if w.isBigScreen() {
 					_, ovY := ComputeTVOverscanPadding(stageW, stageH)
 					bottomInset = max(bottomInset, ovY)
@@ -94,44 +106,49 @@ func (w *MainWindow) renderSkipSegmentPill(stageSize ui.Reader[ui.Size]) {
 					Label("Skip Segment Pill").
 					Style(
 						s.Radius(999),
-						s.BorderWidth(1),
 						s.Align(s.Center),
 						s.Justify(s.Center),
 						s.Overflow(s.Clip),
-						s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(0, 0, 0, 0.40)}),
 						s.Enter(s.Opacity(0), s.Y(6)),
 						s.Exit(s.Opacity(0), s.Y(6)),
 						s.Dynamic(func() s.Attr {
-							dim := w.hdrSurfaceDimFactor()
 							tv := w.isBigScreen()
 							pillH := float32(36)
 							padRight := float32(3)
 							if tv {
-								pillH = 52
+								tk := studio.ResolveLayoutTokens(true, 0)
+								pillH = tk.Chrome.CTAHeight
 								padRight = 6
 							}
 							attrs := []s.Attr{
 								s.Height(pillH),
 								s.Padding(0, padRight, 0, 0),
-								s.Background(s.RGBA(14, 14, 18, 0.84*dim)),
-								s.BorderColor(s.RGBA(255, 255, 255, 0.20*dim)),
 							}
-							var stageW float32
+							var stageW, stageH float32
 							if stageSize != nil {
-								stageW = stageSize.Get().Width
+								sz := stageSize.Get()
+								stageW, stageH = sz.Width, sz.Height
 							}
 							if stageW > 0 {
-								ri := rightInsetFor(stageW, safeArea.Get())
+								ri := rightInsetFor(stageW, stageH, safeArea.Get())
 								attrs = append(attrs, s.MaxWidth(max(float32(120), stageW-2*ri)))
 							}
 							return s.Of(attrs...)
 						}),
 					)
+				components.ApplyCinemaGlassSurface(pill, components.CinemaSurfaceOptions{
+					Kind:           components.CinemaSurfaceControl,
+					Radius:         999,
+					UseLiquidGlass: w.useVideoGlass,
+					IOS:            w.isIOSPlatform,
+					DimFactor:      w.hdrSurfaceDimFactor,
+				})
 				if !w.disableAnimSig.Peek() {
 					pill.Style(ui.Animate(hdrBadgeTransition))
 				}
 				pill.Children(func() {
 					ui.ButtonBase().
+						FocusRing(false).
 						Label("Skip Active Segment").
 						OnClick(func() {
 							if w.core != nil {
@@ -149,13 +166,15 @@ func (w *MainWindow) renderSkipSegmentPill(stageSize ui.Reader[ui.Size]) {
 							s.Pressed(s.Background(s.RGBA(255, 255, 255, 0.18))),
 							s.Dynamic(func() s.Attr {
 								if w.isBigScreen() {
-									return s.Of(s.Height(50), s.Padding(0, 18, 0, 20), s.Gap(10), w.tvFocusRingStyle())
+									tk := studio.ResolveLayoutTokens(true, 0)
+									return s.Of(s.Height(tk.Chrome.CTAHeight-2), s.Padding(0, 20, 0, 22), s.Gap(10), w.tvFocusRingStyle())
 								}
 								return s.Of(s.Height(34), s.Padding(0, 12, 0, 14), s.Gap(6))
 							}),
 						).
 						Children(func() {
 							ui.Show(w.isBigScreen, func() {
+								tk := studio.ResolveLayoutTokens(true, 0)
 								ui.Box().PassThrough(true).Style(
 									s.Padding(2, 8),
 									s.Radius(6),
@@ -164,7 +183,7 @@ func (w *MainWindow) renderSkipSegmentPill(stageSize ui.Reader[ui.Size]) {
 									ui.Text(func() string {
 										return confirmGlyphLabel(w.bigScreen.inputDeviceSig.Get())
 									}).PassThrough(true).Style(
-										s.FontSize(14),
+										s.FontSize(tk.Type.Badge),
 										s.FontWeight(s.Bold),
 										s.TextColor(s.RGBA(255, 255, 255, 0.96)),
 									)
@@ -188,7 +207,7 @@ func (w *MainWindow) renderSkipSegmentPill(stageSize ui.Reader[ui.Size]) {
 										dim := w.hdrSurfaceDimFactor()
 										fs := float32(12.5)
 										if w.isBigScreen() {
-											fs = 18.5
+											fs = studio.ResolveLayoutTokens(true, 0).Type.Control
 										}
 										return s.Of(
 											s.FontSize(fs),
@@ -205,7 +224,7 @@ func (w *MainWindow) renderSkipSegmentPill(stageSize ui.Reader[ui.Size]) {
 										dim := w.hdrSurfaceDimFactor()
 										sz := float32(13)
 										if w.isBigScreen() {
-											sz = 18
+											sz = 20
 										}
 										return s.Of(
 											s.Width(sz),
@@ -227,6 +246,7 @@ func (w *MainWindow) renderSkipSegmentPill(stageSize ui.Reader[ui.Size]) {
 						)
 
 					ui.ButtonBase().
+						FocusRing(false).
 						Label("Dismiss Skip Segment").
 						Tooltip(i18n.T("common.dismiss")).
 						OnClick(func() {
@@ -244,7 +264,7 @@ func (w *MainWindow) renderSkipSegmentPill(stageSize ui.Reader[ui.Size]) {
 							s.Pressed(s.Background(s.RGBA(255, 255, 255, 0.20))),
 							s.Dynamic(func() s.Attr {
 								if w.isBigScreen() {
-									return s.Of(s.Width(40), s.Height(40), s.Radius(20), w.tvFocusRingStyle())
+									return s.Of(s.Width(44), s.Height(44), s.Radius(22), w.tvFocusRingStyle())
 								}
 								return s.Of(s.Width(28), s.Height(28), s.Radius(14))
 							}),

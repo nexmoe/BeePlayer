@@ -465,6 +465,28 @@ private struct ContinueWatchingCardView: View {
                 )
                 .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
 
+                if let device = item.playingDeviceSummary {
+                    VStack {
+                        HStack {
+                            Spacer()
+                            HStack(spacing: 6) {
+                                Image(systemName: "play.fill")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(.white)
+                                Text("Playing · \(device)")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(CinemaTheme.accent.opacity(0.92)))
+                        }
+                        Spacer()
+                    }
+                    .padding(14)
+                }
+
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         if let ep = item.episodeCode {

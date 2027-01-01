@@ -116,10 +116,38 @@ func TestPageAIRegistrationSearchAndLazyInjection(t *testing.T) {
 	}
 	if !platform.IsMobile() {
 		title := i18n.T("settings.ai.mcp.localServer")
+		configTitle := i18n.T("settings.ai.mcp.clientConfig")
+		configDesc := i18n.T("settings.ai.mcp.clientConfigDesc")
+		copyLabel := i18n.T("settings.ai.mcp.copyClientConfig")
+		checkConfigRow := func(width float32) {
+			t.Helper()
+			texts := tt.Texts()
+			for _, expected := range []string{configTitle, configDesc} {
+				count := 0
+				for _, text := range texts {
+					if text == expected {
+						count++
+					}
+				}
+				if count != 1 {
+					t.Fatalf("at %.0fpx, expected one %q, got %d", width, expected, count)
+				}
+			}
+			if box, ok := tt.Find(copyLabel); !ok || box.W <= 0 || box.X < 0 || box.X+box.W > width {
+				t.Fatalf("at %.0fpx, copy button should fit in the settings pane: %+v", width, box)
+			}
+		}
+		checkConfigRow(920)
+		tt.Resize(390, 940)
+		w.SelectPage(PageAI)
+		tt.Frame()
+		checkConfigRow(390)
+		tt.Resize(920, 680)
+		tt.Frame()
 		if !cfg.Bool(config.KeyMCPServerEnabled) {
 			t.Fatal("BeePlayer MCP should be enabled by default")
 		}
-		if err := tt.Click(i18n.T("settings.ai.mcp.copyClientConfig")); err != nil {
+		if err := tt.Click(copyLabel); err != nil {
 			t.Fatal(err)
 		}
 		var client struct {

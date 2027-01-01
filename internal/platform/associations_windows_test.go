@@ -149,3 +149,25 @@ func (reg fakeAssociationRegistry) deleteTree(path string) error {
 	}
 	return nil
 }
+
+func TestWindowsHomeRegistration(t *testing.T) {
+	t.Run("user keeps existing audio and folder actions when setting up video", func(t *testing.T) {
+		// Given the user registered an audio format and a folder verb earlier.
+		const exe = `C:\Program Files\BeePlayer\BeePlayer.exe`
+		reg := fakeAssociationRegistry{}
+		if err := registerWindowsAssociations(reg, exe, FileAssociationRequest{
+			Extensions: []string{"flac"}, FolderContextMenu: true, ShowPlayMenu: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// When the user sets up video from Home.
+		if err := registerWindowsFileTypes(reg, exe, FileAssociationRequest{Extensions: []string{"mp4"}}); err != nil {
+			t.Fatal(err)
+		}
+		// Then both types are available to choose and existing actions work as before.
+		if !maps.Equal(reg[windowsFileAssoc], map[string]string{".flac": "BeePlayer.flac", ".mp4": "BeePlayer.mp4"}) ||
+			reg[windowsClasses+`Directory\shell\BeePlayerPlay\command`][""] != `"`+exe+`" "%1\."` {
+			t.Fatalf("unexpected default app registration: %v", reg)
+		}
+	})
+}

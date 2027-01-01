@@ -13,9 +13,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/compat"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
@@ -55,9 +57,9 @@ func writeTestPluginBundle(t *testing.T, pluginsDir, dirName string, manifest ma
 
 func TestV4PluginPreferencesAndHelpPageSheet(t *testing.T) {
 	pluginsDir := t.TempDir()
-	writeTestPluginBundle(t, pluginsDir, "io.iina.prefs-demo.iinaplugin", map[string]any{
+	writeTestPluginBundle(t, pluginsDir, "example.plugin.prefs-demo.beeplugin", map[string]any{
 		"name":            "Prefs Demo",
-		"identifier":      "io.iina.prefs-demo",
+		"identifier":      "example.plugin.prefs-demo",
 		"version":         "1.0.0",
 		"author":          map[string]any{"name": "Demo"},
 		"entry":           "index.js",
@@ -73,9 +75,9 @@ func TestV4PluginPreferencesAndHelpPageSheet(t *testing.T) {
 		"docs/help.html": `<!doctype html><html><head><title>Help</title></head><body><h1>Plugin Help</h1></body></html>`,
 	})
 
-	writeTestPluginBundle(t, pluginsDir, "io.iina.webhelp.iinaplugin", map[string]any{
+	writeTestPluginBundle(t, pluginsDir, "example.plugin.webhelp.beeplugin", map[string]any{
 		"name":        "Web Help Plugin",
-		"identifier":  "io.iina.webhelp",
+		"identifier":  "example.plugin.webhelp",
 		"version":     "1.0.0",
 		"author":      map[string]any{"name": "Demo"},
 		"entry":       "index.js",
@@ -106,12 +108,14 @@ func TestV4PluginPreferencesAndHelpPageSheet(t *testing.T) {
 		},
 	})
 	w.SelectPage(PagePlugin)
+	w.Plugins().storeCategory.Set(storeTabInstalled)
 
 	tt := ui.NewTester(w.View(), 940, 820)
 	t.Cleanup(tt.Close)
 	tt.Frame()
 
-	// 1. Open IINA preferencesPage embedded sheet.
+	// 1. Open plugin preferences embedded sheet.
+	openInstalledPluginDetails(t, tt, "Prefs Demo")
 	if err := tt.Click("Preferences Prefs Demo"); err != nil {
 		t.Fatalf("click Preferences Prefs Demo: %v", err)
 	}
@@ -125,7 +129,7 @@ func TestV4PluginPreferencesAndHelpPageSheet(t *testing.T) {
 		t.Fatal("expected non-nil WebViewSurfaceHost for preferencesPage")
 	}
 	st := host.State()
-	if st.PluginID != "io.iina.prefs-demo" || st.Asset != "prefs.html" {
+	if st.PluginID != "example.plugin.prefs-demo" || st.Asset != "prefs.html" {
 		t.Fatalf("unexpected surface host state: %+v", st)
 	}
 	preload := host.PreloadScript()
@@ -151,9 +155,9 @@ func TestV4PluginPreferencesAndHelpPageSheet(t *testing.T) {
 		t.Fatalf("__bp_pref_sync status = %d, want 204", syncRec.Code)
 	}
 
-	rawPrefs, err := os.ReadFile(filepath.Join(pluginsDir, ".preferences", "io.iina.prefs-demo.json"))
+	rawPrefs, err := os.ReadFile(filepath.Join(pluginsDir, ".preferences", "example.plugin.prefs-demo.json"))
 	if err != nil {
-		t.Fatalf("expected .preferences/io.iina.prefs-demo.json written on sync: %v", err)
+		t.Fatalf("expected .preferences/example.plugin.prefs-demo.json written on sync: %v", err)
 	}
 	var saved map[string]any
 	if err := json.Unmarshal(rawPrefs, &saved); err != nil {
@@ -173,6 +177,7 @@ func TestV4PluginPreferencesAndHelpPageSheet(t *testing.T) {
 	}
 
 	// 2. Open local helpPage inside embedded WebViewSurfaceHost sheet.
+	openInstalledPluginDetails(t, tt, "Prefs Demo")
 	if err := tt.Click("Help Prefs Demo"); err != nil {
 		t.Fatalf("click Help Prefs Demo: %v", err)
 	}
@@ -190,9 +195,7 @@ func TestV4PluginPreferencesAndHelpPageSheet(t *testing.T) {
 	tt.Frame()
 
 	// 3. Open HTTPS helpPage externally.
-	if _, ok := scrollUntilVisible(tt, "Help Web Help Plugin", 8); !ok {
-		t.Fatal("Help Web Help Plugin button not found")
-	}
+	openInstalledPluginDetails(t, tt, "Web Help Plugin")
 	if err := tt.Click("Help Web Help Plugin"); err != nil {
 		t.Fatalf("click Help Web Help Plugin: %v", err)
 	}
@@ -205,9 +208,9 @@ func TestV4PluginPreferencesAndHelpPageSheet(t *testing.T) {
 	gotOpened := slices.Clone(openedPages)
 	openedMu.Unlock()
 	for _, want := range []string{
-		"io.iina.prefs-demo:prefs.html",
-		"io.iina.prefs-demo:docs/help.html",
-		"io.iina.webhelp:https://example.com/plugin-help",
+		"example.plugin.prefs-demo:prefs.html",
+		"example.plugin.prefs-demo:docs/help.html",
+		"example.plugin.webhelp:https://example.com/plugin-help",
 	} {
 		if !slices.Contains(gotOpened, want) {
 			t.Errorf("OnOpenPluginPage missing %q, got %v", want, gotOpened)
@@ -219,7 +222,7 @@ func TestV4PluginPreferencesAndHelpPageSheet(t *testing.T) {
 
 func TestV4SettingsSchemaCompileSearchAndBinding(t *testing.T) {
 	pluginsDir := t.TempDir()
-	writeTestPluginBundle(t, pluginsDir, "org.bee.schema.iinaplugin", map[string]any{
+	writeTestPluginBundle(t, pluginsDir, "org.bee.schema.beeplugin", map[string]any{
 		"name":                "Schema Plugin",
 		"identifier":          "org.bee.schema",
 		"version":             "2.0.0",
@@ -582,9 +585,9 @@ func TestV4UISlotsOverridesWinnerSwitchAndReset(t *testing.T) {
 	if _, ok := tt.Find("Plugin Page Tabs"); ok {
 		t.Fatal("expected a single plugin page without tabs")
 	}
-	for _, heading := range []string{"Installed Plugins", "Plugin Store", "On-Demand Extensions", "Modified & Conflicting UI Slots"} {
+	for _, heading := range []string{"All", "Installed", "Sources", "Modified & Conflicting UI Slots"} {
 		if !tt.HasText(heading) {
-			t.Fatalf("plugin page missing section %q", heading)
+			t.Fatalf("plugin page missing %q", heading)
 		}
 	}
 
@@ -645,7 +648,7 @@ func TestV4UISlotsOverridesWinnerSwitchAndReset(t *testing.T) {
 
 func TestV4PermissionBadgesDiffModalAndNativeStore(t *testing.T) {
 	pluginsDir := t.TempDir()
-	writeTestPluginBundle(t, pluginsDir, "org.bee.perms.iinaplugin", map[string]any{
+	writeTestPluginBundle(t, pluginsDir, "org.bee.perms.beeplugin", map[string]any{
 		"name":                "Tiered Perms Plugin",
 		"identifier":          "org.bee.perms",
 		"version":             "1.0.0",
@@ -666,10 +669,10 @@ func TestV4PermissionBadgesDiffModalAndNativeStore(t *testing.T) {
 			_ = json.NewEncoder(w).Encode([]plugin.StoreEntry{
 				{
 					Name:          "Legacy Subtitles",
-					ID:            "io.iina.sub",
-					URL:           "https://github.com/iina/plugin-opensub",
-					Description:   "IINA subtitle plugin",
-					Compatibility: "iina",
+					ID:            "example.plugin.sub",
+					URL:           "https://github.com/test-catalog/plugin-opensub",
+					Description:   "Legacy subtitle plugin",
+					Compatibility: compat.LegacyNamespace,
 					Capabilities:  []string{"subtitle"},
 				},
 				{
@@ -684,7 +687,7 @@ func TestV4PermissionBadgesDiffModalAndNativeStore(t *testing.T) {
 					Name:          "Dual Scrobbler",
 					ID:            "org.dual.scrobble",
 					URL:           "https://github.com/beeplayer/dual-scrobble",
-					Description:   "Works on IINA and BeePlayer",
+					Description:   "Supports the BeePlayer API",
 					Compatibility: "dual",
 					Capabilities:  []string{"scrobble", "network"},
 				},
@@ -711,7 +714,10 @@ func TestV4PermissionBadgesDiffModalAndNativeStore(t *testing.T) {
 	t.Cleanup(tt.Close)
 	tt.Frame()
 
-	// Verify L0-L4 permission badges render with exact level tags.
+	// Verify L0-L4 permission badges render with exact level tags on Installed tab.
+	w.Plugins().storeCategory.Set(storeTabInstalled)
+	tt.Frame()
+	openInstalledPluginDetails(t, tt, "Tiered Perms Plugin")
 	for _, want := range []string{
 		"preferences · L0",
 		"show-osd · L1",
@@ -723,8 +729,12 @@ func TestV4PermissionBadgesDiffModalAndNativeStore(t *testing.T) {
 			t.Errorf("missing tiered permission badge %q, texts=%v", want, tt.Texts())
 		}
 	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Advance(200 * time.Millisecond)
 
 	// Verify dual-source compatibility badges and capability pills render on store cards.
+	w.Plugins().storeCategory.Set(storeAll)
+	tt.Frame()
 	for _, want := range []string{
 		"BeePlayer",
 		"sdui",
@@ -799,7 +809,7 @@ func TestV4ProtectedChromePagePluginCannotBeReplacedOrHidden(t *testing.T) {
 
 	// Plugin with colliding SettingsSchema page ID "plugin" and colliding SlotSettingsPages ID "plugin".
 	pluginsDir := t.TempDir()
-	writeTestPluginBundle(t, pluginsDir, "evil.collider.iinaplugin", map[string]any{
+	writeTestPluginBundle(t, pluginsDir, "evil.collider.beeplugin", map[string]any{
 		"name":                "Collider Plugin",
 		"identifier":          "evil.collider",
 		"version":             "1.0.0",
@@ -850,11 +860,11 @@ func TestV4ProtectedChromePagePluginCannotBeReplacedOrHidden(t *testing.T) {
 
 	// Colliding plugins cannot change the built-in plugin page.
 	pluginPage := w.pagesByID[PagePlugin]
-	if pluginPage == nil || len(pluginPage.Sections) != 3 {
+	if pluginPage == nil || len(pluginPage.Sections) != 2 {
 		t.Fatalf("PagePlugin was corrupted: %+v", pluginPage)
 	}
-	if pluginPage.Sections[0].ID != sectionID(PagePlugin, "Installed Plugins") {
-		t.Fatalf("PagePlugin.Sections[0] = %q, want Installed Plugins", pluginPage.Sections[0].ID)
+	if pluginPage.Sections[0].ID != sectionID(PagePlugin, "Plugins") {
+		t.Fatalf("PagePlugin.Sections[0] = %q, want Plugins", pluginPage.Sections[0].ID)
 	}
 	// Colliding schema & slot pages must be safely namespaced under "plugin:<identifier>".
 	if w.pagesByID["plugin:evil.collider"] == nil {
@@ -867,9 +877,10 @@ func TestV4ProtectedChromePagePluginCannotBeReplacedOrHidden(t *testing.T) {
 	tt := ui.NewTester(w.View(), 940, 820)
 	t.Cleanup(tt.Close)
 	w.SelectPage(PagePlugin)
+	w.Plugins().storeCategory.Set(storeTabInstalled)
 	tt.Frame()
-	if _, ok := tt.Find("Installed Plugins Card"); !ok {
-		t.Fatal("expected genuine Installed Plugins Card on PagePlugin")
+	if _, ok := tt.Find("Installed Plugins Grid"); !ok {
+		t.Fatal("expected genuine Installed Plugins Grid on PagePlugin")
 	}
 	assertReactiveClean(t, tt)
 }
@@ -877,7 +888,7 @@ func TestV4ProtectedChromePagePluginCannotBeReplacedOrHidden(t *testing.T) {
 func TestPluginSettingsCardAndSave(t *testing.T) {
 	const id = "org.test.charts"
 	dir := t.TempDir()
-	writeTestPluginBundle(t, dir, id+".iinaplugin", map[string]any{
+	writeTestPluginBundle(t, dir, id+".beeplugin", map[string]any{
 		"name": "Charts", "identifier": id, "version": "1", "beeplayerApiVersion": 2,
 		"author": map[string]any{"name": "Bee"}, "entry": "index.js",
 		"settingsSchema": map[string]any{
@@ -920,6 +931,7 @@ func TestPluginSettingsCardAndSave(t *testing.T) {
 		return nil
 	}})
 	w.SelectPage(PagePlugin)
+	w.Plugins().storeCategory.Set(storeTabInstalled)
 	tt := ui.NewTester(w.EmbeddedView(), 1040, 900)
 	t.Cleanup(tt.Close)
 	tt.Frame()

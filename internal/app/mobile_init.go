@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo"
 	_ "github.com/egoist/mygo/plugins/backgroundaudio"
 	"github.com/egoist/mygo/ui/mobile"
+	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/logger"
 	"github.com/nexmoe/BeePlayer/internal/mobilebridge"
 	"github.com/nexmoe/BeePlayer/internal/platform"
@@ -19,6 +20,21 @@ import (
 func initMobilePlatform() {
 	// Keep iOS and Android visually unified using Cupertino look.
 	mobile.SetLook(mobile.Cupertino)
+}
+
+func initialMobileSystemBarStyle(cfg *config.Store, sysDark bool) mygo.BarStyle {
+	if cfg != nil {
+		switch config.Theme(cfg.Int(config.KeyThemeMaterial)) {
+		case config.ThemeLight:
+			return mygo.BarStyleDark
+		case config.ThemeDark:
+			return mygo.BarStyleLight
+		}
+	}
+	if sysDark {
+		return mygo.BarStyleLight
+	}
+	return mygo.BarStyleDark
 }
 
 func mobileAppDataDir() (string, error) {
@@ -39,6 +55,7 @@ func (a *Application) bindMobileLifecycle() func() {
 		if a.closing.Load() {
 			return
 		}
+		mygo.SystemBars.SetStyle(initialMobileSystemBarStyle(a.Config, mygo.Theme.IsDark()))
 		a.startGamepad()
 		a.watchTVPlayback()
 		offKey := mobilebridge.OnKey(a.handleMobileKey)
@@ -63,7 +80,6 @@ func (a *Application) bindMobileLifecycle() func() {
 			}
 		}()
 	})
-	mygo.SystemBars.SetStyle(mygo.BarStyleLight)
 	// KeepState is a convenience wrapper around this same single callback.
 	// Encode a bounded snapshot instead of serializing the whole Application.
 	mygo.App.OnSaveState(a.saveMobileSession)

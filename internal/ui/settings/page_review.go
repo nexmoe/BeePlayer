@@ -121,61 +121,70 @@ func reviewLogRules(cfg *config.Store) *Item {
 	for _, p := range []lut.LogProfile{lut.SLog3, lut.SLog2, lut.CLog2, lut.CLog3, lut.VLog, lut.FLog, lut.FLog2, lut.NLog, lut.DLog, lut.DLogM, lut.AppleLog, lut.ARRI_LogC3, lut.ARRI_LogC4, lut.RED_Log3G10} {
 		profiles = append(profiles, string(p))
 	}
-	item := CustomRow(title, "", func(rc *renderCtx) {
-		selected := ui.NewSignal(profiles[0])
-		rowStyle := []s.Attr{s.Width(s.Fill), s.Gap(8), s.Align(s.Center)}
-		if rc.isCompact() {
-			rowStyle = append(rowStyle, s.Wrap(true))
-		}
-		ui.Row().Style(rowStyle...).Children(func() {
-			sel := settingsSelect(rc, selected, profiles).Label(i18n.T("review.color.transfer"))
-			if rc.isCompact() {
-				sel.Style(s.MinWidth(120))
-			} else {
-				sel.Style(s.MinWidth(140))
+	return ModalEditRow(ModalEditRowOptions{
+		Title:       title,
+		PrefKey:     key,
+		DialogWidth: 480,
+		Keywords:    []string{"Log", "LUT"},
+		Summary: func() string {
+			n := len(cfg.ReviewAutoMatchRules())
+			if n == 0 {
+				return i18n.T("common.none")
 			}
-			ui.Dynamic(func() {
-				profile := lut.LogProfile(selected.Get())
-				path := bindPref(cfg, key, func() string { return cfg.ReviewAutoMatchRules()[profile] }, func(value string) {
-					rules := cfg.ReviewAutoMatchRules()
-					if value == "" {
-						delete(rules, profile)
-					} else {
-						rules[profile] = value
-					}
-					_ = cfg.Set(key, rules)
-				})
-				inpMinW := float32(0)
+			return i18n.Tf("settings.ai.providers.countBadge", map[string]any{"count": n})
+		},
+		RenderBody: func(rc *renderCtx, _ func()) {
+			selected := ui.NewSignal(profiles[0])
+			rowStyle := []s.Attr{s.Width(s.Fill), s.Gap(8), s.Align(s.Center)}
+			if rc.isCompact() {
+				rowStyle = append(rowStyle, s.Wrap(true))
+			}
+			ui.Row().Style(rowStyle...).Children(func() {
+				sel := settingsSelect(rc, selected, profiles).Label(i18n.T("review.color.transfer"))
 				if rc.isCompact() {
-					inpMinW = 140
+					sel.Style(s.MinWidth(120))
+				} else {
+					sel.Style(s.MinWidth(140))
 				}
-				ui.TextInput(path).Placeholder(i18n.T("review.lut.technical")).Label(title).Style(kubaiInputStyle(rc.sc), s.Grow(1), s.MinWidth(inpMinW))
+				ui.Dynamic(func() {
+					profile := lut.LogProfile(selected.Get())
+					path := bindPref(cfg, key, func() string { return cfg.ReviewAutoMatchRules()[profile] }, func(value string) {
+						rules := cfg.ReviewAutoMatchRules()
+						if value == "" {
+							delete(rules, profile)
+						} else {
+							rules[profile] = value
+						}
+						_ = cfg.Set(key, rules)
+					})
+					inpMinW := float32(0)
+					if rc.isCompact() {
+						inpMinW = 140
+					}
+					ui.TextInput(path).Placeholder(i18n.T("review.lut.technical")).Label(title + " Input").Style(kubaiInputStyle(rc.sc), s.Grow(1), s.MinWidth(inpMinW))
+				})
 			})
-		})
-	}, "Log", "LUT")
-	item.PrefKey = key
-	return item
+		},
+	})
 }
 
 func reviewDimming(cfg *config.Store) *Item {
 	const key = config.KeyReviewGuideDimming
 	title := i18n.T("review.guides.dimming")
-	item := InlineRow(title, "", func(rc *renderCtx) {
+	it := &Item{
+		Title:   title,
+		PrefKey: key,
+	}
+	it.Render = func(rc *renderCtx) {
 		levels := []string{"25%", "50%", "75%", "100%"}
 		value := bindPref(cfg, key, func() string { return levels[int(cfg.ReviewGuides().Dimming*4)-1] }, func(v string) {
 			if i := slices.Index(levels, v); i >= 0 {
 				_ = cfg.Set(key, float64(i+1)/4)
 			}
 		})
-		sel := settingsSelect(rc, value, levels).Label(title)
-		if rc.isCompact() {
-			sel.Style(s.Width(s.Fill), s.MinWidth(0))
-		} else {
-			sel.Style(s.MinWidth(176))
-		}
-	})
-	item.PrefKey = key
-	return item
+		renderSelectOrDrawerRow(rc, it.Icon, title, "", key, value, levels, nil, 176, 240)
+	}
+	return it
 }
 
 func reviewScopePanels(cfg *config.Store) *Item {

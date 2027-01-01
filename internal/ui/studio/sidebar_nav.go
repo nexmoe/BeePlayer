@@ -18,6 +18,7 @@ func SidebarNavList(entries []NavListEntry, colors func() Colors) {
 	rows := make([]ui.Element, len(entries))
 	hovered := ui.NewSignal(-1)
 	hasHover := ui.NewSignal(false)
+	focused := ui.NewSignal(-1)
 	selected := func() int {
 		for i, entry := range entries {
 			if entry.Row.Selected != nil && entry.Row.Selected() {
@@ -75,10 +76,22 @@ func SidebarNavList(entries []NavListEntry, colors func() Colors) {
 							return s.Attr{}
 						}
 						bounds := rowBounds(i)
+						isBig := entries[i].Row.BigScreen != nil && entries[i].Row.BigScreen()
+						// In Big Screen mode, avoid stacking the selected background pill underneath
+						// the luminous frosted focus pill when the selected row itself holds focus.
+						if isSelected && isBig && focused.Get() == i {
+							return s.Of(
+								s.Y(bounds.Y),
+								s.Height(bounds.H),
+								s.Background(s.Transparent),
+								s.Opacity(0),
+							)
+						}
 						return s.Of(
 							s.Y(bounds.Y),
 							s.Height(bounds.H),
 							s.Background(sidebarNavHighlightColor(colors(), entries[i].Row.Soft, isSelected)),
+							s.Opacity(1),
 						)
 					}),
 				)
@@ -93,8 +106,15 @@ func SidebarNavList(entries []NavListEntry, colors func() Colors) {
 				SidebarGroupHeader(entry.Group, i == 0, colors, nil)
 				lastGroup = entry.Group
 			}
+			idx := i
 			rows[i] = sidebarNavRow(entry.Row, colors, func() bool {
-				return hasHover.Get() && hovered.Get() == i
+				return hasHover.Get() && hovered.Get() == idx
+			}, func(in bool) {
+				if in {
+					focused.Set(idx)
+				} else if focused.Peek() == idx {
+					focused.Set(-1)
+				}
 			}).Style(s.ZIndex(1))
 		}
 	})

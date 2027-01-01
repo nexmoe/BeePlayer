@@ -584,7 +584,7 @@ func (c *Controller) StreamThumbnails(ctx context.Context, filePath string, widt
 		return batch, err
 	}
 	if c.useLibAV("ffmpeg", c.FFmpeg) {
-		return avFrames(ctx, path, width, count, 0, onProgress)
+		return avFrames(ctx, path, width, count, 0, false, onProgress)
 	}
 	p, err := c.localProbe(ctx, path)
 	if err != nil {
@@ -852,6 +852,74 @@ func (c *Controller) ExtractPosterJPEG(ctx context.Context, filePath string, wid
 	return frame.data, err
 }
 
+// ExtractStreamPoster seeks once in an HTTP playback stream using a fast
+// keyframe seek and returns both the decoded thumbnail and a ThumbnailBatch.
+func (c *Controller) ExtractStreamPoster(ctx context.Context, raw string, width int, atSec float64) (model.Thumbnail, ThumbnailBatch, error) {
+	var thumb model.Thumbnail
+	frame, err := c.streamPosterFrame(ctx, raw, width, atSec, &thumb)
+	if err != nil {
+		return model.Thumbnail{}, ThumbnailBatch{}, err
+	}
+	if thumb.RGBA == nil {
+		thumb, err = frame.decode(ctx, width)
+		if err != nil {
+			return model.Thumbnail{}, ThumbnailBatch{}, fmt.Errorf("decode stream poster: %w", err)
+		}
+	}
+	return thumb, ThumbnailBatch{width: width, frames: []thumbnailFrame{frame}}, nil
+}
+
+// ExtractStreamPosterJPEG returns the compressed stream frame without decoding it again.
+func (c *Controller) ExtractStreamPosterJPEG(ctx context.Context, raw string, width int, atSec float64) ([]byte, error) {
+	frame, err := c.streamPosterFrame(ctx, raw, width, atSec, nil)
+	return frame.data, err
+}
+
+func (c *Controller) streamPosterFrame(ctx context.Context, raw string, width int, atSec float64, pixels *model.Thumbnail) (thumbnailFrame, error) {
+	if width <= 0 || width > 16384 || atSec < 0 || math.IsNaN(atSec) || math.IsInf(atSec, 0) {
+		return thumbnailFrame{}, errors.New("thumbnail width or position is out of range")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return thumbnailFrame{}, errors.New("thumbnail input must be an HTTP stream")
+	}
+	if c.useLibAV("ffmpeg", c.FFmpeg) {
+		frame, err := avPoster(ctx, raw, width, atSec)
+		if err == nil {
+			if pixels != nil {
+				if thumb, decErr := frame.decode(ctx, width); decErr == nil {
+					*pixels = thumb
+				}
+			}
+			return frame, nil
+		}
+		if !errors.Is(err, errHDRThumbnailUnsupported) || ctx.Err() != nil {
+			return thumbnailFrame{}, err
+		}
+	}
+	p, err := c.probe(ctx, raw)
+	if err != nil {
+		return thumbnailFrame{}, err
+	}
+	video, _, _ := p.tracks()
+	if video == nil {
+		return thumbnailFrame{}, ErrNoVideo
+	}
+	data, err := c.extractPosterJPEG(ctx, raw, width, atSec, video)
+	seekUsed := atSec
+	if (err != nil || len(data) == 0) && atSec > 0 && ctx.Err() == nil {
+		seekUsed = 0
+		data, err = c.extractPosterJPEG(ctx, raw, width, 0, video)
+	}
+	if err != nil {
+		return thumbnailFrame{}, err
+	}
+	if len(data) == 0 {
+		return thumbnailFrame{}, ErrNoVideo
+	}
+	return thumbnailFrame{timestamp: seekUsed, data: data}, nil
+}
+
 // ExtractStreamThumbnail seeks once in an HTTP playback stream. Input URLs
 // carrying provider access policies must be served by the playback proxy.
 func (c *Controller) ExtractStreamThumbnail(ctx context.Context, raw string, width int, atSec float64) (model.Thumbnail, error) {
@@ -863,11 +931,11 @@ func (c *Controller) ExtractStreamThumbnail(ctx context.Context, raw string, wid
 		return model.Thumbnail{}, errors.New("thumbnail input must be an HTTP stream")
 	}
 	if c.useLibAV("ffmpeg", c.FFmpeg) {
-		frame, err := avPoster(ctx, raw, width, atSec)
+		batch, err := avFrames(ctx, raw, width, 1, atSec, true, nil)
 		if err != nil {
 			return model.Thumbnail{}, err
 		}
-		return frame.decode(ctx, width)
+		return batch.frames[0].decode(ctx, width)
 	}
 	p, err := c.probe(ctx, raw)
 	if err != nil {

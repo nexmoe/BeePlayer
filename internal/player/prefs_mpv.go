@@ -17,8 +17,8 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/mpv"
 	"github.com/nexmoe/BeePlayer/internal/platform"
+	"github.com/nexmoe/BeePlayer/internal/plugin"
 	"github.com/nexmoe/BeePlayer/internal/render"
-	"github.com/nexmoe/BeePlayer/internal/subtitle"
 )
 
 type mpvPreference struct {
@@ -96,7 +96,6 @@ var mpvPreferencesByOption = []mpvPreference{
 	{"http-proxy", config.KeyHttpProxy, proxyPreference},
 	{"user-agent", config.KeyUserAgent, (*config.Store).String},
 	{"rtsp-transport", config.KeyTransportRTSPThrough, enumPreference(config.RTSPTransportationTcp)},
-	{"ytdl-raw-options", config.KeyYtdlRawOptions, (*config.Store).String},
 	{"cache", config.KeyEnableCache, boolPreference},
 	{"cache-pause-initial", config.KeyCachePauseInitial, boolPreference},
 	{"cache-pause-wait", config.KeyCachePauseWait, floatPreference},
@@ -273,7 +272,9 @@ func (p *playerMPVPreferences) values() map[string]string {
 	if useMPVOSD(cfg) {
 		options["osd-level"] = "1"
 	}
-	options["ytdl"] = mpvFlag(p.builtinYTDL())
+	resolver := p.resolverOptions()
+	options["ytdl"] = mpvFlag(resolver.Enabled)
+	options["ytdl-raw-options"] = resolver.RawOptions
 	return options
 }
 
@@ -330,13 +331,11 @@ func useMPVOSD(cfg *config.Store) bool {
 	return cfg != nil && cfg.Bool(config.KeyEnableAdvancedSettings) && cfg.Bool(config.KeyUseMpvOsd)
 }
 
-func (p *playerMPVPreferences) builtinYTDL() bool {
-	managed := false
-	if p.core.manager != nil {
-		d := p.core.manager.Deps
-		managed = d.YTDLP != nil && d.YTDLP.ManagedByPlugin || slices.Contains(d.PluginIDs, subtitle.YTDLPPluginID)
+func (p *playerMPVPreferences) resolverOptions() plugin.ResolverOptions {
+	if p.core != nil && p.core.manager != nil && p.core.manager.Deps.Resolver != nil {
+		return p.core.manager.Deps.Resolver.Options()
 	}
-	return subtitle.ShouldUseBuiltinYTDL(p.cfg.Bool(config.KeyYtdlEnabled), managed)
+	return plugin.ResolverOptions{}
 }
 
 func (p *playerMPVPreferences) userOptions() (map[string]string, error) {
@@ -372,7 +371,7 @@ func (c *Core) prepareMPVPreferences(options, optional map[string]string) error 
 	}
 	c.mpvPrefs = p
 	p.previous = p.values()
-	p.ytdlPath = p.ytdlSearchPath()
+	p.ytdlPath = p.resolverOptions().SearchPath
 	for name, value := range p.previous {
 		if value == "" && (name == "user-agent" || name == "demuxer-max-bytes") {
 			continue
@@ -447,21 +446,6 @@ func expandPreferencePath(path string) string {
 	return path
 }
 
-func (p *playerMPVPreferences) ytdlSearchPath() string {
-	manager := subtitle.YTDLPManager{SearchPath: p.cfg.String(config.KeyYtdlSearchPath)}
-	if p.core.manager != nil && p.core.manager.Deps.YTDLP != nil {
-		shared := p.core.manager.Deps.YTDLP
-		manager.DataDir = shared.DataDir
-		if path := shared.ResolveManaged(); path != "" {
-			manager.SetManagedExecutable(path)
-		}
-	}
-	if executable := manager.Resolve(); executable != "" {
-		return strings.Join([]string{executable, "yt-dlp", "yt-dlp_x86", "youtube-dl"}, string(os.PathListSeparator))
-	}
-	return ""
-}
-
 func (c *Core) startMPVPreferences() {
 	p := c.mpvPrefs
 	if p == nil {
@@ -506,7 +490,6 @@ func (c *Core) startMPVPreferences() {
 		config.KeyEnableToneMappingParamOverride, config.KeyToneMappingParamOverride,
 		config.KeyKeepOpenOnFileEnd, config.KeyPlaylistAutoPlayNext, config.KeyAutoRepeat, config.KeyDefaultRepeatMode,
 		config.KeyAutoRotateVideo, config.KeyTrashFileOnFinish, config.KeyVideoRepeatMode, config.KeyAudioRepeatMode,
-		config.KeyYtdlEnabled, config.KeyYtdlSearchPath,
 		config.KeyEnableAdvancedSettings, config.KeyUseMpvOsd, config.KeyUserOptions,
 		config.KeyEnableLogging, config.KeyLogLevel,
 	}
@@ -758,7 +741,7 @@ func (p *playerMPVPreferences) syncOptions(key config.Key) []error {
 			}
 		}
 	}
-	if !p.unavailable["script-opts"] && (key == "" || key == config.KeyYtdlSearchPath || scriptOptionsChanged) {
+	if !p.unavailable["script-opts"] && (key == "" || key == resolverChanged || scriptOptionsChanged) {
 		if err := p.syncYTDLSearchPath(scriptOptionsChanged); err != nil {
 			errs = append(errs, err)
 		}
@@ -845,19 +828,24 @@ func (p *playerMPVPreferences) restoreAudioDevice(preferred string) error {
 	return controller.SetString("audio-device", device)
 }
 
-// RefreshYTDLP picks up a newly activated resolver package on the next open.
-func (c *Core) RefreshYTDLP() {
+// RefreshPlaybackPlugins applies store plugin changes to existing players.
+func (c *Core) RefreshPlaybackPlugins() {
 	if p := c.mpvPrefs; p != nil {
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		if !p.closed {
-			_ = p.syncYTDLSearchPath(false)
-		}
+		p.sync(resolverChanged)
+		c.syncHDRScopes()
+	}
+}
+
+const resolverChanged config.Key = "plugin:stream-resolver"
+
+func (c *Core) RefreshResolver() {
+	if p := c.mpvPrefs; p != nil {
+		p.sync(resolverChanged)
 	}
 }
 
 func (p *playerMPVPreferences) syncYTDLSearchPath(reapply bool) error {
-	path := p.ytdlSearchPath()
+	path := p.resolverOptions().SearchPath
 	if path == p.ytdlPath && (!reapply || path == "") {
 		return nil
 	}
@@ -869,15 +857,15 @@ func (p *playerMPVPreferences) syncYTDLSearchPath(reapply bool) error {
 	if options == nil {
 		options = make(map[string]any)
 	}
-	pickedPath := path
 	if path == "" {
-		path = strings.Join([]string{"yt-dlp", "yt-dlp_x86", "youtube-dl"}, string(os.PathListSeparator))
+		delete(options, ytdlPathOption)
+	} else {
+		options[ytdlPathOption] = path
 	}
-	options[ytdlPathOption] = path
 	if err := p.core.MPV.SetNode("options/script-opts", options); err != nil {
 		return err
 	}
-	p.ytdlPath = pickedPath
+	p.ytdlPath = path
 	return nil
 }
 
@@ -887,8 +875,8 @@ func (p *playerMPVPreferences) syncLogger() error {
 	enabled := p.cfg.Bool(config.KeyEnableAdvancedSettings) && p.cfg.Bool(config.KeyEnableLogging)
 	log.SetEnabled(enabled)
 	if enabled && p.core.manager != nil {
-		if ytdlp := p.core.manager.Deps.YTDLP; ytdlp != nil && ytdlp.DataDir != "" {
-			return log.SetFile(filepath.Join(ytdlp.DataDir, "logs", "beeplayer.log"))
+		if dir := p.core.manager.Deps.DataDir; dir != "" {
+			return log.SetFile(filepath.Join(dir, "logs", "beeplayer.log"))
 		}
 	}
 	return nil

@@ -1,21 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="620" height="112" viewBox="0 0 620 112" role="img" aria-label="BeePlayer">
   <defs>
-    <mask id="wm-mono-tile">
+    <mask id="wm-mono-cut">
       <rect width="256" height="256" fill="white"/>
-      <!-- Carve Play triangle out of rounded rect (matching airier ~58% scale of color tile) -->
-      <path d="M46,56 C46,35 69,21.8 87.4,32.5 L206,101.2 C224.4,111.9 224.4,138.1 206,148.8 L87.4,217.5 C69,228.2 46,215 46,194 Z" transform="translate(53.8 53.8) scale(0.58)" fill="black"/>
-      <!-- Restore the two curved bee stripes inside the carved Play triangle -->
-      <g clip-path="url(#wm-mono-play-clip)">
-        <path d="M126,18 Q94,128 126,238" transform="translate(53.8 53.8) scale(0.58)" fill="none" stroke="white" stroke-width="22"/>
-        <path d="M174,38 Q144,128 174,218" transform="translate(53.8 53.8) scale(0.58)" fill="none" stroke="white" stroke-width="21"/>
-      </g>
+      <circle cx="114" cy="222" r="144" fill="none" stroke="black" stroke-width="11"/>
+      <circle cx="152" cy="256" r="122" fill="none" stroke="black" stroke-width="16"/>
+      <path d="M70.58 70.93 A14.385 14.385 0 0 1 92.51 58.681 L195.71 122.251 A14.385 14.385 0 0 1 195.71 146.749 L92.51 210.319 A14.385 14.385 0 0 1 70.58 198.07 Z" fill="black"/>
     </mask>
-    <clipPath id="wm-mono-play-clip">
-      <path d="M46,56 C46,35 69,21.8 87.4,32.5 L206,101.2 C224.4,111.9 224.4,138.1 206,148.8 L87.4,217.5 C69,228.2 46,215 46,194 Z" transform="translate(53.8 53.8) scale(0.58)"/>
-    </clipPath>
   </defs>
   <g data-wordmark-icon="" transform="translate(4 5) scale(0.375)">
-    <rect width="256" height="256" rx="58" fill="#ffffff" mask="url(#wm-mono-tile)"/>
+    <rect width="256" height="256" rx="58" fill="#ffffff" mask="url(#wm-mono-cut)"/>
   </g>
   <g data-wordmark-text="" transform="translate(116 10)">
     <g fill="#ffffff" fill-rule="evenodd">

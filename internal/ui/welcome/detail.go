@@ -20,6 +20,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
+	"github.com/nexmoe/BeePlayer/internal/series"
 	"github.com/nexmoe/BeePlayer/internal/ui/emptystate"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
@@ -68,8 +69,8 @@ func detailDangerIconColor(dark bool) s.Color {
 }
 
 func detailActionHeight() float32 {
-	if platform.IsTVOrBigScreen() {
-		return BigScreenRowMinHeight
+	if isBigScreenActive() {
+		return currentLayoutTokens().Chrome.CTAHeight
 	}
 	if isCompactLayout() {
 		return 44
@@ -77,11 +78,68 @@ func detailActionHeight() float32 {
 	return 48
 }
 
-func detailActionSelectStyle() s.Attr {
-	return s.Dynamic(func() s.Attr {
-		height := detailActionHeight()
-		return s.Of(s.Height(height), s.MinHeight(height), s.Radius(height/2))
-	})
+func detailActionSelectFontSize() float32 {
+	if tk := currentLayoutTokens(); tk.BigScreen {
+		return tk.Type.Control
+	}
+	if isCompactLayout() {
+		return 13.5
+	}
+	return 14.5
+}
+
+func detailActionSelectOpts(heroMode bool, extra ...studio.SelectOpt) []studio.SelectOpt {
+	opts := make([]studio.SelectOpt, 0, len(extra)+2)
+	opts = append(opts,
+		studio.WithSelectImmersive(func() bool { return heroMode }),
+		studio.WithSelectFontSize(detailActionSelectFontSize),
+	)
+	return append(opts, extra...)
+}
+
+func detailActionSelectStyle(colors func() studio.Colors) s.Attr {
+	return s.Of(
+		s.NoShrink(true),
+		ui.Animate(detailCardTransition),
+		s.Dynamic(func() s.Attr {
+			sc := studio.DarkColors
+			if colors != nil {
+				sc = colors()
+			}
+			tk := currentLayoutTokens()
+			height := detailActionHeight()
+			pad := s.Padding(0, 16, 0, 20)
+			gap := s.Gap(8)
+			maxW := float32(220)
+			if isCompactLayout() {
+				pad = s.Padding(0, 14, 0, 18)
+				gap = s.Gap(7)
+				maxW = 180
+			} else if tk.BigScreen {
+				pad = s.Padding(0, 20, 0, 24)
+				gap = s.Gap(10)
+				maxW = 280
+			}
+			return s.Of(
+				s.Height(height),
+				s.MinHeight(height),
+				s.Radius(height/2),
+				s.MinWidth(0),
+				s.MaxWidth(maxW),
+				pad,
+				gap,
+				bigScreenFocusPillAttr(sc, tk),
+			)
+		}),
+	)
+}
+
+func styleDetailActionSelect(el *studio.SelectElement, colors func() studio.Colors) *studio.SelectElement {
+	if el == nil {
+		return nil
+	}
+	el.Element().FocusRing(false)
+	return el.Style(detailActionSelectStyle(colors))
 }
 
 func detailHeroCircleBtnStyle(activeGold bool, colors func() studio.Colors) s.Attr {
@@ -95,9 +153,15 @@ func detailHeroCircleBtnStyle(activeGold bool, colors func() studio.Colors) s.At
 		ui.Animate(detailCardTransition),
 		s.Pressed(s.Scale(0.93)),
 		s.Dynamic(func() s.Attr {
+			sc := studio.DarkColors
+			if colors != nil {
+				sc = colors()
+			}
+			tk := currentLayoutTokens()
 			sz := detailActionHeight()
 			dim := s.Of(s.Width(sz), s.MinWidth(sz), s.Height(sz), s.MinHeight(sz), s.Radius(sz/2))
-			dark := colors == nil || colors().Dark
+			dark := sc.Dark
+			focusAttr := bigScreenFocusPillAttr(sc, tk)
 			if activeGold {
 				amber := s.Hex("#F59E0B")
 				if dark {
@@ -107,6 +171,7 @@ func detailHeroCircleBtnStyle(activeGold bool, colors func() studio.Colors) s.At
 						s.BorderColor(s.Hex("#FBBF24").Alpha(0.62)),
 						s.Shadow(s.BoxShadow{Y: 4, Blur: 14, Color: amber.Alpha(0.22)}),
 						s.Hover(s.Background(amber.Alpha(0.34)), s.BorderColor(s.Hex("#FCD34D").Alpha(0.78)), s.Scale(1.04)),
+						focusAttr,
 					)
 				}
 				return s.Of(
@@ -114,6 +179,7 @@ func detailHeroCircleBtnStyle(activeGold bool, colors func() studio.Colors) s.At
 					s.Background(amber.Alpha(0.14)),
 					s.BorderColor(amber.Alpha(0.45)),
 					s.Hover(s.Background(amber.Alpha(0.22)), s.BorderColor(amber.Alpha(0.62)), s.Scale(1.04)),
+					focusAttr,
 				)
 			}
 			if dark {
@@ -123,6 +189,7 @@ func detailHeroCircleBtnStyle(activeGold bool, colors func() studio.Colors) s.At
 					s.BorderColor(s.RGBA(255, 255, 255, 0.22)),
 					s.Shadow(s.BoxShadow{Y: 4, Blur: 14, Color: s.RGBA(0, 0, 0, 0.28)}),
 					s.Hover(s.Background(s.RGBA(255, 255, 255, 0.24)), s.BorderColor(s.RGBA(255, 255, 255, 0.36)), s.Scale(1.04)),
+					focusAttr,
 				)
 			}
 			return s.Of(
@@ -131,6 +198,7 @@ func detailHeroCircleBtnStyle(activeGold bool, colors func() studio.Colors) s.At
 				s.BorderColor(s.RGBA(15, 23, 42, 0.14)),
 				s.Shadow(s.BoxShadow{Y: 3, Blur: 10, Color: s.RGBA(15, 23, 42, 0.08)}),
 				s.Hover(s.Background(s.Hex("#FFFFFF")), s.BorderColor(s.RGBA(15, 23, 42, 0.26)), s.Scale(1.04)),
+				focusAttr,
 			)
 		}),
 	)
@@ -175,6 +243,9 @@ func ResolveSeasonTitle(seriesTitle, seasonTitle string, seasonNum int) string {
 	if normSeries != "" && normSeason != "" {
 		if normSeason == normSeries {
 			return seriesTitle
+		}
+		if base, n, _, explicit := series.ParseTitle(seasonTitle); explicit && n == seasonNum && normalizeCompareTitle(base) == normSeries {
+			return seasonTitle
 		}
 		if strings.Contains(normSeason, normSeries) {
 			return seasonTitle
@@ -272,12 +343,19 @@ func effectiveDetailForSeason(det *MediaDetail, seasonNum int) (*MediaDetail, *S
 	}
 	if ov := strings.TrimSpace(activeSeason.Overview); ov != "" {
 		view.Overview = ov
+	} else if activeSeason.CatalogUnloaded && !seasonHasIndexedVersion(activeSeason) {
+		view.Overview = ""
 	}
 	if len(activeSeason.Genres) > 0 {
 		view.Genres = activeSeason.Genres
 	}
 	if st := strings.TrimSpace(activeSeason.Status); st != "" {
 		view.Status = st
+	}
+	if activeSeason.CombinedParts {
+		if n, _ := activeSeason.episodeCounts(); n > 0 {
+			view.Status = i18n.Tf("welcome.card.totalEpisodes", map[string]any{"count": n})
+		}
 	}
 	if len(activeSeason.Countries) > 0 {
 		view.Countries = activeSeason.Countries
@@ -318,7 +396,7 @@ func effectiveDetailForSeason(det *MediaDetail, seasonNum int) (*MediaDetail, *S
 	}
 	if activeSeason.BackdropKey != "" {
 		view.BackdropKey = activeSeason.BackdropKey
-	} else if activeSeason.Number > 1 {
+	} else if activeSeason.Number > 1 || catalogMediaID(det.ID) {
 		if activeSeason.PosterKey != "" && activeSeason.PosterKey != det.PosterKey {
 			view.BackdropKey = ""
 		} else if still := firstSeasonStill(activeSeason.Episodes); still != "" {
@@ -334,8 +412,10 @@ func effectiveDetailForSeason(det *MediaDetail, seasonNum int) (*MediaDetail, *S
 	if len(seasonStills) > 0 {
 		view.Stills = seasonStills
 	}
+	baseIDs := effectiveExternalIDs(det)
+	view.ExternalIDs = baseIDs
 	if len(activeSeason.ExternalIDs) > 0 {
-		merged := maps.Clone(det.ExternalIDs)
+		merged := maps.Clone(baseIDs)
 		if merged == nil {
 			merged = make(map[string]string, len(activeSeason.ExternalIDs))
 		}
@@ -357,6 +437,9 @@ func detailSmartTargetEpisode(det *MediaDetail) (*Episode, bool) {
 }
 
 func detailSmartTargetEpisodeForSeason(det *MediaDetail, activeSeason *Season) (*Episode, bool) {
+	if activeSeason != nil && len(activeSeason.Episodes) == 0 && (activeSeason.CatalogUnloaded || activeSeason.UnavailableReason != "") {
+		return nil, false
+	}
 	if det != nil && det.ResumeEpisode != nil && !det.ResumeEpisode.Watched {
 		ep := det.ResumeEpisode
 		if activeSeason == nil || activeSeason.Number == ep.SeasonNum ||
@@ -392,7 +475,7 @@ func detailSmartTargetEpisodeInSeasons(seasons []Season) (*Episode, bool) {
 	for si := range seasons {
 		for ei := range seasons[si].Episodes {
 			ep := &seasons[si].Episodes[ei]
-			if ep.Progress > 0 && !ep.Watched {
+			if !ep.unavailable && ep.Progress > 0 && !ep.Watched {
 				if bestInProgress == nil || ep.LastPlayedAt.After(bestInProgress.LastPlayedAt) {
 					bestInProgress = ep
 				}
@@ -414,6 +497,9 @@ func detailSmartTargetEpisodeInSeasons(seasons []Season) (*Episode, bool) {
 	for si := range seasons {
 		for ei := range seasons[si].Episodes {
 			ep := &seasons[si].Episodes[ei]
+			if ep.unavailable {
+				continue
+			}
 			if ep.Watched {
 				hasLastWatched = true
 				lastWatchedSeason, lastWatchedEpisode = ep.SeasonNum, ep.EpisodeNum
@@ -424,7 +510,7 @@ func detailSmartTargetEpisodeInSeasons(seasons []Season) (*Episode, bool) {
 				firstUnwatched = ep
 			}
 			if hasLastWatched && nextAfterWatched == nil &&
-				(ep.SeasonNum > lastWatchedSeason || (ep.SeasonNum == lastWatchedSeason && ep.EpisodeNum > lastWatchedEpisode)) {
+				(ep.SeasonNum > lastWatchedSeason || (ep.SeasonNum == lastWatchedSeason && (ep.Special || ep.EpisodeNum > lastWatchedEpisode))) {
 				nextAfterWatched = ep
 			}
 		}
@@ -435,10 +521,12 @@ func detailSmartTargetEpisodeInSeasons(seasons []Season) (*Episode, bool) {
 	if firstUnwatched != nil {
 		return firstUnwatched, true
 	}
-	// Fallback to the first episode.
+	// Fallback to the first playable episode.
 	for si := range seasons {
-		if len(seasons[si].Episodes) > 0 {
-			return &seasons[si].Episodes[0], true
+		for i := range seasons[si].Episodes {
+			if ep := &seasons[si].Episodes[i]; !ep.unavailable {
+				return ep, true
+			}
 		}
 	}
 	return nil, false
@@ -449,10 +537,39 @@ func detailPlayCTALabel(det *MediaDetail) string {
 }
 
 func detailPlayCTALabelForSeason(det *MediaDetail, activeSeason *Season) string {
+	ep, _ := detailSmartTargetEpisodeForSeason(det, activeSeason)
+	return detailPlayCTALabelForEpisode(det, ep)
+}
+
+func detailPlayCTALabelForEpisode(det *MediaDetail, ep *Episode) string {
 	if det == nil {
 		return i18n.T("welcome.detail.play")
 	}
-	if ep, ok := detailSmartTargetEpisodeForSeason(det, activeSeason); ok {
+	if ep != nil {
+		if ep.SeasonNum <= 0 {
+			if ep.EpisodeNum > 0 {
+				label := welcomeText(fmt.Sprintf("Special E%d", ep.EpisodeNum), fmt.Sprintf("特别篇 第%d集", ep.EpisodeNum))
+				if ep.Progress > 0 {
+					return label + " " + model.FormatVideoTime(ep.Progress.Seconds(), false)
+				}
+				return label
+			}
+			if title := strings.TrimSpace(ep.Title); title != "" {
+				if ep.Progress > 0 {
+					return title + " " + model.FormatVideoTime(ep.Progress.Seconds(), false)
+				}
+				return title
+			}
+		} else if ep.EpisodeNum <= 0 {
+			seasonLabel := i18n.Tf("welcome.detail.seasonNum", map[string]any{"num": ep.SeasonNum})
+			if title := strings.TrimSpace(ep.Title); title != "" {
+				label := seasonLabel + " · " + title
+				if ep.Progress > 0 {
+					return label + " " + model.FormatVideoTime(ep.Progress.Seconds(), false)
+				}
+				return label
+			}
+		}
 		if ep.Progress > 0 {
 			return i18n.Tf("welcome.detail.resumeEpisode", map[string]any{
 				"season":  ep.SeasonNum,
@@ -600,74 +717,6 @@ func detailFormatRuntime(d time.Duration) string {
 		return fmt.Sprintf("%dh", h)
 	}
 	return fmt.Sprintf("%dh %dm", h, m)
-}
-
-var countryNamesZH = map[string]string{
-	"US": "美国", "USA": "美国", "CN": "中国大陆", "CHN": "中国大陆",
-	"HK": "中国香港", "TW": "中国台湾", "JP": "日本", "JPN": "日本",
-	"KR": "韩国", "KOR": "韩国", "GB": "英国", "UK": "英国", "GBR": "英国",
-	"FR": "法国", "FRA": "法国", "DE": "德国", "DEU": "德国",
-	"BR": "巴西", "BRA": "巴西", "CA": "加拿大", "CAN": "加拿大",
-	"AU": "澳大利亚", "AUS": "澳大利亚", "ES": "西班牙", "ESP": "西班牙",
-	"IT": "意大利", "ITA": "意大利", "IN": "印度", "IND": "印度",
-	"TH": "泰国", "THA": "泰国", "SE": "瑞典", "SWE": "瑞典",
-	"DK": "丹麦", "DNK": "丹麦", "NO": "挪威", "NOR": "挪威",
-	"MX": "墨西哥", "MEX": "墨西哥", "RU": "俄罗斯", "RUS": "俄罗斯",
-	"PL": "波兰", "NL": "荷兰", "BE": "比利时", "IE": "爱尔兰",
-	"NZ": "新西兰", "SG": "新加坡", "MY": "马来西亚", "ID": "印度尼西亚",
-	"PH": "菲律宾", "VN": "越南", "TR": "土耳其", "AR": "阿根廷",
-	"CO": "哥伦比亚", "ZA": "南非", "IL": "以色列", "CH": "瑞士",
-	"AT": "奥地利", "CZ": "捷克", "HU": "匈牙利", "FI": "芬兰",
-	"PT": "葡萄牙", "GR": "希腊",
-}
-
-var countryNamesEN = map[string]string{
-	"US": "United States", "USA": "United States", "CN": "China", "CHN": "China",
-	"HK": "Hong Kong", "TW": "Taiwan", "JP": "Japan", "JPN": "Japan",
-	"KR": "South Korea", "KOR": "South Korea", "GB": "United Kingdom", "UK": "United Kingdom", "GBR": "United Kingdom",
-	"FR": "France", "FRA": "France", "DE": "Germany", "DEU": "Germany",
-	"BR": "Brazil", "BRA": "Brazil", "CA": "Canada", "CAN": "Canada",
-	"AU": "Australia", "AUS": "Australia", "ES": "Spain", "ESP": "Spain",
-	"IT": "Italy", "ITA": "Italy", "IN": "India", "IND": "India",
-	"TH": "Thailand", "THA": "Thailand", "SE": "Sweden", "SWE": "Sweden",
-	"DK": "Denmark", "DNK": "Denmark", "NO": "Norway", "NOR": "Norway",
-	"MX": "Mexico", "MEX": "Mexico", "RU": "Russia", "RUS": "Russia",
-	"PL": "Poland", "NL": "Netherlands", "BE": "Belgium", "IE": "Ireland",
-	"NZ": "New Zealand", "SG": "Singapore", "MY": "Malaysia", "ID": "Indonesia",
-	"PH": "Philippines", "VN": "Vietnam", "TR": "Turkey", "AR": "Argentina",
-	"CO": "Colombia", "ZA": "South Africa", "IL": "Israel", "CH": "Switzerland",
-	"AT": "Austria", "CZ": "Czechia", "HU": "Hungary", "FI": "Finland",
-	"PT": "Portugal", "GR": "Greece",
-}
-
-func detailLocalizeCountries(countries []string) string {
-	if len(countries) == 0 {
-		return ""
-	}
-	isZH := strings.HasPrefix(strings.ToLower(i18n.Locale()), "zh")
-	out := make([]string, 0, min(len(countries), 2))
-	for _, raw := range countries {
-		raw = strings.TrimSpace(raw)
-		if raw == "" {
-			continue
-		}
-		upper := strings.ToUpper(raw)
-		name := raw
-		if isZH {
-			if mapped, ok := countryNamesZH[upper]; ok {
-				name = mapped
-			}
-		} else {
-			if mapped, ok := countryNamesEN[upper]; ok {
-				name = mapped
-			}
-		}
-		out = append(out, name)
-		if len(out) >= 2 {
-			break
-		}
-	}
-	return strings.Join(out, " / ")
 }
 
 func ratingSourcePriority(source string) int {
@@ -847,7 +896,152 @@ func resolveDisplayRatings(rating float64, ratings []MediaRating, externalIDs ma
 	return []MediaRating{{Source: src, Value: rating, Scale: 10}}
 }
 
-func renderCinemaRatingBadges(rating float64, ratings []MediaRating, externalIDs map[string]string, compact bool, colors func() studio.Colors) {
+func effectiveExternalIDs(det *MediaDetail) map[string]string {
+	if det == nil {
+		return nil
+	}
+	if len(det.ExternalIDs) > 0 {
+		return det.ExternalIDs
+	}
+	return det.MediaCard.ExternalIDs
+}
+
+func numericExternalID(raw string) string {
+	id := strings.TrimSpace(raw)
+	if id == "" {
+		return ""
+	}
+	n, err := strconv.ParseUint(id, 10, 64)
+	if err != nil || n == 0 {
+		return ""
+	}
+	return strconv.FormatUint(n, 10)
+}
+
+func imdbExternalID(raw string) string {
+	id := strings.TrimSpace(raw)
+	if len(id) <= 2 || !strings.EqualFold(id[:2], "tt") {
+		return ""
+	}
+	digits := id[2:]
+	for i := 0; i < len(digits); i++ {
+		if digits[i] < '0' || digits[i] > '9' {
+			return ""
+		}
+	}
+	return "tt" + digits
+}
+
+func ratingPlatformName(source string) string {
+	switch strings.ToLower(strings.TrimSpace(source)) {
+	case "douban":
+		return welcomeText("Douban", "豆瓣")
+	case "imdb":
+		return "IMDb"
+	case "tmdb":
+		return "TMDB"
+	case "bangumi":
+		return "Bangumi"
+	case "tvmaze":
+		return "TVmaze"
+	default:
+		return ""
+	}
+}
+
+func ratingPlatformURL(source string, kind MediaKind, externalIDs map[string]string) string {
+	if len(externalIDs) == 0 {
+		return ""
+	}
+	switch strings.ToLower(strings.TrimSpace(source)) {
+	case "douban":
+		if id := numericExternalID(externalIDs["douban"]); id != "" {
+			return "https://movie.douban.com/subject/" + id + "/"
+		}
+	case "imdb":
+		id := imdbExternalID(externalIDs["imdb"])
+		if id == "" {
+			id = imdbExternalID(externalIDs["omdb"])
+		}
+		if id != "" {
+			return "https://www.imdb.com/title/" + id + "/"
+		}
+	case "tmdb":
+		id := numericExternalID(externalIDs["tmdb"])
+		if id == "" {
+			return ""
+		}
+		switch kind {
+		case MediaMovie:
+			return "https://www.themoviedb.org/movie/" + id
+		case MediaSeries:
+			return "https://www.themoviedb.org/tv/" + id
+		}
+	case "bangumi":
+		if id := numericExternalID(externalIDs["bangumi"]); id != "" {
+			return "https://bgm.tv/subject/" + id
+		}
+	case "tvmaze":
+		if id := numericExternalID(externalIDs["tvmaze"]); id != "" {
+			return "https://www.tvmaze.com/shows/" + id
+		}
+	}
+	return ""
+}
+
+func renderRatingBadgeContent(item MediaRating, tagFontSize, scoreFontSize, padV, padH float32, colors func() studio.Colors) {
+	providerTag, scoreText, badgeBg, badgeFg := ratingBadgeVisual(item)
+	ui.Box().
+		Role(ui.RoleNone).
+		Style(
+			s.Padding(padV, padH),
+			s.Radius(4),
+			s.Background(badgeBg),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.NoShrink(true),
+		).Children(func() {
+		ui.Text(providerTag).Style(
+			s.FontWeight(s.Bold),
+			s.LetterSpacing(-0.2),
+			s.SingleLine(true),
+			s.NoShrink(true),
+			s.TextColor(badgeFg),
+			s.Dynamic(func() s.Attr {
+				fs := tagFontSize
+				if tk := currentLayoutTokens(); tk.BigScreen {
+					fs = tk.Type.Badge
+				}
+				return s.FontSize(fs)
+			}),
+		)
+	})
+	ui.Text(scoreText).Style(
+		s.FontWeight(s.Semibold),
+		s.FontFeatures("tnum"),
+		s.SingleLine(true),
+		s.NoShrink(true),
+		s.Dynamic(func() s.Attr {
+			fs := scoreFontSize
+			if tk := currentLayoutTokens(); tk.BigScreen {
+				fs = tk.Type.Meta
+			}
+			if colors == nil || colors().Dark {
+				return s.Of(s.FontSize(fs), s.TextColor(s.RGBA(255, 255, 255, 0.96)))
+			}
+			return s.Of(s.FontSize(fs), s.TextColor(s.Hex("#111827")))
+		}),
+	)
+}
+
+// renderCinemaRatingBadgeItems emits each individual "[Provider] Score" badge
+// directly as an atomic non-shrinking inline Row so parent wrapping metadata
+// rows can wrap cleanly between badges without ever splitting a badge from its score.
+func renderCinemaRatingBadgeItems(rating float64, ratings []MediaRating, externalIDs map[string]string, compact bool, colors func() studio.Colors) {
+	renderCinemaRatingBadgeItemsWithAction(rating, ratings, externalIDs, "", compact, colors, nil)
+}
+
+func renderCinemaRatingBadgeItemsWithAction(rating float64, ratings []MediaRating, externalIDs map[string]string, kind MediaKind, compact bool, colors func() studio.Colors, onOpenURL func(string)) {
 	items := resolveDisplayRatings(rating, ratings, externalIDs, compact)
 	if len(items) == 0 {
 		return
@@ -856,18 +1050,82 @@ func renderCinemaRatingBadges(rating float64, ratings []MediaRating, externalIDs
 	tagFontSize := float32(11)
 	scoreFontSize := float32(14.5)
 	padV, padH := float32(2), float32(6)
-	groupGap := float32(12)
 	if compact {
 		tagFontSize = 10
 		scoreFontSize = 13.5
 		padV, padH = 1.5, 5
+	}
+
+	for _, item := range items {
+		targetURL := ""
+		if onOpenURL != nil {
+			targetURL = ratingPlatformURL(item.Source, kind, externalIDs)
+		}
+		if targetURL != "" {
+			platformName := ratingPlatformName(item.Source)
+			actionLabel := i18n.Tf("welcome.detail.openPlatformPage", map[string]any{"platform": platformName})
+			ui.ButtonBase().
+				FocusRing(false).
+				Label(actionLabel).
+				Tooltip(actionLabel).
+				OnClick(func() { onOpenURL(targetURL) }).
+				Style(
+					s.Align(s.Center),
+					s.Justify(s.Start),
+					s.Gap(5),
+					s.NoShrink(true),
+					s.Padding(2, 5),
+					s.Radius(6),
+					s.Cursor(s.CursorPointer),
+					ui.Animate(studio.RowTransition),
+					s.Pressed(s.Scale(0.96)),
+					s.Dynamic(func() s.Attr {
+						sc := studio.DarkColors
+						if colors != nil {
+							sc = colors()
+						}
+						focusAttr := bigScreenFocusPillAttr(sc, currentLayoutTokens())
+						if sc.Dark {
+							return s.Of(
+								s.Hover(s.Background(s.RGBA(255, 255, 255, 0.14))),
+								focusAttr,
+							)
+						}
+						return s.Of(
+							s.Hover(s.Background(s.RGBA(15, 23, 42, 0.08))),
+							focusAttr,
+						)
+					}),
+				).Children(func() {
+				renderRatingBadgeContent(item, tagFontSize, scoreFontSize, padV, padH, colors)
+			})
+			continue
+		}
+		ui.Row().
+			Role(ui.RoleNone).
+			Style(s.Align(s.Center), s.Justify(s.Start), s.Gap(5), s.NoShrink(true)).
+			Children(func() {
+				renderRatingBadgeContent(item, tagFontSize, scoreFontSize, padV, padH, colors)
+			})
+	}
+}
+
+func renderCinemaRatingBadges(rating float64, ratings []MediaRating, externalIDs map[string]string, compact bool, colors func() studio.Colors) {
+	items := resolveDisplayRatings(rating, ratings, externalIDs, compact)
+	if len(items) == 0 {
+		return
+	}
+
+	groupGap := float32(12)
+	if compact {
 		groupGap = 9
 	}
 
 	rowStyle := []s.Attr{
 		s.Align(s.Center),
 		s.Justify(s.Start),
-		s.Gap(groupGap),
+		s.GapX(groupGap),
+		s.GapY(6),
 	}
 	if compact {
 		rowStyle = append(rowStyle, s.NoShrink(true))
@@ -879,46 +1137,7 @@ func renderCinemaRatingBadges(rating float64, ratings []MediaRating, externalIDs
 		Role(ui.RoleNone).
 		Style(rowStyle...).
 		Children(func() {
-			for _, item := range items {
-				providerTag, scoreText, badgeBg, badgeFg := ratingBadgeVisual(item)
-				ui.Row().
-					Role(ui.RoleNone).
-					Style(s.Align(s.Center), s.Justify(s.Start), s.Gap(5), s.NoShrink(true)).
-					Children(func() {
-						ui.Box().
-							Role(ui.RoleNone).
-							Style(
-								s.Padding(padV, padH),
-								s.Radius(4),
-								s.Background(badgeBg),
-								s.Align(s.Center),
-								s.Justify(s.Center),
-								s.NoShrink(true),
-							).Children(func() {
-							ui.Text(providerTag).Style(
-								s.FontSize(tagFontSize),
-								s.FontWeight(s.Bold),
-								s.LetterSpacing(-0.2),
-								s.SingleLine(true),
-								s.NoShrink(true),
-								s.TextColor(badgeFg),
-							)
-						})
-						ui.Text(scoreText).Style(
-							s.FontSize(scoreFontSize),
-							s.FontWeight(s.Semibold),
-							s.FontFeatures("tnum"),
-							s.SingleLine(true),
-							s.NoShrink(true),
-							s.Dynamic(func() s.Attr {
-								if colors == nil || colors().Dark {
-									return s.TextColor(s.RGBA(255, 255, 255, 0.96))
-								}
-								return s.TextColor(s.Hex("#111827"))
-							}),
-						)
-					})
-			}
+			renderCinemaRatingBadgeItems(rating, ratings, externalIDs, compact, colors)
 		})
 }
 
@@ -965,8 +1184,6 @@ func renderHeroGlassSpecBadge(text, label, tone string) {
 	}
 	box := ui.Box().
 		Style(
-			s.Height(22),
-			s.Padding(0, 8),
 			s.Radius(5),
 			s.BorderWidth(1),
 			s.Background(bg),
@@ -974,17 +1191,28 @@ func renderHeroGlassSpecBadge(text, label, tone string) {
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.NoShrink(true),
+			s.Dynamic(func() s.Attr {
+				if isBigScreenActive() {
+					return s.Of(s.Height(30), s.Padding(0, 12), s.Radius(7))
+				}
+				return s.Of(s.Height(22), s.Padding(0, 8))
+			}),
 		)
 	if label != "" {
 		box.Label(label)
 	}
 	box.Children(func() {
 		ui.Text(text).Style(
-			s.FontSize(11),
-			s.FontWeight(s.Semibold),
+			s.FontWeight(s.Bold),
 			s.FontFeatures("tnum"),
 			s.SingleLine(true),
 			s.TextColor(fg),
+			s.Dynamic(func() s.Attr {
+				if tk := currentLayoutTokens(); tk.BigScreen {
+					return s.FontSize(tk.Type.Badge)
+				}
+				return s.Of(s.FontSize(11), s.FontWeight(s.Semibold))
+			}),
 		)
 	})
 }
@@ -1031,27 +1259,137 @@ func (w *WelcomeWindow) detailEvalCtx(det *MediaDetail) map[string]any {
 	return ctx
 }
 
+func (w *WelcomeWindow) detailScrapeStateForSeason(det *MediaDetail, active *Season) DetailScrapeState {
+	if det == nil {
+		return 0
+	}
+	season := 0
+	if active != nil {
+		season = active.Number
+	}
+	if lib, ok := w.deps.Library.(interface {
+		DetailScrapeState(*MediaDetail, int) DetailScrapeState
+	}); ok {
+		return lib.DetailScrapeState(det, season)
+	}
+	return det.ScrapeState
+}
+
 func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string, colors func() studio.Colors) {
 	catalog := w.catalogDetailSession(mediaID)
+	locale := i18n.Locale()
 	sizes := newVersionSizes(viewCtx)
+	versionMenuOpen := ui.NewSignal(false)
+	moreOpen := ui.NewSignal(false)
+	var discover func(context.Context, string, int)
+	if catalog != nil {
+		if lib, ok := w.deps.Library.(interface {
+			DiscoverCatalogDetailRoutes(context.Context, string, int)
+		}); ok {
+			discover = lib.DiscoverCatalogDetailRoutes
+		}
+	} else {
+		if lib, ok := w.deps.Library.(interface {
+			DiscoverIndexedDetailRoutes(context.Context, string, int)
+		}); ok {
+			discover = lib.DiscoverIndexedDetailRoutes
+		}
+	}
+	discoveringSeason := ui.NewSignal(-1)
+	if discover != nil {
+		var cancel context.CancelFunc
+		type detailRouteQuery struct {
+			id       string
+			season   int
+			revision uint64
+			refresh  uint64
+		}
+		var last detailRouteQuery
+		ui.OnCleanup(func() {
+			if cancel != nil {
+				cancel()
+			}
+		})
+		ui.Effect(func() {
+			next := detailRouteQuery{id: mediaID, season: w.detailSeason.Get()}
+			loadRoutes := discover
+			if catalog != nil {
+				catalog.rev.Get()
+				season := detailSeasonByNumber(catalog.detail, next.season)
+				primarySeason := season != nil && season.Number == next.season
+				if catalog.skipDiscovery {
+					loadRoutes = nil
+					if lib, ok := w.deps.Library.(interface {
+						RestoreCatalogDetailRoutes(context.Context, string, int)
+					}); ok {
+						loadRoutes = lib.RestoreCatalogDetailRoutes
+					}
+				}
+				if !catalog.loaded || catalog.detail == nil || catalog.detail.Live || loadRoutes == nil || catalog.busy ||
+					catalog.err != nil || catalog.seasonErr[next.season] != nil || primarySeason && season.CatalogUnloaded ||
+					w.detailVersion.Get() != "" || primarySeason && w.episodeRoute.Get() != "" {
+					if cancel != nil {
+						cancel()
+						cancel = nil
+						w.poster.postIfBound(func() { discoveringSeason.Set(-1) })
+					}
+					return
+				}
+				next.id, next.revision = catalog.routeID, catalog.revision
+				next.refresh = catalog.refreshGeneration
+			}
+			if next == last {
+				return
+			}
+			last = next
+			if cancel != nil {
+				cancel()
+			}
+			var ctx context.Context
+			ctx, cancel = context.WithCancel(sizes.ctx)
+			w.poster.postIfBound(func() {
+				if ctx.Err() == nil {
+					discoveringSeason.Set(next.season)
+				}
+			})
+			go func() {
+				loadRoutes(ctx, next.id, next.season)
+				w.poster.postIfBound(func() {
+					if ctx.Err() == nil {
+						discoveringSeason.Set(-1)
+					}
+				})
+			}()
+		})
+	}
 	scroll := w.scrollFor("detail")
-	ui.ScrollView().
-		TrackScroll(scroll).
-		Label("Media Detail View").
-		Style(
-			s.Grow(1),
-			s.MinHeight(0),
-			s.Width(s.Fill),
-			s.Padding(0, 0, PagePadBottom, 0),
-			s.Gap(32),
-		).Children(func() {
+	seasonScroll := ui.NewScrollState()
+	seasonOffset := ui.NewSignal(float32(0))
+	view := ui.ScrollView().TrackScroll(scroll).Label("Media Detail View").Style(
+		s.Grow(1), s.MinHeight(0), s.Width(s.Fill),
+	)
+	viewport := view.Size()
+	content := func() {
 		ui.Dynamic(func() {
-			_ = w.dataRev.Get()
+			rev := w.dataRev.Get()
 			_ = w.pluginRev.Get()
 			if w.deps.Library == nil {
 				return
 			}
-			baseDet, ok := w.deps.Library.GetDetail(mediaID)
+			baseDet, ok := w.cachedDetail(rev, mediaID)
+			if next := i18n.Locale(); next != locale {
+				locale = next
+				if catalog != nil && catalog.source != "" {
+					catalog.cancelLoad()
+					season := 0
+					if catalog.detail != nil && len(catalog.detail.Seasons) > 1 {
+						season = w.detailSeason.Peek()
+					}
+					catalog.load(w, season, catalogOpen)
+				} else if catalog == nil && ok {
+					w.enrichDetailSeason(baseDet, w.detailSeason.Peek(), true)
+				}
+			}
 			if catalog != nil {
 				baseDet = catalog.update(w, baseDet)
 				ok = baseDet != nil
@@ -1069,45 +1407,56 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 			}
 
 			slots := w.pluginSlots()
+			tabs := w.detailSeasonTabs(baseDet)
 
 			// 1. Season-reactive Editorial Hero Stage + Metadata + Overview + Actions
 			ui.Dynamic(func() {
 				det, activeSeason := effectiveDetailForSeason(baseDet, w.detailSeason.Get())
 				evalCtx := w.detailEvalCtx(det)
+				isScraping := w.detailScrapeStateForSeason(baseDet, activeSeason) == DetailScraping
 
-				// Shared helper: renders the reference-style 4-tier left-aligned Hero metadata, overview & action stack.
-				renderHeroContent := func(heroMode bool) {
+				status := catalog.statusForSeason(activeSeason)
+				renderHeroText := func(heroMode bool) {
 					// 1. Clean Commanding Display Title (flush-left on 108 DIP rail; Magic Move glides seamlessly from Home Hero)
 					titleAttrs := []s.Attr{
 						s.Width(s.Fill),
 						s.FontWeight(s.Bold),
 						s.LetterSpacing(-0.9),
-						s.LineHeight(1.12),
 						s.TextAlign(s.Start),
 						s.Dynamic(func() s.Attr {
 							fs := float32(44)
-							if w.isBigScreen() {
-								fs = 48
+							lh := float32(1.12)
+							var extra s.Attr
+							if tk := w.layoutTokens(); tk.BigScreen {
+								fs = tk.Type.DisplayHero
 							} else if isCompactLayout() {
 								fs = 28
+								if vw := viewportWidth(); vw > 0 && vw < 430 {
+									fs = 26
+								}
+								lh = 1.18
+								extra = s.Of(s.MaxLines(3), s.Ellipsis("…"))
 							}
 							if heroMode && colors().Dark {
 								return s.Of(
 									s.FontSize(fs),
+									s.LineHeight(lh),
+									extra,
 									s.TextColor(s.Hex("#FFFFFF")),
 									ui.TextShadow(0, 2, 20, s.RGBA(0, 0, 0, 0.55)),
 								)
 							}
-							return s.Of(s.FontSize(fs), s.TextColor(colors().TextPrimary))
+							return s.Of(s.FontSize(fs), s.LineHeight(lh), extra, s.TextColor(colors().TextPrimary))
 						}),
 					}
-					if heroMode && det.ID != "" && w.detailCoverTag.Peek() == "" {
-						titleAttrs = append(titleAttrs, ui.Animate(heroTitleMatchTransition(det.ID)))
+					var matchID, logoKey string
+					if heroMode {
+						logoKey = heroLogoKey(det.Title, "", baseDet)
+						if w.detailCoverTag.Peek() == "" && !w.isMobileDetailPresentation() {
+							matchID = det.ID
+						}
 					}
-					ui.Text(det.Title).
-						Role(ui.RoleNone).
-						Label("Detail Hero Title").
-						Style(titleAttrs...)
+					w.renderHeroTitle(viewCtx, det.Title, logoKey, matchID, true, titleAttrs...)
 
 					// 2. Primary Metadata Row: Genres • Year • [IMDb/BGM/TMDB] Rating
 					countryLbl := detailLocalizeCountries(det.Countries)
@@ -1127,11 +1476,13 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 						Label("Detail Meta Primary").
 						Style(
 							s.Width(s.Fill),
+							s.MinHeight(24),
 							s.Margin(14, 0, 0, 0),
 							s.Wrap(true),
 							s.Align(s.Center),
 							s.Justify(s.Start),
-							s.Gap(10),
+							s.GapX(10),
+							s.GapY(6),
 						).Children(func() {
 						primaryColor := func() s.Color {
 							if heroMode && colors().Dark {
@@ -1139,6 +1490,20 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 							}
 							return s.Hex("#374151")
 						}
+						metaTokenStyle := s.Of(
+							s.FontWeight(s.Medium),
+							s.FontFeatures("tnum"),
+							s.SingleLine(true),
+							s.NoShrink(true),
+							s.TextAlign(s.Start),
+							s.Dynamic(func() s.Attr {
+								fs := float32(15)
+								if w.isBigScreen() {
+									fs = 17.5
+								}
+								return s.Of(s.FontSize(fs), s.TextColor(primaryColor()))
+							}),
+						)
 						if det.Kind == MediaVideo {
 							if plat := platformDisplayName(det.Platform); plat != "" {
 								if heroMode && colors().Dark {
@@ -1166,25 +1531,39 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 							}
 							if len(meta) > 0 {
 								ui.Text(strings.Join(meta, "  ·  ")).Style(
-									s.FontSize(15),
 									s.FontWeight(s.Medium),
 									s.FontFeatures("tnum"),
 									s.TextAlign(s.Start),
-									s.Dynamic(func() s.Attr { return s.TextColor(primaryColor()) }),
+									s.Dynamic(func() s.Attr {
+										fs := float32(15)
+										if w.isBigScreen() {
+											fs = 17.5
+										}
+										return s.Of(s.FontSize(fs), s.TextColor(primaryColor()))
+									}),
 								)
 							}
 							if det.Rating > 0 || len(det.Ratings) > 0 {
-								renderHeroDotSeparator(colors)
-								renderCinemaRatingBadges(det.Rating, det.Ratings, det.ExternalIDs, false, colors)
+								if len(meta) > 0 {
+									renderHeroDotSeparator(colors)
+								}
+								renderCinemaRatingBadgeItemsWithAction(det.Rating, det.Ratings, effectiveExternalIDs(det), det.Kind, false, colors, w.deps.Actions.OpenExternalURL)
+							} else if platformDisplayName(det.Platform) == "" && len(meta) == 0 && (catalog.isInitialLoading() || isScraping) {
+								renderDetailPrimaryMetaSkeleton(heroMode, colors)
 							}
 						} else {
 							hasPrev := false
 							if len(displayGenres) > 0 {
 								ui.Text(strings.Join(displayGenres, " • ")).Style(
-									s.FontSize(15),
 									s.FontWeight(s.Medium),
 									s.TextAlign(s.Start),
-									s.Dynamic(func() s.Attr { return s.TextColor(primaryColor()) }),
+									s.Dynamic(func() s.Attr {
+										fs := float32(15)
+										if w.isBigScreen() {
+											fs = 17.5
+										}
+										return s.Of(s.FontSize(fs), s.TextColor(primaryColor()))
+									}),
 								)
 								hasPrev = true
 							}
@@ -1192,20 +1571,16 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 								if hasPrev {
 									renderHeroDotSeparator(colors)
 								}
-								ui.Text(yr).Style(
-									s.FontSize(15),
-									s.FontWeight(s.Medium),
-									s.FontFeatures("tnum"),
-									s.TextAlign(s.Start),
-									s.Dynamic(func() s.Attr { return s.TextColor(primaryColor()) }),
-								)
+								ui.Text(yr).Style(metaTokenStyle)
 								hasPrev = true
 							}
 							if det.Rating > 0 || len(det.Ratings) > 0 {
 								if hasPrev {
 									renderHeroDotSeparator(colors)
 								}
-								renderCinemaRatingBadges(det.Rating, det.Ratings, det.ExternalIDs, false, colors)
+								renderCinemaRatingBadgeItemsWithAction(det.Rating, det.Ratings, effectiveExternalIDs(det), det.Kind, false, colors, w.deps.Actions.OpenExternalURL)
+							} else if !hasPrev && (catalog.isInitialLoading() || isScraping) {
+								renderDetailPrimaryMetaSkeleton(heroMode, colors)
 							}
 						}
 					})
@@ -1228,8 +1603,13 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 						pluginMetaMuts = append(pluginMetaMuts, metaRes.SlotAugments...)
 					}
 
+					hasExplicitSecondary := (det.Kind != MediaVideo && (strings.TrimSpace(det.Status) != "" || runtimeLbl != "" || countryLbl != "")) ||
+						det.IsOffline || det.IsDownloading || det.ScrapeLocked || len(pluginMetaMuts) > 0
 					hasSecondary := (det.Kind != MediaVideo && (statusLbl != "" || runtimeLbl != "" || countryLbl != "")) ||
 						det.IsOffline || det.IsDownloading || det.ScrapeLocked || len(pluginMetaMuts) > 0
+					if !hasExplicitSecondary && (catalog.isInitialLoading() || isScraping) && det.Kind != MediaVideo {
+						hasSecondary = false
+					}
 
 					if hasSecondary {
 						ui.Row().
@@ -1237,11 +1617,13 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 							Label("Detail Meta Secondary").
 							Style(
 								s.Width(s.Fill),
+								s.MinHeight(28),
 								s.Margin(10, 0, 0, 0),
 								s.Wrap(true),
 								s.Align(s.Center),
 								s.Justify(s.Start),
-								s.Gap(10),
+								s.GapX(10),
+								s.GapY(6),
 							).Children(func() {
 							secColor := func() s.Color {
 								if heroMode && colors().Dark {
@@ -1255,8 +1637,6 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 									Role(ui.RoleNone).
 									Label("Detail Status Pill").
 									Style(
-										s.Height(28),
-										s.Padding(0, 11),
 										s.Radius(6),
 										s.BorderWidth(1),
 										s.Align(s.Center),
@@ -1264,28 +1644,37 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 										s.NoShrink(true),
 										s.Dynamic(func() s.Attr {
 											sc := colors()
+											dim := s.Of(s.Height(28), s.Padding(0, 11))
+											if w.isBigScreen() {
+												dim = s.Of(s.Height(36), s.Padding(0, 14))
+											}
 											if heroMode && sc.Dark {
 												return s.Of(
+													dim,
 													s.Background(s.RGBA(255, 255, 255, 0.06)),
 													s.BorderColor(s.RGBA(255, 255, 255, 0.44)),
 												)
 											}
 											return s.Of(
+												dim,
 												s.Background(s.RGBA(15, 23, 42, 0.03)),
 												s.BorderColor(s.RGBA(15, 23, 42, 0.24)),
 											)
 										}),
 									).Children(func() {
 									ui.Text(statusLbl).Style(
-										s.FontSize(13),
 										s.FontWeight(s.Medium),
 										s.SingleLine(true),
 										s.Dynamic(func() s.Attr {
 											sc := colors()
-											if heroMode && sc.Dark {
-												return s.TextColor(s.RGBA(255, 255, 255, 0.94))
+											fs := float32(13)
+											if tk := w.layoutTokens(); tk.BigScreen {
+												fs = tk.Type.Badge
 											}
-											return s.TextColor(sc.TextPrimary)
+											if heroMode && sc.Dark {
+												return s.Of(s.FontSize(fs), s.TextColor(s.RGBA(255, 255, 255, 0.94)))
+											}
+											return s.Of(s.FontSize(fs), s.TextColor(sc.TextPrimary))
 										}),
 									)
 								})
@@ -1296,11 +1685,18 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 									renderHeroDotSeparator(colors)
 								}
 								ui.Text(runtimeLbl).Style(
-									s.FontSize(15),
 									s.FontWeight(s.Medium),
 									s.FontFeatures("tnum"),
+									s.SingleLine(true),
+									s.NoShrink(true),
 									s.TextAlign(s.Start),
-									s.Dynamic(func() s.Attr { return s.TextColor(secColor()) }),
+									s.Dynamic(func() s.Attr {
+										fs := float32(15)
+										if w.isBigScreen() {
+											fs = 17.5
+										}
+										return s.Of(s.FontSize(fs), s.TextColor(secColor()))
+									}),
 								)
 								hasPrev = true
 							}
@@ -1309,10 +1705,17 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 									renderHeroDotSeparator(colors)
 								}
 								ui.Text(countryLbl).Style(
-									s.FontSize(15),
 									s.FontWeight(s.Medium),
+									s.SingleLine(true),
+									s.NoShrink(true),
 									s.TextAlign(s.Start),
-									s.Dynamic(func() s.Attr { return s.TextColor(secColor()) }),
+									s.Dynamic(func() s.Attr {
+										fs := float32(15)
+										if w.isBigScreen() {
+											fs = 17.5
+										}
+										return s.Of(s.FontSize(fs), s.TextColor(secColor()))
+									}),
 								)
 								hasPrev = true
 							}
@@ -1371,6 +1774,8 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 								}
 							}
 						})
+					} else if (catalog.isInitialLoading() || isScraping) && det.Kind != MediaVideo {
+						renderDetailSecondaryMetaSkeleton(heroMode, colors)
 					}
 
 					// 4. Synopsis / Overview (strictly left-aligned, airy line-height, expandable)
@@ -1381,14 +1786,17 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 								expanded := w.detailOverviewExpanded.Get()
 								attrs := []s.Attr{
 									s.Width(s.Fill),
-									s.FontSize(15),
 									s.LineHeight(1.64),
 									s.TextAlign(s.Start),
 									s.Dynamic(func() s.Attr {
-										if heroMode && colors().Dark {
-											return s.TextColor(s.RGBA(255, 255, 255, 0.84))
+										fs := float32(15)
+										if tk := w.layoutTokens(); tk.BigScreen {
+											fs = tk.Type.Body
 										}
-										return s.TextColor(s.Hex("#4B5563"))
+										if heroMode && colors().Dark {
+											return s.Of(s.FontSize(fs), s.TextColor(s.RGBA(255, 255, 255, 0.86)))
+										}
+										return s.Of(s.FontSize(fs), s.TextColor(s.Hex("#4B5563")))
 									}),
 								}
 								if !expanded && needsExpand {
@@ -1405,6 +1813,7 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 										toggleLabel = i18n.T("welcome.detail.less")
 									}
 									ui.ButtonBase().
+										FocusRing(false).
 										Label(toggleLabel).
 										OnClick(func() { w.detailOverviewExpanded.Set(!expanded) }).
 										Style(
@@ -1425,15 +1834,58 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 												)
 											}),
 										).Children(func() {
-										ui.Text(toggleLabel).Style(s.FontSize(13), s.FontWeight(s.Medium))
+										ui.Text(toggleLabel).Style(
+											s.FontWeight(s.Medium),
+											s.Dynamic(func() s.Attr {
+												if tk := w.layoutTokens(); tk.BigScreen {
+													return s.Of(s.FontSize(tk.Type.Control), s.FontWeight(s.Semibold))
+												}
+												return s.FontSize(13)
+											}),
+										)
 									})
 								}
 							})
 						})
+					} else if catalog.isLoading(activeSeason) || isScraping {
+						renderDetailOverviewSkeleton(heroMode, colors)
 					}
 
-					// 4. Primary Action Row: Uniform 48 DIP Capsule Play CTA + Circular Action Buttons (flush-left, no duplicate SxEx text above)
-					moreOpen := ui.NewSignal(false)
+					if status.label != "" && !catalog.isLoading(activeSeason) {
+						ui.Text(status.label).Label("Catalog Detail Status").Style(
+							s.Width(s.Fill), s.Margin(16, 0, 0, 0), s.FontSize(14), s.LineHeight(1.4),
+							s.Dynamic(func() s.Attr {
+								if status.failed {
+									return s.TextColor(colors().Warning)
+								}
+								return s.TextColor(colors().TextSecondary)
+							}),
+						)
+					}
+				}
+				renderHeroContent := func(heroMode bool) {
+					// Keep the synopsis at reading width. Give the controls room
+					// for the season's scrape status before they wrap.
+					if heroMode {
+						ui.Column().
+							Role(ui.RoleNone).
+							Style(
+								s.Width(s.Fill),
+								s.Align(s.Start),
+								s.Gap(0),
+								s.Dynamic(func() s.Attr {
+									if w.isBigScreen() {
+										return s.MaxWidth(840)
+									}
+									return s.MaxWidth(600)
+								}),
+							).Children(func() {
+							renderHeroText(true)
+						})
+					} else {
+						renderHeroText(false)
+					}
+					// 4. Primary action row.
 					ui.Row().
 						Role(ui.RoleNone).
 						Label("Detail Hero Actions").
@@ -1444,13 +1896,22 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 							s.Align(s.Center),
 							s.Justify(s.Start),
 							s.Gap(12),
+							s.Dynamic(func() s.Attr { return s.MinHeight(detailActionHeight()) }),
 						).Children(func() {
 						// Iconic Capsule Play CTA Button (White on Dark, Crisp Ink on Light)
-						if catalog.playable() {
-							playLabel := detailPlayCTALabelForSeason(det, activeSeason)
-							playBtn := ui.ButtonBase().
+						if catalog.playableForDetail(det, activeSeason) {
+							playLabel := func() string {
+								ep, _ := detailSelectedEpisode(det, activeSeason, w.episodeRoute.Get())
+								return detailPlayCTALabelForEpisode(det, ep)
+							}
+							var playBtn ui.Element
+							playBtn = ui.ButtonBase().
+								FocusRing(false).
 								Label(playLabel).
-								OnClick(func() { w.playDetailMediaForSeason(det, activeSeason) }).
+								OnClick(func() {
+									w.capturePlayerLaunchOrigin(playBtn, 22)
+									w.playDetailMediaForSeason(det, activeSeason)
+								}).
 								OnFocus(func(in bool) {
 									if in {
 										w.rememberFocus("detail:"+mediaID, "play-cta")
@@ -1469,9 +1930,11 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 										sizeAttr := s.Of(s.MinWidth(176), s.Padding(0, 28))
 										if isCompactLayout() {
 											sizeAttr = s.Of(s.MinWidth(140), s.Padding(0, 20))
+										} else if w.isBigScreen() {
+											sizeAttr = s.Of(s.MinWidth(240), s.Padding(0, 36))
 										}
 										sizeAttr = s.Of(sizeAttr, s.Height(height), s.MinHeight(height))
-										focusAttr := bigScreenFocusAttr(colors(), w.scaleTokens())
+										focusAttr := studio.BigScreenFocusPrimaryCTAAttr(colors(), w.layoutTokens())
 										if colors().Dark {
 											return s.Of(
 												sizeAttr,
@@ -1506,8 +1969,8 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 									s.SingleLine(true),
 									s.Dynamic(func() s.Attr {
 										fs := float32(15)
-										if w.isBigScreen() {
-											fs = w.scaleTokens().BodyFontSize
+										if tk := w.layoutTokens(); tk.BigScreen {
+											fs = tk.Type.Control
 										}
 										return s.FontSize(fs)
 									}),
@@ -1515,11 +1978,12 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 							})
 							w.registerFocusElement("detail:"+mediaID, "play-cta", playBtn, true, func() { w.playDetailMediaForSeason(det, activeSeason) })
 
+						} else if catalog.isLoading(activeSeason) {
+							renderDetailActionLoadingSkeleton(det, heroMode, colors, status.label)
 						}
-						w.renderDetailOrigins(mediaID, colors)
-						catalog.renderStatus(w, colors)
-						if catalog != nil && catalog.playable() && len(det.Versions) == 0 {
-							w.renderCatalogVersions(det, activeSeason, sizes, colors)
+						catalog.renderStatusActions(w, status, colors)
+						if catalog.playableForDetail(det, activeSeason) {
+							w.renderCatalogVersions(catalog, det, activeSeason, sizes, versionMenuOpen, heroMode, colors)
 						}
 						// Circular Frosted Favorite Button (Kubai star outline -> golden filled star)
 						favLabel := i18n.T("welcome.detail.favorite")
@@ -1527,6 +1991,7 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 							favLabel = i18n.T("welcome.detail.favorited")
 						}
 						favBtn := ui.ButtonBase().
+							FocusRing(false).
 							Label(favLabel).
 							Tooltip(favLabel).
 							OnClick(func() {
@@ -1559,25 +2024,37 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 							}
 						})
 
+						showMoreMatchActions := catalog == nil || (!det.Live && (det.Kind == MediaMovie || det.Kind == MediaSeries))
+						canRefresh := catalog.canRefresh(activeSeason, status)
+						isRefreshing := canRefresh && catalog.isRefreshing(activeSeason)
+						detailCircleBtnStyle := func() s.Attr {
+							if heroMode {
+								return detailHeroCircleBtnStyle(false, colors)
+							}
+							return s.Of(
+								studio.SecondaryBtnStyle(colors),
+								s.Width(48),
+								s.Height(48),
+								s.Padding(0),
+								s.Radius(24),
+								s.Align(s.Center),
+								s.Justify(s.Center),
+							)
+						}
+
 						// Circular Frosted More Actions (⋯) Button + unified tvOS MenuBase menu
-						if catalog == nil {
+						// (shows a circular spinner while a user-initiated catalog refresh is in flight).
+						if isRefreshing && !catalog.revalidating {
+							ui.Box().Style(detailCircleBtnStyle()).Children(func() {
+								ui.Spinner().Label(i18n.T("common.refreshing")).Style(s.Width(16), s.Height(16))
+							})
+						} else if catalog == nil || (canRefresh && (!catalog.busy || catalog.revalidating)) || (catalog != nil && catalog.partial) {
 							moreLabel := i18n.T("welcome.detail.moreActions")
 							moreBtn := ui.ButtonBase().
+								FocusRing(false).
 								Label(moreLabel).
-								Tooltip(moreLabel)
-							if heroMode {
-								moreBtn.Style(detailHeroCircleBtnStyle(false, colors))
-							} else {
-								moreBtn.Style(
-									studio.SecondaryBtnStyle(colors),
-									s.Width(48),
-									s.Height(48),
-									s.Padding(0),
-									s.Radius(24),
-									s.Align(s.Center),
-									s.Justify(s.Center),
-								)
-							}
+								Tooltip(moreLabel).
+								Style(detailCircleBtnStyle())
 							moreBtn.Children(func() {
 								welcomeMoreDotsIcon(19, func(dark bool) s.Color {
 									if dark {
@@ -1588,51 +2065,80 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 							})
 
 							studio.AttachMenu(moreBtn, moreOpen, "Detail More Actions Menu", 232, colors, func(m *studio.MenuBuilder) {
-								showDownload := !det.IsOffline && !det.IsDownloading && w.deps.Downloads != nil && det.SourceID != "" && det.RemotePath != ""
-								showOfflineSection := det.IsOffline || det.IsDownloading || showDownload
-								showSourceURL := det.SourceURL != "" && w.deps.Actions.OpenExternalURL != nil
+								req, showDownload := w.selectedDownload(det, nil, "")
+								offline, downloading, taskID := det.IsOffline, det.IsDownloading, det.OfflineTaskID
+								if id := w.detailVersion.Peek(); id != "" && det.Kind != MediaSeries {
+									offline, downloading, taskID = false, false, ""
+									for _, v := range det.Versions {
+										if v.ID == id {
+											offline, downloading, taskID = v.IsLocalCopy, v.IsDownloading, v.OfflineTaskID
+											break
+										}
+									}
+								}
+								showOfflineSection := showMoreMatchActions && (offline || downloading || showDownload)
+								showSourceURL := showMoreMatchActions && catalog == nil && det.SourceURL != "" && w.deps.Actions.OpenExternalURL != nil
 
-								if det.IsOffline {
-									m.Item(i18n.T("welcome.detail.viewDownloads"), false, func() {
-										w.SelectNav(NavDownloads)
-									}, func() {
-										welcomeLineIcon("check", 14.5, 2.0, detailPositiveIconColor)
-										ui.Text(i18n.T("welcome.detail.viewDownloads")).Role(ui.RoleNone).Style(
-											s.Grow(1), s.MinWidth(0), s.FontSize(13.5), s.FontWeight(s.Medium), s.SingleLine(true), s.Ellipsis("…"), s.TextAlign(s.Start),
-										)
-									})
-									if det.OfflineTaskID != "" && w.deps.Downloads != nil {
-										taskID := det.OfflineTaskID
-										m.Item(i18n.T("welcome.detail.removeOffline"), true, func() {
-											_ = w.deps.Downloads.Delete(taskID)
-											w.Refresh()
+								if canRefresh {
+									if isRefreshing {
+										refreshingLabel := i18n.T("common.refreshing")
+										el := m.Item(refreshingLabel, false, func() {}, func() {
+											ui.Spinner().Label(refreshingLabel).Style(s.Width(14.5), s.Height(14.5))
+											ui.Text(refreshingLabel).Role(ui.RoleNone).Style(
+												s.Grow(1), s.MinWidth(0), s.FontSize(13.5), s.FontWeight(s.Medium), s.SingleLine(true), s.Ellipsis("…"), s.TextAlign(s.Start),
+											)
+										})
+										el.Style(s.Cursor(s.CursorDefault))
+									} else {
+										refreshLabel := i18n.T("common.refresh")
+										m.Item(refreshLabel, false, func() {
+											catalog.triggerRefresh(w, status)
 										}, func() {
-											welcomeLineIcon("trash", 14.5, 1.75, detailDangerIconColor)
-											ui.Text(i18n.T("welcome.detail.removeOffline")).Role(ui.RoleNone).Style(
+											welcomeLineIcon("refresh", 14.5, 1.75, studio.MutedIconColor)
+											ui.Text(refreshLabel).Role(ui.RoleNone).Style(
 												s.Grow(1), s.MinWidth(0), s.FontSize(13.5), s.FontWeight(s.Medium), s.SingleLine(true), s.Ellipsis("…"), s.TextAlign(s.Start),
 											)
 										})
 									}
-								} else if det.IsDownloading {
-									el := m.Item(i18n.T("welcome.detail.downloadingProgress"), false, func() {
-										w.SelectNav(NavDownloads)
-									}, func() {
-										welcomeLineIcon("download", 14.5, 1.85, detailBrandIconColor)
-										ui.Text(i18n.T("welcome.detail.downloadingProgress")).Role(ui.RoleNone).Style(
-											s.Grow(1), s.MinWidth(0), s.FontSize(13.5), s.FontWeight(s.Medium), s.SingleLine(true), s.Ellipsis("…"), s.TextAlign(s.Start),
-										)
-									})
-									el.Style(s.Dynamic(func() s.Attr { return s.TextColor(colors().Brand) }))
-								} else if showDownload {
-									m.Item(i18n.T("welcome.detail.download"), false, func() {
-										_ = w.deps.Downloads.Enqueue(det.SourceID, det.RemotePath, det.Title)
-										w.Refresh()
-									}, func() {
-										welcomeLineIcon("download", 14.5, 1.75, studio.MutedIconColor)
-										ui.Text(i18n.T("welcome.detail.download")).Role(ui.RoleNone).Style(
-											s.Grow(1), s.MinWidth(0), s.FontSize(13.5), s.FontWeight(s.Medium), s.SingleLine(true), s.TextAlign(s.Start),
-										)
-									})
+									if showOfflineSection || showSourceURL || showMoreMatchActions {
+										m.Separator()
+									}
+								}
+
+								if showOfflineSection {
+									if offline {
+										m.Item(i18n.T("welcome.detail.viewDownloads"), false, func() {
+											w.SelectNav(NavDownloads)
+										}, func() {
+											welcomeLineIcon("check", 14.5, 2.0, detailPositiveIconColor)
+											ui.Text(i18n.T("welcome.detail.viewDownloads")).Role(ui.RoleNone).Style(
+												s.Grow(1), s.MinWidth(0), s.FontSize(13.5), s.FontWeight(s.Medium), s.SingleLine(true), s.Ellipsis("…"), s.TextAlign(s.Start),
+											)
+										})
+										if taskID != "" && w.deps.Downloads != nil {
+											m.Item(i18n.T("welcome.detail.removeOffline"), true, func() {
+												_ = w.deps.Downloads.Delete(taskID)
+												w.Refresh()
+											}, func() {
+												welcomeLineIcon("trash", 14.5, 1.75, detailDangerIconColor)
+												ui.Text(i18n.T("welcome.detail.removeOffline")).Role(ui.RoleNone).Style(
+													s.Grow(1), s.MinWidth(0), s.FontSize(13.5), s.FontWeight(s.Medium), s.SingleLine(true), s.Ellipsis("…"), s.TextAlign(s.Start),
+												)
+											})
+										}
+									} else if downloading {
+										el := m.Item(i18n.T("welcome.detail.downloadingProgress"), false, func() {
+											w.SelectNav(NavDownloads)
+										}, func() {
+											welcomeLineIcon("download", 14.5, 1.85, detailBrandIconColor)
+											ui.Text(i18n.T("welcome.detail.downloadingProgress")).Role(ui.RoleNone).Style(
+												s.Grow(1), s.MinWidth(0), s.FontSize(13.5), s.FontWeight(s.Medium), s.SingleLine(true), s.Ellipsis("…"), s.TextAlign(s.Start),
+											)
+										})
+										el.Style(s.Dynamic(func() s.Attr { return s.TextColor(colors().Brand) }))
+									} else if showDownload {
+										w.renderDownloadChoice(m, req)
+									}
 								}
 
 								if showSourceURL {
@@ -1647,95 +2153,51 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 									})
 								}
 
-								if showOfflineSection || showSourceURL {
+								if (showOfflineSection || showSourceURL) && showMoreMatchActions {
 									m.Separator()
 								}
 
-								m.Item(i18n.T("welcome.detail.rematch"), false, func() {
-									w.openRematchDialog(viewCtx, det.ID, det.Title)
-								}, func() {
-									welcomeLineIcon("refresh", 14.5, 1.75, studio.MutedIconColor)
-									ui.Text(i18n.T("welcome.detail.rematch")).Role(ui.RoleNone).Style(
-										s.Grow(1), s.MinWidth(0), s.FontSize(13.5), s.FontWeight(s.Medium), s.SingleLine(true), s.TextAlign(s.Start),
-									)
-								})
+								if showMoreMatchActions {
+									m.Item(i18n.T("welcome.detail.rematch"), false, func() {
+										w.openRematchDialog(viewCtx, det.ID, det.Title)
+									}, func() {
+										welcomeLineIcon("refresh", 14.5, 1.75, studio.MutedIconColor)
+										ui.Text(i18n.T("welcome.detail.rematch")).Role(ui.RoleNone).Style(
+											s.Grow(1), s.MinWidth(0), s.FontSize(13.5), s.FontWeight(s.Medium), s.SingleLine(true), s.TextAlign(s.Start),
+										)
+									})
 
-								lockLabel := i18n.T("welcome.detail.lockMatch")
-								lockWeight := s.Medium
-								if det.ScrapeLocked {
-									lockLabel = i18n.T("welcome.detail.unlockMatch")
-									lockWeight = s.Semibold
-								}
-								lockEl := m.Item(lockLabel, false, func() {
-									_ = w.deps.Library.SetScrapeLocked(det.ID, !det.ScrapeLocked)
-									w.Refresh()
-								}, func() {
+									lockLabel := i18n.T("welcome.detail.lockMatch")
+									lockWeight := s.Medium
 									if det.ScrapeLocked {
-										welcomeLineIcon("unlock", 14.5, 1.75, detailBrandIconColor)
-									} else {
-										welcomeLineIcon("lock", 14.5, 1.75, studio.MutedIconColor)
+										lockLabel = i18n.T("welcome.detail.unlockMatch")
+										lockWeight = s.Semibold
 									}
-									ui.Text(lockLabel).Role(ui.RoleNone).Style(
-										s.Grow(1), s.MinWidth(0), s.FontSize(13.5), s.FontWeight(lockWeight), s.SingleLine(true), s.TextAlign(s.Start),
-									)
+									lockEl := m.Item(lockLabel, false, func() {
+										_ = w.deps.Library.SetScrapeLocked(det.ID, !det.ScrapeLocked)
+										w.Refresh()
+									}, func() {
+										if det.ScrapeLocked {
+											welcomeLineIcon("unlock", 14.5, 1.75, detailBrandIconColor)
+										} else {
+											welcomeLineIcon("lock", 14.5, 1.75, studio.MutedIconColor)
+										}
+										ui.Text(lockLabel).Role(ui.RoleNone).Style(
+											s.Grow(1), s.MinWidth(0), s.FontSize(13.5), s.FontWeight(lockWeight), s.SingleLine(true), s.TextAlign(s.Start),
+										)
+										if det.ScrapeLocked {
+											welcomeLineIcon("check", 14, 2.2, detailBrandIconColor)
+										}
+									})
 									if det.ScrapeLocked {
-										welcomeLineIcon("check", 14, 2.2, detailBrandIconColor)
+										lockEl.Style(s.Dynamic(func() s.Attr { return s.TextColor(colors().Brand) }))
 									}
-								})
-								if det.ScrapeLocked {
-									lockEl.Style(s.Dynamic(func() s.Attr { return s.TextColor(colors().Brand) }))
 								}
 							}, ui.Placement{Side: ui.SideBottom, Align: s.Start, Offset: 8})
 
 						}
-						// Multi-version frosted pill selector when > 1 version exists
-						if catalog != nil && catalog.playable() && len(det.Versions) > 0 {
-							w.renderCatalogVersions(det, activeSeason, sizes, colors)
-						} else if catalog == nil && len(det.Versions) > 1 {
-							vals := make([]string, len(det.Versions))
-							lbls := make(map[string]string, len(det.Versions))
-							known := make(map[string]int64, len(det.Versions))
-							for i, v := range det.Versions {
-								vals[i] = v.ID
-								known[v.ID] = v.Size
-								lbl := v.Label
-								if lbl == "" {
-									lbl = v.Resolution + " " + v.VideoCodec
-								}
-								if v.IsLocalCopy {
-									lbl += " (" + i18n.T("welcome.badge.offline") + ")"
-								}
-								lbls[v.ID] = strings.TrimSpace(lbl)
-							}
-							// A catalog refresh can replace the underlying file. Keep the
-							// trigger, file information and play action on the same route.
-							if _, ok := lbls[w.detailVersion.Peek()]; !ok {
-								w.detailVersion.Set(vals[0])
-							}
-							verSel := studio.SelectNamed(w.detailVersion, vals, func(id string) string {
-								if lbl, ok := lbls[id]; ok {
-									return lbl
-								}
-								return id
-							}, colors, studio.WithSelectMenuMinWidth(332), studio.WithSelectImmersive(func() bool { return heroMode }),
-								studio.WithSelectMenuDetail(func() { sizes.load(w, det) }, func(id string) string {
-									if known[id] > 0 {
-										return formatBytes(known[id])
-									}
-									return firstNonEmptyStr(sizes.label(id).Get(), "—")
-								})).Label(i18n.T("welcome.detail.version"))
-							if heroMode {
-								verSel.Style(
-									s.Height(48),
-									s.MinHeight(48),
-									s.Padding(0, 18),
-									s.Radius(24),
-								)
-							}
-						}
-
-						if catalog == nil {
-							w.renderDetailScrapeStatus(baseDet, colors)
+						if catalog == nil || catalog.loaded && !det.Live && (det.Kind == MediaMovie || det.Kind == MediaSeries) {
+							w.renderDetailScrapeStatus(baseDet, activeSeason, colors)
 						}
 
 						// Plugin-contributed action buttons (welcome.detail.actions)
@@ -1765,6 +2227,7 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 								lbl := firstNonEmptyStr(mt.Surface.Title, mt.ID)
 								icon := firstNonEmptyStr(mt.Surface.Icon, "sparkles")
 								pBtn := ui.ButtonBase().
+									FocusRing(false).
 									Label(lbl).
 									Tooltip(mt.Surface.Tooltip).
 									OnClick(func() {
@@ -1826,23 +2289,21 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 				// 1. Transparent Editorial Hero Stage floating seamlessly over the unified full-window cover backdrop
 				// (all media kinds — Movie, Series, and MediaVideo — share renderFullWindowBackdrop / renderDetailCoverMorphLayer + renderBackdropScrims).
 				renderBuiltinHero := func(extraOverlays []pluginui.SlotMutation) {
-					hasBackdrop := det.BackdropKey != ""
-					showFramedPoster := !hasBackdrop && det.PosterKey != "" && det.Kind != MediaVideo
-					var heroSig *ui.Signal[*ui.Bitmap]
+					showFramedPoster := detailUsesPosterBackdropFallback(det)
+					var heroSig *ui.Signal[artworkSlot]
 					if showFramedPoster {
-						heroBmp, heroResolved := w.peekHeroPoster(det.PosterKey)
-						heroSig = ui.NewSignal(heroBmp)
-						if !heroResolved {
-							disposed := false
-							ui.OnCleanup(func() { disposed = true })
-							w.requestHeroArtwork(viewCtx, det.PosterKey, func(bmp *ui.Bitmap) {
-								w.poster.post(func() {
-									if !disposed && bmp != nil {
-										heroSig.Set(bmp)
-									}
-								})
+						heroSig = w.loadHeroArtwork(viewCtx, det.PosterKey, true)
+					}
+					renderPoster := func() {
+						ui.Show(func() bool { return heroSig.Get().Ready() }, func() {
+							ui.Image(func() ui.ImageSource { return heroSig.Get().bmp }).
+								Fit(ui.Cover).
+								Style(s.Position(s.Absolute), s.Insets(0))
+						}, func() {
+							ui.Show(func() bool { return heroSig.Get().Loading() }, func() {
+								renderDetailArtworkShimmerOverlay(10, colors)
 							})
-						}
+						})
 					}
 
 					ui.Box().
@@ -1857,47 +2318,67 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 							s.Justify(s.End),
 							s.Background(s.Transparent),
 							s.Dynamic(func() s.Attr {
+								if len(tabs) > 1 && isCompactLayout() {
+									// Budget for the folded synopsis and controls across seasons.
+									return s.MinHeight(compactDetailHeroTopPad(viewportTitleBar()) + 312)
+								}
+								if isFoldableUnfoldedPortrait() {
+									return s.MinHeight(460)
+								}
 								if isCompactLayout() {
-									if platform.IsShortViewport(viewportSize().Height) {
-										return s.MinHeight(290)
+									if isFoldableCoverPosture() {
+										return s.MinHeight(324)
 									}
-									return s.MinHeight(340)
+									if platform.IsShortViewport(viewportSize().Height) {
+										return s.MinHeight(348)
+									}
+									return s.MinHeight(424)
 								}
 								if isMobileShortLandscape() {
-									return s.MinHeight(370)
+									return s.MinHeight(388)
 								}
-								return s.MinHeight(480)
+								return s.MinHeight(548)
 							}),
 						).Children(func() {
 						// When only vertical poster artwork is available (no wide backdrop), display the crisp
-						// framed 2:3 poster subtly on the right stage on desktop (stacked inline above title on compact).
+						// framed 2:3 poster subtly on the right stage on desktop & iPhone Duo unfolded portrait
+						// (stacked inline above title on narrow phones).
+						showRightStagePoster := func() bool {
+							return (!isCompactLayout() || isFoldableUnfoldedPortrait()) && (heroSig.Get().Ready() || heroSig.Get().Loading())
+						}
 						if showFramedPoster {
-							ui.Show(func() bool { return !isCompactLayout() && heroSig.Get() != nil }, func() {
+							ui.Show(showRightStagePoster, func() {
 								ui.Box().
 									Role(ui.RoleNone).
 									Label("Detail Hero Poster").
 									PassThrough(true).
 									Style(
 										s.Position(s.Absolute),
-										s.Right(studio.ContentPadX+16),
 										s.Bottom(24),
 										s.ZIndex(2),
-										s.Width(180),
 										s.AspectRatio(2.0/3.0),
 										s.Radius(12),
 										s.BorderWidth(1),
-										s.BorderColor(s.RGBA(255, 255, 255, 0.22)),
 										s.Overflow(s.Clip),
 										s.Shadow(s.BoxShadow{Y: 16, Blur: 36, Color: s.RGBA(0, 0, 0, 0.55)}),
-									).Children(func() {
-									ui.Image(func() ui.ImageSource { return heroSig.Get() }).
-										Fit(ui.Cover).
-										Style(s.Position(s.Absolute), s.Insets(0))
-								})
+										s.Dynamic(func() s.Attr {
+											posterW := float32(180)
+											if w.isBigScreen() {
+												posterW = 216
+											} else if isFoldableUnfoldedPortrait() {
+												posterW = 144
+											}
+											rightAttr := s.Of(s.Right(homePagePadRight()+16), s.Width(posterW))
+											if colors().Dark {
+												return s.Of(rightAttr, s.BorderColor(s.RGBA(255, 255, 255, 0.22)))
+											}
+											return s.Of(rightAttr, s.BorderColor(s.RGBA(15, 23, 42, 0.12)))
+										}),
+									).Children(renderPoster)
 							})
 						}
 
-						// Strictly Left-Aligned Editorial Hero Content Column with generous top whitespace (128 DIP desktop, 76 DIP compact)
+						// Strictly Left-Aligned Editorial Hero Content Column with generous top whitespace (196 DIP desktop, compact tuned per posture)
 						ui.Column().
 							Role(ui.RoleNone).
 							Label("Detail Hero Content").
@@ -1907,19 +2388,43 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 								s.Width(s.Fill),
 								s.Align(s.Start),
 								s.Dynamic(func() s.Attr {
+									padL := homePagePadLeft()
+									padR := homePagePadRight()
 									if isCompactLayout() {
-										px := currentPagePadX()
 										topPad := compactDetailHeroTopPad(viewportTitleBar())
-										return s.Padding(topPad, px, 16, px)
+										if len(tabs) > 1 {
+											topPad = compactHeaderTopPad(viewportTitleBar()) + 44 + 32 // Back button and clearance.
+										}
+										rightPad := padR
+										if showFramedPoster && isFoldableUnfoldedPortrait() {
+											rightPad = padR + 176
+										}
+										return s.Padding(topPad, rightPad, 16, padL)
+									}
+									rightPad := padR
+									if showFramedPoster {
+										posterGap := float32(220)
+										if w.isBigScreen() {
+											posterGap = 256
+										}
+										rightPad = padR + posterGap
 									}
 									if isMobileShortLandscape() {
-										return s.Padding(84, studio.ContentPadX, 16, studio.ContentPadX)
+										return s.Padding(mobileLandscapeDetailHeroTopPad(), rightPad, 16, padL)
 									}
-									return s.Padding(128, studio.ContentPadX, 16, studio.ContentPadX)
+									if w.isBigScreen() {
+										return s.Padding(204, rightPad, 16, padL)
+									}
+									// The stage is bottom-aligned. Let a longer season title or
+									// synopsis use the whitespace above it before moving the tabs.
+									if len(tabs) > 1 {
+										return s.Padding(104, rightPad, 16, padL)
+									}
+									return s.Padding(196, rightPad, 16, padL)
 								}),
 							).Children(func() {
 							if showFramedPoster {
-								ui.Show(func() bool { return isCompactLayout() && heroSig.Get() != nil }, func() {
+								ui.Show(func() bool { return isCompactLayout() && !isFoldableUnfoldedPortrait() }, func() {
 									ui.Box().
 										Role(ui.RoleNone).
 										Style(
@@ -1928,26 +2433,20 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 											s.Margin(0, 0, 14, 0),
 											s.Radius(10),
 											s.BorderWidth(1),
-											s.BorderColor(s.RGBA(255, 255, 255, 0.22)),
 											s.Overflow(s.Clip),
 											s.Shadow(s.BoxShadow{Y: 10, Blur: 24, Color: s.RGBA(0, 0, 0, 0.45)}),
-										).Children(func() {
-										ui.Image(func() ui.ImageSource { return heroSig.Get() }).
-											Fit(ui.Cover).
-											Style(s.Position(s.Absolute), s.Insets(0))
-									})
+											s.Dynamic(func() s.Attr {
+												sc := colors()
+												border := s.RGBA(15, 23, 42, 0.12)
+												if sc.Dark {
+													border = s.RGBA(255, 255, 255, 0.22)
+												}
+												return s.Of(s.Background(sc.TileSurface), s.BorderColor(border))
+											}),
+										).Children(renderPoster)
 								})
 							}
-							ui.Column().
-								Role(ui.RoleNone).
-								Style(
-									s.Width(s.Fill),
-									s.MaxWidth(600),
-									s.Align(s.Start),
-									s.Gap(0),
-								).Children(func() {
-								renderHeroContent(true)
-							})
+							renderHeroContent(true)
 						})
 
 						// Optional plugin hero overlays anchored bottom-right
@@ -1955,10 +2454,10 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 							ui.Row().
 								Style(
 									s.Position(s.Absolute),
-									s.Right(studio.ContentPadX),
 									s.Bottom(24),
 									s.ZIndex(4),
 									s.Gap(8),
+									s.Dynamic(func() s.Attr { return s.Right(homePagePadRight()) }),
 								).Children(func() {
 								for _, mut := range extraOverlays {
 									mt := mut
@@ -1988,7 +2487,9 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 							surfID := firstNonEmptyStr(rep.Surface.SurfaceID, rep.ID, "welcome.detail.hero")
 							if host := w.resolveWebViewHost(rep.PluginID, surfID, rep.Surface.Entry); host != nil {
 								heroReplaced = true
-								ui.Box().Label("Plugin Detail Hero").Style(s.Width(s.Fill), s.Padding(60, studio.ContentPadX, 0, studio.ContentPadX)).Children(func() {
+								ui.Box().Label("Plugin Detail Hero").Style(s.Width(s.Fill), s.Dynamic(func() s.Attr {
+									return s.Padding(60, homePagePadRight(), 0, homePagePadLeft())
+								})).Children(func() {
 									studio.StudioCard("Plugin Detail Hero Card", colors, s.Of(s.Padding(12), s.Align(s.Stretch)), func() {
 										w.renderWelcomeWebView(host, "Plugin Detail Hero WebView", 280, colors)
 									})
@@ -1998,7 +2499,9 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 							}
 						} else if surf, ok := w.resolveSDUISurface(rep.PluginID, firstNonEmptyStr(rep.Surface.SurfaceID, rep.ID)); ok {
 							heroReplaced = true
-							ui.Box().Style(s.Width(s.Fill), s.Padding(60, studio.ContentPadX, 0, studio.ContentPadX)).Children(func() {
+							ui.Box().Style(s.Width(s.Fill), s.Dynamic(func() s.Attr {
+								return s.Padding(60, homePagePadRight(), 0, homePagePadLeft())
+							})).Children(func() {
 								w.renderSDUIWithFallback(surf, w.sduiRenderContext(colors, rep.PluginID, surf.SurfaceID, map[string]any{
 									"mediaId": det.ID,
 								}), func() {
@@ -2033,7 +2536,7 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 							s.Width(s.Fill),
 							s.Align(s.Start),
 							s.Gap(10),
-							s.Dynamic(func() s.Attr { return s.Padding(0, currentPagePadX()) }),
+							s.Dynamic(func() s.Attr { return s.Padding(0, homePagePadRight(), 0, homePagePadLeft()) }),
 						).Children(func() {
 						renderHeroContent(false)
 					})
@@ -2049,7 +2552,7 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 				if !st.HasMovieSeriesScraper && len(det.ExternalIDs) == 0 {
 					ui.Box().Style(
 						s.Width(s.Fill),
-						s.Dynamic(func() s.Attr { return s.Padding(0, currentPagePadX()) }),
+						s.Dynamic(func() s.Attr { return s.Padding(0, homePagePadRight(), 0, homePagePadLeft()) }),
 					).Children(func() {
 						w.renderTMDBSetupHint("Detail TMDB Setup Hint", 0, false, colors)
 					})
@@ -2057,132 +2560,256 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 			}
 
 			// 3. Horizontal 16:9 Episode Card Shelf (Seasons & Episodes, flush-left at 28 DIP desktop / 16 DIP compact)
-			if len(det.Seasons) > 0 {
+			if len(tabs) > 0 {
 				ui.Column().Style(
 					s.Width(s.Fill),
 					s.Gap(18),
-					s.Dynamic(func() s.Attr { return s.Padding(0, currentPagePadX()) }),
+					s.Dynamic(func() s.Attr { return s.Padding(0, homePagePadRight(), 0, homePagePadLeft()) }),
 				).Children(func() {
-					// Sleek flush-left Season tab bar backed by ui.TabsBase (horizontally scrollable on compact)
 					initSeasonIdx := 0
-					for idx, season := range det.Seasons {
-						if season.Number == w.detailSeason.Peek() {
+					for idx, tab := range tabs {
+						if tab.active(det.ID, w.detailSeason.Peek()) {
 							initSeasonIdx = idx
 							break
 						}
 					}
 					seasonIdx := ui.NewSignal(initSeasonIdx)
-					ui.Watch(w.detailSeason.Get, func(cur, _ int) {
-						for idx, season := range det.Seasons {
-							if season.Number == cur {
-								if seasonIdx.Peek() != idx {
-									seasonIdx.Set(idx)
+					seasonEls := make([]ui.Element, len(tabs))
+					revealSeason := func(idx int) {
+						if idx >= 0 && idx < len(seasonEls) && seasonEls[idx].Valid() {
+							seasonEls[idx].ScrollIntoView(ui.ScrollIntoViewOptions{NearestContainer: true})
+						}
+					}
+					selectSeasonIdx := func(idx int) {
+						if idx >= 0 && idx < len(tabs) {
+							tab := tabs[idx]
+							if tab.local == nil {
+								if !tab.active(det.ID, w.detailSeason.Peek()) {
+									mobileHapticSelection()
+									w.openHomeCard(seriesChoice(tab.entries, ""), w.detailCoverTag.Peek())
 								}
 								return
 							}
-						}
-					})
-					seasonParts := ui.TabsBase(seasonIdx)
-					seasonParts.List.
-						Label("Detail Season Tabs").
-						Scrollbars(false).
-						OnChange(func() {
-							idx := seasonIdx.Peek()
-							if idx >= 0 && idx < len(det.Seasons) {
-								sn := det.Seasons[idx].Number
-								if w.detailSeason.Peek() != sn {
-									w.detailSeason.Set(sn)
-									w.detailOverviewExpanded.Set(false)
-									w.detailEpisodeQuery.Set("")
-									w.detailEpisodePage.Set(initialEpisodePageForSeason(&det.Seasons[idx], w.detailEpisodeDesc.Peek()))
+							sn := tab.local.Number
+							if w.detailSeason.Peek() != sn {
+								mobileHapticSelection()
+								if catalog != nil {
+									if catalog.busy && catalog.busySeason != sn {
+										catalog.cancelLoad()
+									}
+									catalog.skipDiscovery = false
+								}
+								seasonOffset.Set(scroll.Y())
+								w.detailSeason.Set(sn)
+								w.detailOverviewExpanded.Set(false)
+								w.detailEpisodeQuery.Set("")
+								w.detailEpisodePage.Set(initialEpisodePageForSeason(tab.local, w.detailEpisodeDesc.Peek()))
+								if catalog != nil && (tab.local.CatalogUnloaded || tab.local.NextCursor != "") {
+									catalog.ensureSeason(w, sn)
+								} else {
+									w.enrichDetailSeason(det, sn, false)
 								}
 							}
-						}).
+							revealSeason(idx)
+						}
+					}
+					seasonBarTransition := &ui.Transition{
+						Animation: tvTabPillSpring,
+						Match:     detailSeasonTabIndicatorMatch{mediaID: det.ID},
+					}
+					ui.Row().
+						Role(ui.RoleNone).
 						Style(
-							s.Direction(s.Horizontal),
 							s.Width(s.Fill),
-							s.Gap(24),
+							s.MinWidth(0),
 							s.Align(s.Center),
-							s.Justify(s.Start),
+							s.Justify(s.SpaceBetween),
+							s.Gap(12),
 							s.BorderWidth(0, 0, 1, 0),
 							s.Dynamic(func() s.Attr {
-								if isCompactLayout() {
-									return s.Of(s.Overflow(s.ScrollX), s.BorderColor(colors().Hairline))
-								}
 								return s.BorderColor(colors().Hairline)
 							}),
 						).Children(func() {
-						for _, season := range det.Seasons {
-							sn := season.Number
-							title := season.Title
-							if title == "" {
-								title = i18n.Tf("welcome.detail.seasonNum", map[string]any{"num": sn})
-							}
-							epCount := len(season.Episodes)
-							seasonParts.Tab().
-								Label(title).
+						ui.Box().
+							Role(ui.RoleNone).
+							Label("Detail Season Tabs Strip").
+							Scrollbars(false).
+							TrackScroll(seasonScroll).
+							Style(
+								s.Grow(1),
+								s.MinWidth(0),
+								s.Overflow(s.ScrollX),
+							).Children(func() {
+							seasonParts := ui.TabsBase(seasonIdx)
+							seasonList := seasonParts.List.
+								Label("Detail Season Tabs").
+								OnChange(func() {
+									selectSeasonIdx(seasonIdx.Peek())
+								}).
 								Style(
-									s.Direction(s.Vertical),
-									s.Align(s.Start),
-									s.Justify(s.Start),
-									s.Padding(4, 0, 0, 0),
-									s.Gap(7),
-									s.Cursor(s.CursorPointer),
-									ui.Animate(studio.RowTransition),
+									s.Position(s.Relative),
+									s.MinHeight(33), // Fits the part picker and its bottom margin.
+									s.Direction(s.Horizontal),
 									s.Dynamic(func() s.Attr {
-										sc := colors()
-										if w.detailSeason.Get() == sn {
-											return s.TextColor(sc.TextPrimary)
+										if isCompactLayout() {
+											return s.Gap(14)
 										}
-										return s.Of(
-											s.TextColor(sc.TextSecondary),
-											s.Hover(s.TextColor(sc.TextPrimary)),
-											s.Focused(s.TextColor(sc.TextPrimary)),
-										)
+										return s.Gap(24)
 									}),
-								).Children(func() {
-								ui.Row().Role(ui.RoleNone).Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-									ui.Text(title).Role(ui.RoleNone).Style(
-										s.FontSize(14.5),
-										s.SingleLine(true),
-										s.Dynamic(func() s.Attr {
-											if w.detailSeason.Get() == sn {
-												return s.FontWeight(s.Semibold)
-											}
-											return s.FontWeight(s.Medium)
-										}),
-									)
-									if epCount > 0 {
-										ui.Text(fmt.Sprintf("%d", epCount)).Role(ui.RoleNone).Style(
-											s.FontSize(11.5),
-											s.FontWeight(s.Medium),
-											s.FontFeatures("tnum"),
-											s.Dynamic(func() s.Attr { return s.TextColor(colors().TextMuted) }),
-										)
-									}
-								})
-								ui.Box().
-									Role(ui.RoleNone).
-									Style(
-										s.Width(s.Fill),
-										s.Height(2.5),
-										s.Radius(1.5),
-										ui.Animate(studio.RowTransition),
-										s.Dynamic(func() s.Attr {
-											if w.detailSeason.Get() == sn {
-												return s.Background(colors().TextPrimary)
-											}
-											return s.Background(s.Transparent)
-										}),
-									)
+									s.Align(s.Stretch),
+									s.Justify(s.Start),
+									s.NoShrink(true),
+								)
+							seasonListSize := seasonList.Size()
+							ui.Watch(seasonListSize.Get, func(_, _ ui.Size) {
+								revealSeason(seasonIdx.Peek())
 							})
-						}
+							ui.Watch(w.detailSeason.Get, func(cur, prev int) {
+								for idx, tab := range tabs {
+									if tab.active(det.ID, cur) {
+										if seasonIdx.Peek() != idx {
+											seasonIdx.Set(idx)
+										}
+										if cur != prev {
+											revealSeason(idx)
+										}
+										return
+									}
+								}
+							})
+							studio.AttachTabBarScrub(
+								seasonList,
+								func() int { return len(tabs) },
+								func(idx int) (ui.Rect, bool) {
+									if idx < 0 || idx >= len(seasonEls) || !seasonEls[idx].Valid() {
+										return ui.Rect{}, false
+									}
+									return seasonEls[idx].Bounds(), true
+								},
+								func() int { return seasonIdx.Peek() },
+								func(idx int) {
+									if idx >= 0 && idx < len(tabs) && seasonIdx.Peek() != idx {
+										seasonIdx.Set(idx)
+										selectSeasonIdx(idx)
+									}
+								},
+								func() bool { return seasonScroll.MaxX() <= 1 },
+							)
+							seasonList.Children(func() {
+								countStyle := s.Of(s.SingleLine(true), s.FontSize(11.5), s.FontWeight(s.Medium), s.FontFeatures("tnum"))
+								lastKnownCount := ""
+								for sIdx, tab := range tabs {
+									si := sIdx
+									sn := tab.number
+									title := ""
+									epCount := ""
+									var placeholderWidth float32
+									if season := tab.local; season != nil {
+										if len(tab.entries) == 0 {
+											title = season.Title
+										}
+										epCount = season.tabCount()
+										if epCount != "" {
+											lastKnownCount = epCount
+										} else if season.CatalogUnloaded && si+1 < len(tabs) && lastKnownCount != "" {
+											// Until the count arrives, use the previous count to limit movement
+											// of following tabs. Visible counts always take their natural width.
+											if layout := ui.Current().ShapeText(lastKnownCount, countStyle, 0); layout != nil {
+												placeholderWidth = layout.Width
+											}
+										}
+									}
+									if title == "" {
+										if sn == 0 {
+											title = welcomeText("Specials", "特别篇")
+										} else {
+											title = i18n.Tf("welcome.detail.seasonNum", map[string]any{"num": sn})
+										}
+									}
+									sTab := seasonParts.Tab().
+										FocusRing(false).
+										Label(title).
+										Style(
+											s.Position(s.Relative),
+											s.NoShrink(true),
+											s.ZIndex(1),
+											s.Direction(s.Vertical),
+											s.Align(s.Start),
+											s.Justify(s.Start),
+											s.Padding(4, 0, 9.5, 0),
+											s.Cursor(s.CursorPointer),
+											ui.Animate(studio.NavTransition),
+											s.Dynamic(func() s.Attr {
+												sc := colors()
+												if seasonIdx.Get() == si {
+													return s.TextColor(sc.TextPrimary)
+												}
+												return s.Of(
+													s.TextColor(sc.TextSecondary),
+													s.Hover(s.TextColor(sc.TextPrimary)),
+													s.Focused(s.TextColor(sc.TextPrimary)),
+												)
+											}),
+										)
+									seasonEls[si] = sTab
+									sTab.Children(func() {
+										ui.Row().Role(ui.RoleNone).Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+											ui.Text(title).Role(ui.RoleNone).Style(
+												s.FontSize(14.5),
+												s.SingleLine(true),
+												s.FontWeight(s.Semibold),
+											)
+											if epCount != "" {
+												ui.Text(epCount).Role(ui.RoleNone).Style(
+													countStyle,
+													s.Dynamic(func() s.Attr { return s.TextColor(colors().TextMuted) }),
+												)
+											} else if placeholderWidth > 0 {
+												ui.Box().Role(ui.RoleNone).Style(s.Width(placeholderWidth))
+											}
+										})
+										// Shared-element spring underline: stays flush with the bottom divider
+										// and glides smoothly across tab switches even when async catalog/data
+										// updates rebuild the detail view.
+										ui.Show(func() bool { return seasonIdx.Get() == si }, func() {
+											ui.Box().
+												Role(ui.RoleNone).
+												Label("Detail Season Tabs Active Bar").
+												PassThrough(true).
+												Style(
+													s.Position(s.Absolute),
+													s.Left(0),
+													s.Right(0),
+													s.Bottom(0),
+													s.Height(2.5),
+													s.Radius(1.5),
+													s.ZIndex(2),
+													ui.Animate(seasonBarTransition),
+													s.Dynamic(func() s.Attr { return s.Background(colors().TextPrimary) }),
+												)
+										})
+									})
+								}
+							})
+						})
+						ui.Dynamic(func() {
+							w.renderSeasonParts(tabs[seasonIdx.Get()], det.ID, colors)
+						})
+						ui.Dynamic(func() {
+							curSeason := detailSeasonByNumber(det, w.detailSeason.Get())
+							if catalog.isPaginatingSeason(curSeason) && curSeason != nil && len(curSeason.Episodes) > 0 {
+								ui.Box().Role(ui.RoleNone).Style(s.Padding(0, 0, 5, 0), s.NoShrink(true)).Children(func() {
+									renderDetailPaginationBanner(len(curSeason.Episodes), colors)
+								})
+							}
+						})
 					})
 
 					// Selected season episodes: horizontal 16:9 shelf for short seasons (<= 24 eps),
 					// high-density paged Episode Navigator for large seasons (> 24 eps).
 					ui.Dynamic(func() {
 						curNum := w.detailSeason.Get()
+						_ = w.episodeRoute.Get() // The download action follows the pinned version.
 						var activeSeason *Season
 						for i := range det.Seasons {
 							if det.Seasons[i].Number == curNum {
@@ -2194,28 +2821,120 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 							activeSeason = &det.Seasons[0]
 						}
 						if activeSeason == nil {
+							if catalog.isInitialLoading() {
+								renderDetailSeasonEpisodesSkeleton(nil, colors)
+							}
 							return
 						}
-						if len(activeSeason.Episodes) > largeEpisodeThreshold {
-							w.renderLargeSeasonEpisodes(viewCtx, det, activeSeason, colors)
+						if len(activeSeason.Episodes) == 0 {
+							if catalog.isSeasonLoading(activeSeason) || discoveringSeason.Get() == activeSeason.Number {
+								renderDetailSeasonEpisodesSkeleton(activeSeason, colors)
+							} else {
+								ui.Box().
+									Role(ui.RoleNone).
+									Label("Detail Season Empty Placeholder").
+									Style(
+										s.Width(s.Fill),
+										s.MinHeight(140),
+										s.Radius(12),
+										s.BorderWidth(1),
+										s.Align(s.Center),
+										s.Justify(s.Center),
+										s.Dynamic(func() s.Attr {
+											sc := colors()
+											return s.Of(
+												s.Background(sc.TileSurface),
+												s.BorderColor(sc.CardBorder),
+											)
+										}),
+									).Children(func() {
+									msg := activeSeason.UnavailableReason
+									if catalog != nil && catalog.seasonErr[activeSeason.Number] != nil {
+										msg = catalogDetailFailure(catalog.seasonErr[activeSeason.Number])
+									}
+									if msg == "" {
+										msg = welcomeText("No episodes available for this season", "本季暂无可用分集")
+									}
+									ui.Text(msg).Style(
+										s.FontSize(13.5),
+										s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+									)
+								})
+							}
 							return
+						}
+						isScraping := w.detailScrapeStateForSeason(baseDet, activeSeason) == DetailScraping
+						paginating := catalog.isPaginatingSeason(activeSeason)
+						regular, _ := activeSeason.episodeCounts()
+						activeSeason = activeSeason.timeline()
+						if regular > largeEpisodeThreshold || regular == 0 && len(activeSeason.Episodes) > largeEpisodeThreshold {
+							w.renderLargeSeasonEpisodes(viewCtx, det, activeSeason, paginating, isScraping, colors)
+							return
+						}
+						const detailEpisodesShelfPageSize = 10
+						eps := activeSeason.Episodes
+						initLimit := min(len(eps), detailEpisodesShelfPageSize)
+						if targetEp, ok := detailSmartTargetEpisodeInSeasons([]Season{*activeSeason}); ok && targetEp != nil {
+							for i := range eps {
+								if sameEpisode(&eps[i], targetEp) {
+									if i+3 > initLimit {
+										initLimit = min(len(eps), i+3)
+									}
+									break
+								}
+							}
 						}
 						shelfKey := fmt.Sprintf("detail:episodes:%s:s%d", det.ID, activeSeason.Number)
+						epLimit := ui.NewSignal(initLimit)
+						epScroll := w.scrollFor("shelf:" + shelfKey)
+						if len(eps) > initLimit {
+							ui.Watch(func() bool {
+								if epLimit.Get() >= len(eps) {
+									return false
+								}
+								maxX := epScroll.MaxX()
+								return maxX > 0 && epScroll.X() >= maxX-360
+							}, func(nearEnd, _ bool) {
+								if nearEnd {
+									if cur := epLimit.Peek(); cur < len(eps) {
+										epLimit.Set(min(cur+detailEpisodesShelfPageSize, len(eps)))
+									}
+								}
+							})
+						}
+						type indexedEpisode struct {
+							idx int
+							ep  Episode
+						}
+						visibleEpisodes := func() []indexedEpisode {
+							n := min(epLimit.Get(), len(eps))
+							out := make([]indexedEpisode, n)
+							for i := range n {
+								out[i] = indexedEpisode{idx: i, ep: eps[i]}
+							}
+							return out
+						}
 						w.renderHorizontalShelf(horizontalShelfOpts{
-							key:      shelfKey,
-							label:    "Detail Episodes Row",
-							gap:      16,
-							stepPx:   480,
-							arrowTop: 48,
+							key:            shelfKey,
+							label:          "Detail Episodes Row",
+							gap:            16,
+							stepPx:         480,
+							arrowTop:       48,
+							bleedUnderRail: true,
 						}, colors, func() {
-							for i, ep := range activeSeason.Episodes {
-								art := w.shelfArtwork(viewCtx, shelfKey, i, func() float32 { return shelfCardWidth(252, 208, 28) + 16 },
-									ep.StillKey, activeSeason.BackdropKey, det.BackdropKey, activeSeason.PosterKey, det.PosterKey)
-								w.renderEpisodeCard(det, ep, art, colors)
+							ui.For(visibleEpisodes, func(ie indexedEpisode) int { return ie.idx }, func(ie indexedEpisode) {
+								art := w.shelfArtwork(viewCtx, shelfKey, ie.idx, func() float32 { return shelfCardWidth(252, 208, 28) + 16 },
+									ie.ep.StillKey, activeSeason.BackdropKey, det.BackdropKey, activeSeason.PosterKey, det.PosterKey)
+								w.renderEpisodeCardSized(det, ie.ep, art, false, isScraping, colors)
+							})
+							if paginating {
+								renderDetailEpisodesTrailingSkeleton(2, false, colors)
 							}
 						})
 					})
 				})
+			} else if catalog.isInitialLoading() && det.Kind == MediaSeries {
+				renderDetailEpisodesSectionSkeleton(colors)
 			}
 
 			// 4. Cast & Crew Horizontal Portrait Strip ("相关演员", circular 88×88 headshots + "饰 Character")
@@ -2244,7 +2963,7 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 							sub = i18n.Tf("welcome.detail.asCharacter", map[string]any{"character": ch})
 						} else if strings.EqualFold(cm.Role, "director") {
 							sub = i18n.T("welcome.detail.roleDirector")
-						} else if r := strings.TrimSpace(cm.Role); r != "" && !strings.EqualFold(r, "cast") {
+						} else if r := strings.TrimSpace(cm.Role); r != "" && !strings.EqualFold(r, "cast") && !strings.EqualFold(r, "actor") {
 							sub = r
 						} else {
 							sub = i18n.T("welcome.detail.roleCast")
@@ -2264,39 +2983,58 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 						}
 					}
 					if len(credits) > 0 {
+						const detailCastShelfPageSize = 14
+						castLimit := ui.NewSignal(min(len(credits), detailCastShelfPageSize))
+						castScroll := w.scrollFor("shelf:" + castKey)
+						if len(credits) > detailCastShelfPageSize {
+							ui.Watch(func() bool {
+								if castLimit.Get() >= len(credits) {
+									return false
+								}
+								maxX := castScroll.MaxX()
+								return maxX > 0 && castScroll.X() >= maxX-240
+							}, func(nearEnd, _ bool) {
+								if nearEnd {
+									if cur := castLimit.Peek(); cur < len(credits) {
+										castLimit.Set(min(cur+detailCastShelfPageSize, len(credits)))
+									}
+								}
+							})
+						}
+						type indexedCredit struct {
+							idx  int
+							item creditItem
+						}
+						visibleCredits := func() []indexedCredit {
+							n := min(castLimit.Get(), len(credits))
+							out := make([]indexedCredit, n)
+							for i := range n {
+								out[i] = indexedCredit{idx: i, item: credits[i]}
+							}
+							return out
+						}
 						ui.Column().Style(
 							s.Width(s.Fill),
 							s.Gap(16),
-							s.Dynamic(func() s.Attr { return s.Padding(0, currentPagePadX()) }),
+							s.Dynamic(func() s.Attr { return s.Padding(0, homePagePadRight(), 0, homePagePadLeft()) }),
 						).Children(func() {
 							w.sectionHeader(i18n.T("welcome.detail.castAndCrew"), len(credits), "", nil, colors)
 							w.renderHorizontalShelf(horizontalShelfOpts{
-								key:      castKey,
-								label:    "Detail Cast Row",
-								gap:      20,
-								stepPx:   480,
-								arrowTop: 28,
+								key:            castKey,
+								label:          "Detail Cast Row",
+								gap:            20,
+								stepPx:         480,
+								arrowTop:       28,
+								bleedUnderRail: true,
 							}, colors, func() {
-								for _, cr := range credits {
-									item := cr
+								ui.For(visibleCredits, func(ic indexedCredit) int { return ic.idx }, func(ic indexedCredit) {
+									item := ic.item
 									tint := detailCastTint(item.name)
 									monogram := detailMonogram(item.name)
 
-									var profileSig *ui.Signal[*ui.Bitmap]
+									var profileSig *ui.Signal[artworkSlot]
 									if item.profileKey != "" {
-										pBmp, pResolved := w.peekPoster("art:" + item.profileKey)
-										profileSig = ui.NewSignal(pBmp)
-										if !pResolved && w.deps.ArtworkLoader != nil {
-											disposed := false
-											ui.OnCleanup(func() { disposed = true })
-											w.requestArtwork(viewCtx, item.profileKey, func(bmp *ui.Bitmap) {
-												w.poster.post(func() {
-													if !disposed && bmp != nil {
-														profileSig.Set(bmp)
-													}
-												})
-											})
-										}
+										profileSig = w.shelfArtwork(viewCtx, castKey, ic.idx, func() float32 { return 96 + 20 }, item.profileKey)
 									}
 
 									ui.Column().
@@ -2322,7 +3060,7 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 												s.Justify(s.Center),
 												s.Dynamic(func() s.Attr {
 													sc := colors()
-													if profileSig != nil && profileSig.Get() != nil {
+													if profileSig != nil && (profileSig.Get().Ready() || profileSig.Get().Loading()) {
 														return s.Of(
 															s.Background(sc.TileSurface),
 															s.BorderColor(sc.CardBorder),
@@ -2353,16 +3091,20 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 												}),
 											).Children(func() {
 											if profileSig != nil {
-												ui.Show(func() bool { return profileSig.Get() != nil }, func() {
-													ui.Image(func() ui.ImageSource { return profileSig.Get() }).
+												ui.Show(func() bool { return profileSig.Get().Ready() }, func() {
+													ui.Image(func() ui.ImageSource { return profileSig.Get().bmp }).
 														Fit(ui.Cover).
 														Style(s.Position(s.Absolute), s.Insets(0))
 												}, func() {
-													ui.Text(monogram).Style(
-														s.FontSize(26),
-														s.FontWeight(s.Semibold),
-														s.Dynamic(func() s.Attr { return s.TextColor(tint) }),
-													)
+													ui.Show(func() bool { return profileSig.Get().Loading() }, func() {
+														renderDetailArtworkShimmerOverlay(44, colors)
+													}, func() {
+														ui.Text(monogram).Style(
+															s.FontSize(26),
+															s.FontWeight(s.Semibold),
+															s.Dynamic(func() s.Attr { return s.TextColor(tint) }),
+														)
+													})
 												})
 											} else {
 												ui.Text(monogram).Style(
@@ -2376,31 +3118,43 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 										ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(3)).Children(func() {
 											ui.Text(item.name).Style(
 												s.Width(s.Fill),
-												s.FontSize(13),
 												s.FontWeight(s.Semibold),
 												s.LineHeight(1.30),
 												s.MaxLines(2),
 												s.Ellipsis("…"),
 												s.TextAlign(s.Center),
-												s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+												s.Dynamic(func() s.Attr {
+													fs := float32(13)
+													if tk := w.layoutTokens(); tk.BigScreen {
+														fs = tk.Type.CardTitle
+													}
+													return s.Of(s.FontSize(fs), s.TextColor(colors().TextPrimary))
+												}),
 											)
 											if item.subtitle != "" {
 												ui.Text(item.subtitle).Style(
 													s.Width(s.Fill),
-													s.FontSize(12),
 													s.LineHeight(1.30),
 													s.MaxLines(2),
 													s.Ellipsis("…"),
 													s.TextAlign(s.Center),
-													s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+													s.Dynamic(func() s.Attr {
+														fs := float32(12)
+														if tk := w.layoutTokens(); tk.BigScreen {
+															fs = tk.Type.Meta
+														}
+														return s.Of(s.FontSize(fs), s.TextColor(colors().TextSecondary))
+													}),
 												)
 											}
 										})
 									})
-								}
+								})
 							})
 						})
 					}
+				} else if (catalog.isInitialLoading() || w.detailScrapeStateForSeason(baseDet, activeSeason) == DetailScraping) && (det.Kind == MediaSeries || det.Kind == MediaMovie) {
+					renderDetailCastSkeleton(colors)
 				}
 			})
 
@@ -2434,7 +3188,7 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 				ui.Column().Style(
 					s.Width(s.Fill),
 					s.Gap(12),
-					s.Dynamic(func() s.Attr { return s.Padding(0, currentPagePadX()) }),
+					s.Dynamic(func() s.Attr { return s.Padding(0, homePagePadRight(), 0, homePagePadLeft()) }),
 				).Children(func() {
 					for _, section := range sections {
 						w.renderPluginDetail(viewCtx, section, colors)
@@ -2449,20 +3203,52 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 					stillsKey = fmt.Sprintf("detail:stills:%s:s%d", det.ID, activeSeason.Number)
 				}
 				if len(det.Stills) > 0 {
+					const detailStillsShelfPageSize = 12
+					stillsLimit := ui.NewSignal(min(len(det.Stills), detailStillsShelfPageSize))
+					stillsScroll := w.scrollFor("shelf:" + stillsKey)
+					if len(det.Stills) > detailStillsShelfPageSize {
+						ui.Watch(func() bool {
+							if stillsLimit.Get() >= len(det.Stills) {
+								return false
+							}
+							maxX := stillsScroll.MaxX()
+							return maxX > 0 && stillsScroll.X() >= maxX-360
+						}, func(nearEnd, _ bool) {
+							if nearEnd {
+								if cur := stillsLimit.Peek(); cur < len(det.Stills) {
+									stillsLimit.Set(min(cur+detailStillsShelfPageSize, len(det.Stills)))
+								}
+							}
+						})
+					}
+					type indexedStill struct {
+						idx int
+						key string
+					}
+					visibleStills := func() []indexedStill {
+						n := min(stillsLimit.Get(), len(det.Stills))
+						out := make([]indexedStill, n)
+						for i := range n {
+							out[i] = indexedStill{idx: i, key: det.Stills[i]}
+						}
+						return out
+					}
 					ui.Column().Style(
 						s.Width(s.Fill),
 						s.Gap(12),
-						s.Dynamic(func() s.Attr { return s.Padding(0, currentPagePadX()) }),
+						s.Dynamic(func() s.Attr { return s.Padding(0, homePagePadRight(), 0, homePagePadLeft()) }),
 					).Children(func() {
 						w.sectionHeader(i18n.T("welcome.detail.stills"), len(det.Stills), "", nil, colors)
 						w.renderHorizontalShelf(horizontalShelfOpts{
-							key:      stillsKey,
-							label:    "Detail Stills Row",
-							gap:      14,
-							stepPx:   480,
-							arrowTop: 48,
+							key:            stillsKey,
+							label:          "Detail Stills Row",
+							gap:            14,
+							stepPx:         480,
+							arrowTop:       48,
+							bleedUnderRail: true,
 						}, colors, func() {
-							for idx, key := range det.Stills {
+							ui.For(visibleStills, func(st indexedStill) int { return st.idx }, func(st indexedStill) {
+								idx, key := st.idx, st.key
 								stSig := w.shelfArtwork(viewCtx, stillsKey, idx, func() float32 {
 									if isCompactLayout() {
 										return 204 + 14
@@ -2495,52 +3281,66 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 											)
 										}),
 									).Children(func() {
-									ui.Show(func() bool { return stSig.Get() != nil }, func() {
-										ui.Image(func() ui.ImageSource { return stSig.Get() }).
+									ui.Show(func() bool { return stSig.Get().Ready() }, func() {
+										ui.Image(func() ui.ImageSource { return stSig.Get().bmp }).
 											Fit(ui.Cover).
 											Style(s.Position(s.Absolute), s.Insets(0), s.ZIndex(0))
 									}, func() {
-										welcomeLineIcon("film", 22, 1.5, studio.SubtleIconColor)
+										ui.Show(func() bool { return stSig.Get().Loading() }, func() {
+											renderDetailArtworkShimmerOverlay(10, colors)
+										}, func() {
+											welcomeLineIcon("film", 22, 1.5, studio.SubtleIconColor)
+										})
 									})
 								})
-							}
+							})
 						})
 					})
 				}
 			})
 
 			// 6. Subtle File Path / Technical Info Footer (flush-left at 28 DIP)
-			w.renderDetailFileFooter(baseDet, sizes, colors)
+			w.renderDetailFileFooter(baseDet, sizes, catalog.isInitialLoading(), colors)
 		})
+	}
+	view.Children(func() {
+		ui.Column().Style(
+			s.Width(s.Fill), s.NoShrink(true), s.Gap(32),
+			s.Dynamic(func() s.Attr { return s.Padding(0, 0, PagePadBottom+nativeDockScrollBottomInset(), 0) }),
+			s.Dynamic(func() s.Attr {
+				// Keep the current offset reachable when the next season has
+				// fewer sections. Release the extra space as the user scrolls up.
+				if y := seasonOffset.Get(); y > 0 {
+					return s.MinHeight(viewport.Get().Height + min(y, scroll.Y()))
+				}
+				return s.Attr{}
+			}),
+		).Children(content)
 	})
 }
 
-func (w *WelcomeWindow) renderDetailFileFooter(baseDet *MediaDetail, sizes *versionSizes, colors func() studio.Colors) {
+func (w *WelcomeWindow) renderDetailFileFooter(baseDet *MediaDetail, sizes *versionSizes, initialLoading bool, colors func() studio.Colors) {
 	ui.Dynamic(func() {
 		det, activeSeason := effectiveDetailForSeason(baseDet, w.detailSeason.Get())
 		selVerID := w.detailVersion.Get()
-		var selVer *MediaVersion
-		for i := range det.Versions {
-			if det.Versions[i].ID == selVerID {
-				selVer = &det.Versions[i]
+		online := catalogMediaID(det.ID)
+		choices, series := catalogVersionChoices(det, activeSeason)
+		if series {
+			selVerID = w.episodeRoute.Get()
+		}
+		selVer := &choices[0]
+		for i := 1; i < len(choices); i++ {
+			if catalogChoiceKey(choices[i], series) == selVerID {
+				selVer = &choices[i]
 				break
 			}
 		}
-		online := catalogMediaID(det.ID)
-		if online {
-			choices, series := catalogVersionChoices(det, activeSeason)
-			if series {
-				selVerID = w.episodeRoute.Get()
-			}
-			selVer = &choices[0]
-			for i := 1; i < len(choices); i++ {
-				if catalogChoiceKey(choices[i], series) == selVerID {
-					selVer = &choices[i]
-					break
+		if series && selVer == &choices[0] && selVerID != "" {
+			if ep, ok := detailSelectedEpisode(det, activeSeason, selVerID); ok {
+				if v, available := episodeRouteVersion(ep, selVerID); available {
+					selVer = &v
 				}
 			}
-		} else if selVer == nil && len(det.Versions) > 0 {
-			selVer = &det.Versions[0]
 		}
 
 		// Resolve primary video file details (Version -> Active Season Target Episode -> MediaDetail fallback)
@@ -2632,9 +3432,12 @@ func (w *WelcomeWindow) renderDetailFileFooter(baseDet *MediaDetail, sizes *vers
 			}
 		}
 
-		if online && selVer != nil {
+		if online && !isIndexedVersion(*selVer) {
 			// Opaque catalog paths are not user-facing filenames.
 			if selVer.PlayURL == "" {
+				if initialLoading {
+					renderDetailFooterSkeleton(colors)
+				}
 				return
 			}
 			fullPath, fileName = "", selVer.Label
@@ -2696,6 +3499,9 @@ func (w *WelcomeWindow) renderDetailFileFooter(baseDet *MediaDetail, sizes *vers
 		specLine := strings.Join(line3Parts, "  ·  ")
 
 		if fileName == "" && locationLine == "" && specLine == "" {
+			if initialLoading {
+				renderDetailFooterSkeleton(colors)
+			}
 			return
 		}
 
@@ -2706,8 +3512,7 @@ func (w *WelcomeWindow) renderDetailFileFooter(baseDet *MediaDetail, sizes *vers
 				s.Align(s.Start),
 				s.Gap(16),
 				s.Dynamic(func() s.Attr {
-					px := currentPagePadX()
-					return s.Padding(12, px, 0, px)
+					return s.Padding(12, homePagePadRight(), 0, homePagePadLeft())
 				}),
 			).Children(func() {
 			ui.Box().
@@ -2728,12 +3533,17 @@ func (w *WelcomeWindow) renderDetailFileFooter(baseDet *MediaDetail, sizes *vers
 							Label("Detail File Name").
 							Style(
 								s.Width(s.Fill),
-								s.FontSize(13),
 								s.FontWeight(s.Regular),
 								s.FontFeatures("tnum"),
 								s.LineHeight(1.42),
 								s.TextAlign(s.Start),
-								s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+								s.Dynamic(func() s.Attr {
+									fs := float32(13)
+									if tk := w.layoutTokens(); tk.BigScreen {
+										fs = tk.Type.Meta
+									}
+									return s.Of(s.FontSize(fs), s.TextColor(colors().TextSecondary))
+								}),
 							)
 					}
 					if locationLine != "" {
@@ -2742,11 +3552,16 @@ func (w *WelcomeWindow) renderDetailFileFooter(baseDet *MediaDetail, sizes *vers
 							Label("Detail File Location").
 							Style(
 								s.Width(s.Fill),
-								s.FontSize(13),
 								s.FontWeight(s.Regular),
 								s.LineHeight(1.42),
 								s.TextAlign(s.Start),
-								s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+								s.Dynamic(func() s.Attr {
+									fs := float32(13)
+									if tk := w.layoutTokens(); tk.BigScreen {
+										fs = tk.Type.Meta
+									}
+									return s.Of(s.FontSize(fs), s.TextColor(colors().TextSecondary))
+								}),
 							)
 					}
 					if specLine != "" {
@@ -2755,12 +3570,17 @@ func (w *WelcomeWindow) renderDetailFileFooter(baseDet *MediaDetail, sizes *vers
 							Label("Detail File Specs").
 							Style(
 								s.Width(s.Fill),
-								s.FontSize(13),
 								s.FontWeight(s.Regular),
 								s.FontFeatures("tnum"),
 								s.LineHeight(1.42),
 								s.TextAlign(s.Start),
-								s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+								s.Dynamic(func() s.Attr {
+									fs := float32(13)
+									if tk := w.layoutTokens(); tk.BigScreen {
+										fs = tk.Type.Meta
+									}
+									return s.Of(s.FontSize(fs), s.TextColor(colors().TextSecondary))
+								}),
 							)
 					}
 				})
@@ -2768,12 +3588,13 @@ func (w *WelcomeWindow) renderDetailFileFooter(baseDet *MediaDetail, sizes *vers
 	})
 }
 
-func (w *WelcomeWindow) renderEpisodeCard(det *MediaDetail, ep Episode, stillSig *ui.Signal[*ui.Bitmap], colors func() studio.Colors) {
-	w.renderEpisodeCardSized(det, ep, stillSig, false, colors)
+func (w *WelcomeWindow) renderEpisodeCard(det *MediaDetail, ep Episode, stillSig *ui.Signal[artworkSlot], colors func() studio.Colors) {
+	w.renderEpisodeCardSized(det, ep, stillSig, false, false, colors)
 }
 
-func (w *WelcomeWindow) renderEpisodeCardSized(det *MediaDetail, ep Episode, stillSig *ui.Signal[*ui.Bitmap], fillWidth bool, colors func() studio.Colors) {
+func (w *WelcomeWindow) renderEpisodeCardSized(det *MediaDetail, ep Episode, stillSig *ui.Signal[artworkSlot], fillWidth, scraping bool, colors func() studio.Colors) {
 	hovered := ui.NewSignal(false)
+	focused := ui.NewSignal(false)
 	epCode := fmt.Sprintf("S%02dE%02d", ep.SeasonNum, ep.EpisodeNum)
 	epTitle, _ := episodeDisplayTitle(ep)
 	epHeadline := episodeCardHeadline(ep)
@@ -2788,6 +3609,10 @@ func (w *WelcomeWindow) renderEpisodeCardSized(det *MediaDetail, ep Episode, sti
 	if fillWidth {
 		cardWidthAttr = s.Width(s.Fill)
 	}
+	if ep.unavailable {
+		renderUnavailableSpecial(ep, true, colors, cardWidthAttr)
+		return
+	}
 
 	ui.Box().
 		OnHover(hovered.Set).
@@ -2795,10 +3620,32 @@ func (w *WelcomeWindow) renderEpisodeCardSized(det *MediaDetail, ep Episode, sti
 			s.Position(s.Relative),
 			cardWidthAttr,
 		).Children(func() {
-		ui.ButtonBase().
+		var epBtn ui.Element
+		epBtn = ui.ButtonBase().
+			FocusRing(false).
 			Label(epCode+" "+epTitle).
+			Busy(func() bool { return stillSig.Get().Loading() }).
+			OnFocus(focused.Set).
 			OnClick(func() {
+				w.capturePlayerLaunchOrigin(epBtn, 12)
 				w.playEpisode(&ep)
+			}).
+			ContextMenu(func(m *ui.Menu) {
+				epCopy := ep
+				m.Item(i18n.T("welcome.spotlight.playNow")).OnClick(func() {
+					w.capturePlayerLaunchOrigin(epBtn, 12)
+					w.playEpisode(&epCopy)
+				})
+				if det != nil && det.ID != "" && epCopy.ID != "" && w.deps.Library != nil {
+					watchLabel := i18n.T("welcome.detail.markWatched")
+					if epCopy.Watched {
+						watchLabel = i18n.T("welcome.detail.markUnwatched")
+					}
+					m.Item(watchLabel).OnClick(func() {
+						_ = w.deps.Library.MarkWatched(det.ID, epCopy.ID, !epCopy.Watched)
+						w.Refresh()
+					})
+				}
 			}).
 			Style(
 				s.Direction(s.Vertical),
@@ -2807,6 +3654,10 @@ func (w *WelcomeWindow) renderEpisodeCardSized(det *MediaDetail, ep Episode, sti
 				s.Width(s.Fill),
 				s.Gap(8),
 				s.Cursor(s.CursorPointer),
+				ui.Animate(detailCardTransition),
+				s.Dynamic(func() s.Attr {
+					return studio.BigScreenFocusCardLiftAttr(w.layoutTokens(), focused.Get())
+				}),
 			).Children(func() {
 			// 16:9 Still Thumbnail Box
 			ui.Box().
@@ -2816,7 +3667,6 @@ func (w *WelcomeWindow) renderEpisodeCardSized(det *MediaDetail, ep Episode, sti
 					s.Position(s.Relative),
 					s.Width(s.Fill),
 					s.AspectRatio(16.0/9.0),
-					s.Radius(11),
 					s.BorderWidth(1),
 					s.Overflow(s.Clip),
 					s.Align(s.Center),
@@ -2824,8 +3674,18 @@ func (w *WelcomeWindow) renderEpisodeCardSized(det *MediaDetail, ep Episode, sti
 					ui.Animate(detailCardTransition),
 					s.Dynamic(func() s.Attr {
 						sc := colors()
-						if hovered.Get() {
+						tk := w.layoutTokens()
+						if tk.BigScreen && focused.Get() {
 							return s.Of(
+								s.Radius(tk.Card.Radius),
+								s.BorderWidth(0),
+								s.Background(sc.TileSurface),
+								studio.BigScreenFocusShadow(sc, tk),
+							)
+						}
+						if hovered.Get() || focused.Get() {
+							return s.Of(
+								s.Radius(tk.Card.Radius),
 								s.Background(sc.TileSurface),
 								s.BorderColor(sc.WellHoverBorder),
 								s.Y(-2),
@@ -2833,21 +3693,42 @@ func (w *WelcomeWindow) renderEpisodeCardSized(det *MediaDetail, ep Episode, sti
 							)
 						}
 						return s.Of(
+							s.Radius(tk.Card.Radius),
 							s.Background(sc.TileSurface),
 							s.BorderColor(sc.CardBorder),
 						)
 					}),
 				).Children(func() {
-				ui.Show(func() bool { return stillSig.Get() != nil }, func() {
-					ui.Image(func() ui.ImageSource { return stillSig.Get() }).
+				ui.Show(func() bool { return stillSig.Get().Ready() }, func() {
+					ui.Image(func() ui.ImageSource { return stillSig.Get().bmp }).
 						Fit(ui.Cover).
 						Style(s.Position(s.Absolute), s.Insets(0), s.ZIndex(0))
 				}, func() {
-					ui.Text(epCode).Role(ui.RoleNone).Style(s.FontSize(22), s.FontWeight(s.Semibold), s.FontFeatures("tnum"), s.Dynamic(func() s.Attr { return s.TextColor(colors().TextMuted) }))
+					ui.Show(func() bool { return stillSig.Get().Loading() }, func() {
+						renderDetailArtworkShimmerOverlay(11, colors)
+					}, func() {
+						if scraping {
+							detailShimmerBox("", 11, false, true, colors, s.Position(s.Absolute), s.Insets(0)).PassThrough(true)
+						}
+						ui.Text(epCode).Role(ui.RoleNone).Style(
+							s.Position(s.Relative),
+							s.ZIndex(1),
+							s.FontSize(22),
+							s.FontWeight(s.Semibold),
+							s.FontFeatures("tnum"),
+							s.Dynamic(func() s.Attr { return s.TextColor(colors().TextMuted) }),
+						)
+					})
+				})
+				// Keep the fallback visible while the actual episode still downloads.
+				ui.Show(func() bool { return stillSig.Get().Ready() && stillSig.Get().Loading() }, func() {
+					ui.Box().PassThrough(true).Style(s.Position(s.Absolute), s.Top(8), s.Right(8),
+						s.ZIndex(2), s.Radius(12), s.Padding(4), s.Dynamic(func() s.Attr { return s.Background(colors().TileSurface) })).
+						Children(func() { artworkSpinner(16) })
 				})
 
 				// Subtle bottom gradient scrim (only rendered when still artwork is loaded)
-				ui.Show(func() bool { return stillSig.Get() != nil }, func() {
+				ui.Show(func() bool { return stillSig.Get().Ready() }, func() {
 					ui.Box().
 						Role(ui.RoleNone).
 						PassThrough(true).
@@ -2868,38 +3749,8 @@ func (w *WelcomeWindow) renderEpisodeCardSized(det *MediaDetail, ep Episode, sti
 						)
 				})
 
-				// Center hover play indicator
-				ui.Box().
-					PassThrough(true).
-					Style(
-						s.Position(s.Absolute),
-						s.Insets(0),
-						s.ZIndex(2),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-					).Children(func() {
-					ui.Box().
-						PassThrough(true).
-						Style(
-							s.Width(38),
-							s.Height(38),
-							s.Radius(19),
-							s.Align(s.Center),
-							s.Justify(s.Center),
-							s.Background(s.RGBA(10, 12, 16, 0.72)),
-							s.BorderWidth(1),
-							s.BorderColor(s.RGBA(255, 255, 255, 0.30)),
-							ui.Animate(detailCardTransition),
-							s.Dynamic(func() s.Attr {
-								if hovered.Get() {
-									return s.Of(s.Opacity(1), s.Scale(1.0))
-								}
-								return s.Of(s.Opacity(0), s.Scale(0.88))
-							}),
-						).Children(func() {
-						welcomeFilledPlayIcon(13, whiteIconColor)
-					})
-				})
+				// Center Liquid Glass play indicator (clicking directly launches the player)
+				w.renderCardPlayOverlay("Episode Play Overlay "+epCode, hovered.Get, 38)
 
 				// Top-left offline / downloading pill
 				if ep.IsOffline {
@@ -2924,49 +3775,38 @@ func (w *WelcomeWindow) renderEpisodeCardSized(det *MediaDetail, ep Episode, sti
 
 				// Top-right watched check badge (hidden while hover actions are visible)
 				if ep.Watched {
-					ui.Box().
-						PassThrough(true).
-						Style(
-							s.Position(s.Absolute),
-							s.Top(7),
-							s.Right(7),
-							s.ZIndex(2),
-							s.Width(20),
-							s.Height(20),
-							s.Radius(10),
-							s.Align(s.Center),
-							s.Justify(s.Center),
-							s.Background(studio.LightColors.Positive.Alpha(0.92)),
-							ui.Animate(studio.RowTransition),
-							s.Dynamic(func() s.Attr {
-								if hovered.Get() {
-									return s.Opacity(0)
-								}
-								return s.Opacity(1)
-							}),
-						).Children(func() {
-						welcomeLineIcon("check", 11, 2.2, whiteIconColor)
+					renderCardWatchedBadgeAnimated("Episode Watched Badge "+epCode, 7, 7, func() bool {
+						return !hovered.Get()
 					})
 				}
 
 				// Bottom-right runtime pill
 				if ep.Runtime > 0 {
+					bottomInset := float32(7)
+					if progressPct > 0 {
+						bottomInset = 10
+					}
 					ui.Box().
 						PassThrough(true).
 						Style(
 							s.Position(s.Absolute),
 							s.Right(7),
-							s.Bottom(8),
+							s.Bottom(bottomInset),
 							s.ZIndex(2),
 							s.Padding(2, 6),
 							s.Radius(4),
 							s.Background(s.RGBA(0, 0, 0, 0.68)),
 						).Children(func() {
 						ui.Text(model.FormatVideoTime(ep.Runtime.Seconds(), false)).Style(
-							s.FontSize(10),
 							s.FontWeight(s.Medium),
 							s.FontFeatures("tnum"),
 							s.TextColor(s.RGBA(255, 255, 255, 0.94)),
+							s.Dynamic(func() s.Attr {
+								if tk := w.layoutTokens(); tk.BigScreen {
+									return s.Of(s.FontSize(tk.Type.Badge), s.FontWeight(s.Bold))
+								}
+								return s.FontSize(10)
+							}),
 						)
 					})
 				}
@@ -2991,6 +3831,12 @@ func (w *WelcomeWindow) renderEpisodeCardSized(det *MediaDetail, ep Episode, sti
 						)
 					})
 				}
+
+				studio.RenderBigScreenFocusRingOverlay(
+					func() bool { return w.isBigScreen() && focused.Get() },
+					func() float32 { return w.layoutTokens().Card.Radius },
+					colors,
+				)
 			})
 
 			// Fixed-height Title + 2-Line Overview slot below thumbnail (flush-left, zero CLS across episodes)
@@ -3000,28 +3846,54 @@ func (w *WelcomeWindow) renderEpisodeCardSized(det *MediaDetail, ep Episode, sti
 					Label("Episode Title "+epCode).
 					Style(
 						s.Width(s.Fill),
-						s.FontSize(13.5),
 						s.FontWeight(s.Semibold),
 						s.FontFeatures("tnum"),
 						s.SingleLine(true),
 						s.Ellipsis("…"),
 						s.TextAlign(s.Start),
-						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+						s.Dynamic(func() s.Attr {
+							fs := float32(13.5)
+							if tk := w.layoutTokens(); tk.BigScreen {
+								fs = tk.Type.CardTitle
+							}
+							return s.Of(s.FontSize(fs), s.TextColor(colors().TextPrimary))
+						}),
 					)
 				ui.Box().
 					Role(ui.RoleNone).
-					Style(s.Width(s.Fill), s.Height(34), s.Overflow(s.Clip), s.Align(s.Start), s.Justify(s.Start)).
+					Style(
+						s.Width(s.Fill),
+						s.Overflow(s.Clip),
+						s.Align(s.Start),
+						s.Justify(s.Start),
+						s.Dynamic(func() s.Attr {
+							if w.isBigScreen() {
+								return s.Height(48)
+							}
+							return s.Height(34)
+						}),
+					).
 					Children(func() {
 						if ov := strings.TrimSpace(ep.Overview); ov != "" {
 							ui.Text(ov).Style(
 								s.Width(s.Fill),
-								s.FontSize(12),
 								s.LineHeight(1.42),
 								s.MaxLines(2),
 								s.Ellipsis("…"),
 								s.TextAlign(s.Start),
-								s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+								s.Dynamic(func() s.Attr {
+									fs := float32(12)
+									if tk := w.layoutTokens(); tk.BigScreen {
+										fs = tk.Type.Meta
+									}
+									return s.Of(s.FontSize(fs), s.TextColor(colors().TextSecondary))
+								}),
 							)
+						} else if scraping {
+							ui.Column().Role(ui.RoleNone).Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(6), s.Padding(2, 0, 0, 0)).Children(func() {
+								detailShimmerBox("", 4, false, false, colors, s.Width(s.Percent(90)), s.Height(10))
+								detailShimmerBox("", 4, false, false, colors, s.Width(s.Percent(62)), s.Height(10))
+							})
 						}
 					})
 			})
@@ -3043,6 +3915,7 @@ func (w *WelcomeWindow) renderEpisodeCardSized(det *MediaDetail, ep Episode, sti
 					watchLabel = i18n.T("welcome.detail.markUnwatched")
 				}
 				ui.ButtonBase().
+					FocusRing(false).
 					Label(watchLabel+" "+epCode).
 					Tooltip(watchLabel).
 					OnClick(func() {
@@ -3071,13 +3944,13 @@ func (w *WelcomeWindow) renderEpisodeCardSized(det *MediaDetail, ep Episode, sti
 					})
 				})
 
-				if w.deps.Downloads != nil && ep.SourceID != "" && ep.RemotePath != "" && !ep.IsOffline && !ep.IsDownloading {
+				if req, available := w.selectedDownload(det, &ep, epCode); available {
 					ui.ButtonBase().
+						FocusRing(false).
 						Label(i18n.T("welcome.detail.download")+" "+epCode).
 						Tooltip(i18n.T("welcome.detail.download")).
 						OnClick(func() {
-							_ = w.deps.Downloads.Enqueue(ep.SourceID, ep.RemotePath, det.Title+" "+epCode)
-							w.Refresh()
+							w.enqueueDetailDownload(req)
 						}).
 						Style(
 							s.Width(24),
@@ -3107,27 +3980,41 @@ func (w *WelcomeWindow) playDetailMediaForSeason(det *MediaDetail, activeSeason 
 	if det == nil {
 		return
 	}
-	if ep, ok := detailSmartTargetEpisodeForSeason(det, activeSeason); ok && (ep.PlayURL != "" || len(ep.Versions) > 0) {
+	if ep, ok := detailSelectedEpisode(det, activeSeason, w.episodeRoute.Peek()); ok && (ep.PlayURL != "" || len(ep.Versions) > 0) {
 		w.playEpisode(ep)
 		return
 	}
 	selVer := w.detailVersion.Peek()
 	for _, v := range det.Versions {
 		if v.ID == selVer && v.PlayURL != "" {
-			w.playURL(v.PlayURL)
+			raw := v.PlayURL
+			if !v.Automatic {
+				raw = model.PinPlaybackSource(raw)
+			}
+			w.playURL(raw)
 			return
 		}
+	}
+	if selVer != "" {
+		w.showSelectedSourceUnavailable()
+		return
 	}
 	if det.PlayURL != "" {
 		w.playURL(det.PlayURL)
 		return
 	}
+	for _, v := range det.Versions {
+		if v.PlayURL != "" {
+			w.playURL(v.PlayURL)
+			return
+		}
+	}
 	if activeSeason != nil && len(activeSeason.Episodes) > 0 {
-		w.playURL(activeSeason.Episodes[0].PlayURL)
+		w.playEpisode(&activeSeason.Episodes[0])
 		return
 	}
 	if len(det.Seasons) > 0 && len(det.Seasons[0].Episodes) > 0 {
-		w.playURL(det.Seasons[0].Episodes[0].PlayURL)
+		w.playEpisode(&det.Seasons[0].Episodes[0])
 	}
 }
 
@@ -3342,19 +4229,7 @@ func (w *WelcomeWindow) renderRematchCandidateRow(viewCtx context.Context, cand 
 		providerLabel = cand.ProviderID
 	}
 
-	posterBmp, posterResolved := w.peekPoster("art:" + cand.PosterURL)
-	posterSig := ui.NewSignal(posterBmp)
-	if !posterResolved && cand.PosterURL != "" && w.deps.ArtworkLoader != nil {
-		disposed := false
-		ui.OnCleanup(func() { disposed = true })
-		w.requestArtwork(viewCtx, cand.PosterURL, func(bmp *ui.Bitmap) {
-			w.poster.post(func() {
-				if !disposed && bmp != nil {
-					posterSig.Set(bmp)
-				}
-			})
-		})
-	}
+	posterSig := w.loadCardArtwork(viewCtx, cand.PosterURL)
 
 	ui.Row().
 		Label("Rematch Candidate "+cand.Title).
@@ -3387,12 +4262,16 @@ func (w *WelcomeWindow) renderRematchCandidateRow(viewCtx context.Context, cand 
 					return s.Background(colors().TileSurface)
 				}),
 			).Children(func() {
-			ui.Show(func() bool { return posterSig.Get() != nil }, func() {
-				ui.Image(func() ui.ImageSource { return posterSig.Get() }).
+			ui.Show(func() bool { return posterSig.Get().Ready() }, func() {
+				ui.Image(func() ui.ImageSource { return posterSig.Get().bmp }).
 					Fit(ui.Cover).
 					Style(s.Width(s.Fill), s.Height(s.Fill))
 			}, func() {
-				welcomeLineIcon("film", 18, 1.5, studio.SubtleIconColor)
+				ui.Show(func() bool { return posterSig.Get().Loading() }, func() {
+					artworkSpinner(16)
+				}, func() {
+					welcomeLineIcon("film", 18, 1.5, studio.SubtleIconColor)
+				})
 			})
 		})
 
@@ -3448,6 +4327,7 @@ func (w *WelcomeWindow) renderRematchCandidateRow(viewCtx context.Context, cand 
 
 		// Right-aligned Apply Button
 		ui.ButtonBase().
+			FocusRing(false).
 			Label(i18n.T("welcome.detail.rematchApply")+" "+cand.Title).
 			OnClick(func() { w.applyRematchCandidate(viewCtx, cand) }).
 			Style(

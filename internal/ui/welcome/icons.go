@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/kubai087/kubai-icons/packages/mygo/kubai"
 	"github.com/kubai087/kubai-icons/packages/mygo/line"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
 
@@ -23,6 +24,7 @@ var navIconSpecs = map[string]navIconSpec{
 	NavSeries:    {icon: kubai.Clapperboard, color: studio.AccentOrange},
 	NavVideos:    {icon: kubai.Play, color: studio.AccentCyan},
 	NavFavorites: {icon: kubai.Sparkles, color: studio.AccentAmber},
+	NavMe:        {icon: kubai.Sparkles, color: studio.AccentBlue},
 	NavDownloads: {icon: kubai.Download, color: studio.AccentGreen},
 }
 
@@ -37,6 +39,7 @@ var sourceIconSpecs = map[SourceKind]navIconSpec{
 	SourceJellyfin: {icon: kubai.Play, color: studio.AccentViolet},
 	SourceEmby:     {icon: kubai.Play, color: studio.AccentGreen},
 	SourcePlex:     {icon: kubai.Play, color: studio.AccentAmber},
+	SourceFnOS:     {icon: kubai.Play, color: studio.AccentBlue},
 	SourcePlugin:   {icon: kubai.Puzzle, color: studio.AccentPink},
 }
 
@@ -235,6 +238,8 @@ func sourceKindBadgeLabel(kind SourceKind) string {
 		return "Emby"
 	case SourcePlex:
 		return "Plex"
+	case SourceFnOS:
+		return i18n.T("welcome.sources.fnosName")
 	case SourcePlugin:
 		return "Plugin"
 	default:

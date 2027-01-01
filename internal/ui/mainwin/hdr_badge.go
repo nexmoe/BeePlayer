@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/player"
+	"github.com/nexmoe/BeePlayer/internal/ui/components"
 )
 
 const hdrBadgeDisplayDuration = 3500 * time.Millisecond
@@ -123,105 +124,76 @@ func (w *MainWindow) cancelHDRBadgeFade() {
 	}
 }
 
-func (w *MainWindow) renderHDRBadge(titleBar ui.Reader[ui.TitleBar], headerDocked ui.Reader[bool], stageSize ui.Reader[ui.Size]) {
-	safeArea := ui.Current().SafeArea()
-	rightInsetFor := func(stageW float32, safe ui.Insets) float32 {
-		base := float32(18)
-		if stageW > 0 && stageW < cinemaOSCMediumBreakpoint {
-			base = 12
-		}
-		return base + max(float32(0), safe.Right)
-	}
-
+// renderHDRBadgeInline renders the transient HDR / Dolby Vision format pill inside
+// the unified top-center HUD stack using the shared borderless Liquid Glass surface.
+func (w *MainWindow) renderHDRBadgeInline(stageSize ui.Reader[ui.Size]) {
 	ui.Show(func() bool {
 		return w.showHdrBadgeSig.Get() && w.hdrBadgeVisibleSig.Get() && w.hdrBadgeTextSig.Get() != "" && !w.cropActiveSig.Get()
 	}, func() {
-		ui.Box().
+		pill := ui.Row().
+			Role(ui.RoleNone).
+			Label("HDR Format Badge").
 			PassThrough(true).
-			Style(s.Dynamic(func() s.Attr {
-				safe := safeArea.Get()
-				top := float32(16)
-				if !headerDocked.Get() {
-					tb := titleBar.Get()
-					top = max(tb.Height, float32(36)) + max(float32(0), safe.Top) + 14
-				}
-				if w.isFullScreenSig.Get() && w.showFSInfoSig.Get() {
-					top += 34
-				}
-				var stageW float32
-				if stageSize != nil {
-					stageW = stageSize.Get().Width
-				}
-				return s.Of(
-					s.Position(s.Absolute),
-					s.Top(top),
-					s.Right(rightInsetFor(stageW, safe)),
+			Style(
+				s.Height(26),
+				s.Padding(0, 11),
+				s.Radius(999),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.Gap(6),
+				s.Overflow(s.Clip),
+				s.Enter(s.Opacity(0), s.Y(-4)),
+				s.Exit(s.Opacity(0), s.Y(-4)),
+				s.Dynamic(func() s.Attr {
+					var stageW float32
+					if stageSize != nil {
+						stageW = stageSize.Get().Width
+					}
+					if stageW <= 0 {
+						return s.Attr{}
+					}
+					return s.MaxWidth(max(float32(80), stageW-32))
+				}),
+			)
+		components.ApplyCinemaGlassSurface(pill, components.CinemaSurfaceOptions{
+			Kind:           components.CinemaSurfaceHUD,
+			Radius:         999,
+			UseLiquidGlass: w.useVideoGlass,
+			IOS:            w.isIOSPlatform,
+			DimFactor:      w.hdrSurfaceDimFactor,
+		})
+		if !w.disableAnimSig.Peek() {
+			pill.Style(ui.Animate(hdrBadgeTransition))
+		}
+		pill.Children(func() {
+			ui.Box().
+				Role(ui.RoleNone).
+				PassThrough(true).
+				Style(
+					s.Width(6),
+					s.Height(6),
+					s.Radius(3),
+					s.NoShrink(true),
+					s.Dynamic(func() s.Attr {
+						if strings.HasPrefix(w.hdrBadgeTextSig.Get(), "DV") {
+							return s.Background(s.RGB(255, 196, 86))
+						}
+						return s.Background(s.RGB(106, 178, 255))
+					}),
 				)
-			})).
-			Children(func() {
-				pill := ui.Row().
-					Role(ui.RoleNone).
-					Label("HDR Format Badge").
-					PassThrough(true).
-					Style(
-						s.Height(26),
-						s.Padding(0, 10),
-						s.Radius(999),
-						s.BorderWidth(1),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-						s.Gap(6),
-						s.Overflow(s.Clip),
-						s.Background(s.RGBA(14, 14, 18, 0.78)),
-						s.BorderColor(s.RGBA(255, 255, 255, 0.16)),
-						s.Shadow(s.BoxShadow{Y: 4, Blur: 12, Color: s.RGBA(0, 0, 0, 0.32)}),
-						s.Enter(s.Opacity(0), s.Y(-4)),
-						s.Exit(s.Opacity(0), s.Y(-4)),
-						s.Dynamic(func() s.Attr {
-							var stageW float32
-							if stageSize != nil {
-								stageW = stageSize.Get().Width
-							}
-							if stageW <= 0 {
-								return s.Attr{}
-							}
-							ri := rightInsetFor(stageW, safeArea.Get())
-							return s.MaxWidth(max(float32(80), stageW-2*ri))
-						}),
-					)
-				if !w.disableAnimSig.Peek() {
-					pill.Style(ui.Animate(hdrBadgeTransition))
-				}
-				pill.Children(func() {
-					ui.Box().
-						Role(ui.RoleNone).
-						PassThrough(true).
-						Style(
-							s.Width(6),
-							s.Height(6),
-							s.Radius(3),
-							s.NoShrink(true),
-							s.Dynamic(func() s.Attr {
-								if strings.HasPrefix(w.hdrBadgeTextSig.Get(), "DV") {
-									return s.Background(s.RGB(255, 196, 86))
-								}
-								return s.Background(s.RGB(106, 178, 255))
-							}),
-						)
-					ui.Text(w.hdrBadgeTextSig).
-						PassThrough(true).
-						Style(
-							s.Shrink(1),
-							s.MinWidth(0),
-							s.FontSize(11.5),
-							s.FontWeight(s.Semibold),
-							s.LetterSpacing(0.4),
-							s.FontFeatures("tnum"),
-							s.SingleLine(true),
-							s.Ellipsis("…"),
-							s.TextColor(s.RGBA(255, 255, 255, 0.94)),
-						)
-				})
-			})
+			ui.Text(w.hdrBadgeTextSig).
+				PassThrough(true).
+				Style(
+					s.Shrink(1),
+					s.MinWidth(0),
+					s.FontSize(11.5),
+					s.FontWeight(s.Semibold),
+					s.LetterSpacing(0.4),
+					s.FontFeatures("tnum"),
+					s.SingleLine(true),
+					s.Ellipsis("…"),
+					s.TextColor(s.RGBA(255, 255, 255, 0.94)),
+				)
+		})
 	})
 }

@@ -82,7 +82,7 @@ func TestPlaySliderMathAndLoopKnobPriority(t *testing.T) {
 		t.Fatalf("expected Finale at 95s, got %+v ok=%v", ch, ok)
 	}
 
-	// Overlapping knob priority: Play > LoopB > LoopA (IINA PlaySliderLoopKnob parity)
+	// Overlapping knob priority: Play > LoopB > LoopA
 	xAt50 := SliderXForValue(50, 100, 300)
 	if target := HitTestSliderKnob(xAt50, 300, 100, 50, 50, 50, model.LoopBSet); target != SliderDragPlay {
 		t.Errorf("expected SliderDragPlay when all 3 overlap, got %v", target)
@@ -178,6 +178,70 @@ func TestPlaySliderInteractionSeekHoverAndLoopDrag(t *testing.T) {
 	if img := tt.Image(); img == nil {
 		t.Fatal("expected non-nil rendered frame")
 	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned writes: %v", ow)
+	}
+}
+
+func TestPlaySliderTouchModeErgonomics(t *testing.T) {
+	touchMode := ui.NewSignal(true)
+	pos := ui.NewSignal(40.0)
+	var sought float64
+
+	tt := ui.NewTester(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Padding(12), s.Background(s.RGB(0, 0, 0))).Children(func() {
+			PlaySlider(PlaySliderProps{
+				Position:  pos.Get,
+				Duration:  func() float64 { return 100 },
+				TouchMode: touchMode.Get,
+				Palette:   func() theme.Palette { return theme.Dark },
+				OnSeek:    func(sec float64, _ bool) { sought = sec; pos.Set(sec) },
+			})
+		})
+	}, 360, 80)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+
+	box, ok := tt.Find("Playback Position")
+	if !ok {
+		t.Fatal("Playback Position slider not found")
+	}
+	if math.Abs(float64(box.H-32)) > 0.5 {
+		t.Fatalf("TouchMode PlaySlider height = %.1f, want 32 DIP", box.H)
+	}
+
+	// Idle and scrubbing segment heights follow 4.5px -> 7px touch ergonomics.
+	if got := chapterSegmentHeightForMode(0, 1, -1, -1, 0, 1, true); math.Abs(float64(got-4.5)) > 0.01 {
+		t.Fatalf("touch idle track height = %.2f, want 4.5", got)
+	}
+	if got := chapterSegmentHeightForMode(0, 1, 0, -1, 1, 1, true); math.Abs(float64(got-7.0)) > 0.01 {
+		t.Fatalf("touch scrubbing track height = %.2f, want 7.0", got)
+	}
+
+	// Dragging in TouchMode seeks accurately and renders cleanly without panics.
+	tt.Drag(
+		ui.Point{X: box.X + box.W*0.3, Y: box.Y + box.H/2},
+		ui.Point{X: box.X + box.W*0.7, Y: box.Y + box.H/2},
+	)
+	tt.Frame()
+	if math.Abs(sought-70) > 4 {
+		t.Fatalf("TouchMode drag seek = %.2f, want ~70", sought)
+	}
+	if img := tt.Image(); img == nil {
+		t.Fatal("expected non-nil rendered frame in TouchMode")
+	}
+
+	// Turning TouchMode off restores standard 22 DIP desktop height.
+	touchMode.Set(false)
+	tt.Frame()
+	deskBox, ok := tt.Find("Playback Position")
+	if !ok || math.Abs(float64(deskBox.H-22)) > 0.5 {
+		t.Fatalf("desktop PlaySlider height = %+v (ok=%v), want 22 DIP", deskBox, ok)
+	}
+
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Errorf("untracked reads: %v", u)
 	}
@@ -426,7 +490,7 @@ func TestVolumeControlIconsAndMaxVolume1000(t *testing.T) {
 	if !ok {
 		t.Fatal("Volume slider not found")
 	}
-	// Verify horizontal single-row layout matching IINA OSCView.swift (mute icon left of slider, vertically centered)
+	// Verify horizontal single-row layout (mute icon left of slider, vertically centered)
 	if box.X <= muteBox.X {
 		t.Fatalf("expected Volume slider to the right of Toggle Mute button, got mute=%+v slider=%+v", muteBox, box)
 	}
@@ -524,24 +588,12 @@ func TestThumbnailPeekClampAndRender(t *testing.T) {
 		t.Fatalf("expected chapter title above the thumbnail: chapter=%+v frame=%+v", chapBox, frameBox)
 	}
 
-	// Verify crisp white border pixels exist around the rendered thumbnail frame
 	img := tt.Image()
 	if img == nil {
 		t.Fatal("expected rendered frame")
 	}
-	whiteBorderPixels := 0
-	topY := int(math.Round(float64(frameBox.Y)))
-	for x := int(frameBox.X) + 12; x < int(frameBox.X+frameBox.W)-12; x++ {
-		for dy := 0; dy <= 2; dy++ {
-			c := img.RGBAAt(x, topY+dy)
-			if c.R > 210 && c.G > 210 && c.B > 210 {
-				whiteBorderPixels++
-				break
-			}
-		}
-	}
-	if whiteBorderPixels == 0 {
-		t.Fatal("expected crisp white border along thumbnail preview frame")
+	if pixel := img.RGBAAt(int(frameCenterX), int(frameBox.Y+frameBox.H/2)); pixel.G < 100 || pixel.B < 130 {
+		t.Fatalf("decoded image did not draw inside the preview, center pixel=%+v", pixel)
 	}
 
 	// 2. Timestamp-only pill (no chapter title): compact pill centered beneath thumbnail
@@ -566,25 +618,40 @@ func TestThumbnailPeekClampAndRender(t *testing.T) {
 		t.Fatalf("expected compact pill centered under thumbnail: frame=%+v pill=%+v", frameBox, compactPill)
 	}
 
-	// 3. Decoding placeholder when ShowThumbnail=true and Thumbnail=nil: matte frame + white border + pill
+	// Loading and failure keep the portrait frame and timeline labels in place.
 	state.Set(ThumbnailPeekState{
 		Visible:      true,
 		TimeSec:      3725, // 01:02:05
 		AnchorX:      260,
 		AnchorY:      240,
 		Thumbnail:    nil,
+		Status:       ThumbnailPreviewLoading,
+		VideoWidth:   9,
+		VideoHeight:  16,
 		ChapterTitle: "Act II",
 	})
 	tt.Frame()
 	if _, ok := tt.Find("Thumbnail Placeholder"); !ok {
 		t.Fatal("expected Thumbnail Placeholder while thumbnail frame is decoding")
 	}
+	loadingFrame, _ := tt.Find("Thumbnail Preview Frame")
+	if !tt.HasText("Loading preview…") || math.Abs(float64(loadingFrame.W/loadingFrame.H)-9.0/16) > 0.02 {
+		t.Fatalf("expected a loading portrait preview, frame=%+v texts=%q", loadingFrame, tt.Texts())
+	}
+	failed := state.Peek()
+	failed.Status = ThumbnailPreviewFailed
+	state.Set(failed)
+	tt.Frame()
+	failedFrame, _ := tt.Find("Thumbnail Preview Frame")
+	if !tt.HasText("Couldn't load preview") || tt.HasText("Loading preview…") || failedFrame != loadingFrame {
+		t.Fatalf("expected failure in the same frame, loading=%+v failure=%+v texts=%q", loadingFrame, failedFrame, tt.Texts())
+	}
 	if !tt.HasText("1:02:05") || !tt.HasText("Act II") {
 		t.Fatalf("expected 1:02:05 and Act II during placeholder state, got texts=%v", tt.Texts())
 	}
 	tt.Advance(300 * time.Millisecond)
 	if tt.Animating() {
-		t.Fatal("expected zero idle animation ticks in decoding placeholder state")
+		t.Fatal("expected zero idle animation ticks after the preview fails")
 	}
 
 	// 4. Thumbnails disabled (ShowThumbnail=false): renders detached TimePreviewView pill only
@@ -617,27 +684,27 @@ func TestThumbnailPeekSizingLandscapePortraitAndNarrow(t *testing.T) {
 	portrait := makeThumb(9, 16)
 
 	// 1. Pure sizing math: legacy config (120/160) upgraded to ~280x158 for 16:9
-	lw, lh := ThumbnailPeekSize(120, 1280, landscape)
+	lw, lh := ThumbnailPeekSize(120, 1280, 16, 9)
 	if math.Abs(float64(lw-280)) > 0.5 || math.Abs(float64(lh-157.5)) > 0.5 {
 		t.Fatalf("expected legacy landscape ~280x157.5, got %.1fx%.1f", lw, lh)
 	}
 	// Default 320px config -> 320x180
-	dw, dh := ThumbnailPeekSize(320, 1280, landscape)
+	dw, dh := ThumbnailPeekSize(320, 1280, 16, 9)
 	if math.Abs(float64(dw-320)) > 0.5 || math.Abs(float64(dh-180)) > 0.5 {
 		t.Fatalf("expected 320px landscape 320x180, got %.1fx%.1f", dw, dh)
 	}
 	// Portrait 9:16 -> height capped at <= 210 while preserving portrait aspect ratio
-	pw, ph := ThumbnailPeekSize(320, 1280, portrait)
+	pw, ph := ThumbnailPeekSize(320, 1280, 9, 16)
 	if ph > 210.01 || ph < 209 || pw >= ph {
 		t.Fatalf("expected portrait height capped at 210 with portrait aspect, got %.1fx%.1f", pw, ph)
 	}
 	// Narrow stage -> width clamped cleanly to <= stageW - 24
-	nw, nh := ThumbnailPeekSize(320, 240, landscape)
+	nw, nh := ThumbnailPeekSize(320, 240, 16, 9)
 	if nw > 240-24+0.01 || nw < 215 || math.Abs(float64(nh-nw*9/16)) > 0.5 {
 		t.Fatalf("expected narrow stage width <= 216 (stageW-24), got %.1fx%.1f", nw, nh)
 	}
 
-	// 2. Rendered portrait preview on tall window: height <= 210, white border + chapter pill below
+	// Rendered portrait previews keep their proportions in a tall window.
 	stageW := ui.NewSignal(float32(520))
 	state := ui.NewSignalFunc(ThumbnailPeekState{
 		Visible:      true,

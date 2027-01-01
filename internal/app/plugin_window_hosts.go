@@ -20,6 +20,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
+	"github.com/nexmoe/BeePlayer/internal/sourceplugin/ytdlp"
 	"github.com/nexmoe/BeePlayer/internal/ui/windows"
 )
 
@@ -37,6 +38,9 @@ func (a *Application) setPluginSetting(id, key string, value any) error {
 	if err := a.Plugins.SetSetting(id, key, value); err != nil {
 		return err
 	}
+	if id == ytdlp.ID {
+		a.refreshResolver()
+	}
 	if w := a.WelcomeWindow; w != nil {
 		w.RefreshPluginLayout()
 	}
@@ -45,8 +49,11 @@ func (a *Application) setPluginSetting(id, key string, value any) error {
 
 func (a *Application) pluginsChanged() {
 	a.syncStudioPlugin()
+	a.refreshInstallableSources()
+	a.resolver.Refresh()
 	for _, c := range a.Players.All() {
 		a.attachPlugins(c)
+		c.RefreshPlaybackPlugins()
 	}
 	if a.SettingsWindow != nil {
 		a.SettingsWindow.Plugins().RefreshInstalled()
@@ -57,17 +64,6 @@ func (a *Application) pluginsChanged() {
 	if a.WelcomeWindow != nil {
 		a.WelcomeWindow.RefreshPluginLayout()
 		a.WelcomeWindow.Refresh()
-	}
-}
-
-func (a *Application) builtinPluginChanged(id string) {
-	a.pluginsChanged()
-	if id == plugin.StudioID {
-		return
-	}
-	mediaWarning("refresh built-in extension", a.RefreshExtensions())
-	for _, core := range a.Players.All() {
-		core.RefreshHDRScopes()
 	}
 }
 

@@ -13,6 +13,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/review"
 	"github.com/nexmoe/BeePlayer/internal/review/compare"
 	"github.com/nexmoe/BeePlayer/internal/review/store"
+	"github.com/nexmoe/BeePlayer/internal/ui/components"
 	uireview "github.com/nexmoe/BeePlayer/internal/ui/review"
 )
 
@@ -700,127 +701,112 @@ func (w *MainWindow) renderStudioHUDLayer() {
 	})
 }
 
-// renderStudioSuggestBanner renders a sleek non-blocking auto-suggest toast pill at top-right
-// in Cinema mode when professional footage (e.g. ProRes / S-Log3) is detected.
-func (w *MainWindow) renderStudioSuggestBanner(titleBar ui.Reader[ui.TitleBar], headerDocked ui.Reader[bool]) {
+// renderStudioSuggestBannerInline renders a sleek non-blocking auto-suggest toast pill
+// inside the unified top-center HUD stack in Cinema mode when professional footage
+// (e.g. ProRes / S-Log3) is detected.
+func (w *MainWindow) renderStudioSuggestBannerInline() {
 	if w.review.suggestSig == nil {
 		return
 	}
 	ui.Show(func() bool {
 		return !w.isStudioMode() && !w.cropActiveSig.Get() && w.review.suggestSig.Get().reason != ""
 	}, func() {
-		ui.Box().
-			Label("Studio Suggest Banner Container").
-			PassThrough(true).
+		banner := ui.Row().
+			Label("Studio Suggest Banner").
 			Style(
-				s.Position(s.Absolute),
-				s.Right(16),
-				s.Dynamic(func() s.Attr {
-					if headerDocked != nil && headerDocked.Get() {
-						return s.Top(14)
+				s.Height(34),
+				s.Padding(0, 8, 0, 12),
+				s.Radius(17),
+				s.Align(s.Center),
+				s.Gap(8),
+				s.Overflow(s.Clip),
+			)
+		components.ApplyCinemaGlassSurface(banner, components.CinemaSurfaceOptions{
+			Kind:           components.CinemaSurfaceHUD,
+			Radius:         17,
+			UseLiquidGlass: w.useVideoGlass,
+			IOS:            w.isIOSPlatform,
+		})
+		banner.Children(func() {
+			ui.Box().Style(
+				s.Width(6),
+				s.Height(6),
+				s.Radius(3),
+				s.Background(uireview.DarkHUD.AccentAmber),
+				s.NoShrink(true),
+			)
+			ui.Text(func() string {
+				reason := w.review.suggestSig.Get().reason
+				msg := i18n.Tf("review.mode.suggest", map[string]any{"reason": reason})
+				if msg == "" || msg == "review.mode.suggest" {
+					return reason + " detected · Switch to Studio"
+				}
+				return msg
+			}).Label("Studio Suggest Message").Style(
+				s.FontSize(12),
+				s.FontWeight(s.Medium),
+				s.TextColor(uireview.DarkHUD.TextPrimary),
+				s.SingleLine(true),
+			)
+
+			acceptLabel := i18n.T("review.mode.openStudio")
+			if acceptLabel == "" || acceptLabel == "review.mode.openStudio" {
+				acceptLabel = "Switch to Studio"
+			}
+			ui.ButtonBase().
+				Label("Switch to Studio").
+				Tooltip(acceptLabel).
+				OnClick(func() {
+					st := w.review.suggestSig.Peek()
+					w.review.suggestSig.Set(studioSuggestState{})
+					if st.onAccept != nil {
+						st.onAccept()
 					}
-					var tbH float32 = 36
-					if titleBar != nil {
-						tbH = max(tbH, titleBar.Get().Height)
-					}
-					return s.Top(tbH + 14)
-				}),
-			).Children(func() {
-			ui.Row().
-				Label("Studio Suggest Banner").
+				}).
 				Style(
-					s.Height(34),
-					s.Padding(0, 8, 0, 12),
-					s.Radius(17),
-					s.BorderWidth(1),
-					s.Background(uireview.DarkHUD.SurfaceObsidian),
-					s.BorderColor(uireview.DarkHUD.AccentAmber.Alpha(0.45)),
-					s.Shadow(s.BoxShadow{Y: 6, Blur: 20, Color: uireview.DarkHUD.Shadow}),
+					s.Height(24),
+					s.Padding(0, 10),
+					s.Radius(12),
+					s.Background(uireview.DarkHUD.AccentAmber.Alpha(0.22)),
+					s.TextColor(uireview.DarkHUD.AccentAmber),
+					s.Hover(s.Background(uireview.DarkHUD.AccentAmber.Alpha(0.32))),
 					s.Align(s.Center),
-					s.Gap(8),
-				).Children(func() {
-				ui.Box().Style(
-					s.Width(6),
-					s.Height(6),
-					s.Radius(3),
-					s.Background(uireview.DarkHUD.AccentAmber),
+					s.Justify(s.Center),
+					s.Cursor(s.CursorPointer),
 					s.NoShrink(true),
-				)
-				ui.Text(func() string {
-					reason := w.review.suggestSig.Get().reason
-					msg := i18n.Tf("review.mode.suggest", map[string]any{"reason": reason})
-					if msg == "" || msg == "review.mode.suggest" {
-						return reason + " detected · Switch to Studio"
-					}
-					return msg
-				}).Label("Studio Suggest Message").Style(
-					s.FontSize(12),
-					s.FontWeight(s.Medium),
-					s.TextColor(uireview.DarkHUD.TextPrimary),
+					ui.Animate(uireview.ControlTransition),
+				).Children(func() {
+				ui.Text(acceptLabel).Style(
+					s.FontSize(11.5),
+					s.FontWeight(s.Semibold),
 					s.SingleLine(true),
 				)
+			})
 
-				acceptLabel := i18n.T("review.mode.openStudio")
-				if acceptLabel == "" || acceptLabel == "review.mode.openStudio" {
-					acceptLabel = "Switch to Studio"
-				}
-				ui.ButtonBase().
-					Label("Switch to Studio").
-					Tooltip(acceptLabel).
-					OnClick(func() {
-						st := w.review.suggestSig.Peek()
-						w.review.suggestSig.Set(studioSuggestState{})
-						if st.onAccept != nil {
-							st.onAccept()
-						}
-					}).
-					Style(
-						s.Height(24),
-						s.Padding(0, 10),
-						s.Radius(12),
-						s.Background(uireview.DarkHUD.AccentAmber.Alpha(0.22)),
-						s.BorderWidth(1),
-						s.BorderColor(uireview.DarkHUD.AccentAmber.Alpha(0.55)),
-						s.TextColor(uireview.DarkHUD.AccentAmber),
-						s.Hover(s.Background(uireview.DarkHUD.AccentAmber.Alpha(0.32))),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-						s.Cursor(s.CursorPointer),
-						s.NoShrink(true),
-						ui.Animate(uireview.ControlTransition),
-					).Children(func() {
-					ui.Text(acceptLabel).Style(
-						s.FontSize(11.5),
-						s.FontWeight(s.Semibold),
-						s.SingleLine(true),
-					)
-				})
-
-				ui.ButtonBase().
-					Label("Dismiss Studio Suggestion").
-					Tooltip("Dismiss").
-					OnClick(func() {
-						st := w.review.suggestSig.Peek()
-						w.review.suggestSig.Set(studioSuggestState{})
-						if st.onDismiss != nil {
-							st.onDismiss()
-						}
-					}).
-					Style(
-						s.Width(22),
-						s.Height(22),
-						s.Radius(11),
-						s.Background(s.Transparent),
-						s.TextColor(uireview.DarkHUD.TextMuted),
-						s.Hover(s.Background(uireview.DarkHUD.ControlHover), s.TextColor(uireview.DarkHUD.TextPrimary)),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-						s.Cursor(s.CursorPointer),
-						s.NoShrink(true),
-						ui.Animate(uireview.ControlTransition),
-					).Children(func() {
-					ui.Text("×").Style(s.FontSize(13), s.FontWeight(s.Bold))
-				})
+			ui.ButtonBase().
+				Label("Dismiss Studio Suggestion").
+				Tooltip("Dismiss").
+				OnClick(func() {
+					st := w.review.suggestSig.Peek()
+					w.review.suggestSig.Set(studioSuggestState{})
+					if st.onDismiss != nil {
+						st.onDismiss()
+					}
+				}).
+				Style(
+					s.Width(22),
+					s.Height(22),
+					s.Radius(11),
+					s.Background(s.Transparent),
+					s.TextColor(uireview.DarkHUD.TextMuted),
+					s.Hover(s.Background(uireview.DarkHUD.ControlHover), s.TextColor(uireview.DarkHUD.TextPrimary)),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Cursor(s.CursorPointer),
+					s.NoShrink(true),
+					ui.Animate(uireview.ControlTransition),
+				).Children(func() {
+				ui.Text("×").Style(s.FontSize(13), s.FontWeight(s.Bold))
 			})
 		})
 	})

@@ -57,7 +57,7 @@ func sourcePreset(src CatalogSource) string {
 func sourceTabs(src CatalogSource) []vfs.LibraryMutation {
 	var tabs []vfs.LibraryMutation
 	preset := sourcePreset(src)
-	for _, opt := range nativeLibraryTabs()[:4] {
+	for _, opt := range nativeLibraryTabs() {
 		if preset == "empty" || opt.id != "all" && (preset == "minimal" || src.Schema.Catalog != nil && !slices.Contains(src.Schema.Catalog.Categories, opt.id)) {
 			continue
 		}
@@ -82,7 +82,7 @@ func sourceControls(src CatalogSource, tab string) []vfs.LibraryMutation {
 		fields = append(fields, vfs.LibraryMutation{ID: "source", Field: "source", Label: welcomeText("Source", "来源")})
 	}
 	if preset == "media" {
-		for _, id := range []string{"genre", "region", "year", "sort"} {
+		for _, id := range []string{"genre", "region", "decade", "year", "rating", "sort"} {
 			fields = append(fields, vfs.LibraryMutation{ID: id, Field: id})
 		}
 	}
@@ -127,6 +127,15 @@ func (w *WelcomeWindow) catalogSources() []CatalogSource {
 	return lib.CatalogSources()
 }
 
+func sourceHasTabReorder(src CatalogSource) bool {
+	if src.Schema.Layout == nil {
+		return false
+	}
+	return slices.ContainsFunc(src.Schema.Layout.Slots[pluginui.SlotWelcomeLibraryTabs], func(m vfs.LibraryMutation) bool {
+		return m.Kind == "reorder"
+	})
+}
+
 // Retain distinct raw category IDs in each shared tab. A display label is
 // never a query key. Index-only sources without a layout keep their old tabs.
 func buildCatalogLayout(sources []CatalogSource, all []MediaCard, configured []SourceItem, scope string) catalogLayout {
@@ -155,10 +164,8 @@ func buildCatalogLayout(sources []CatalogSource, all []MediaCard, configured []S
 		}
 	}
 	native := nativeLibraryTabs()
+	nativeMedia := native
 	names := map[string]string{}
-	if out.local || scope == indexScope {
-		out.options = slices.Insert(slices.Clone(native[:4]), 3, pluginCategoryTabs(legacy, native)...)
-	}
 	// Prefer the configured source order, with the host snapshot as a
 	// deterministic fallback for a subscription that was just enabled.
 	if len(configured) > 0 && len(sources) > 1 {
@@ -169,51 +176,101 @@ func buildCatalogLayout(sources []CatalogSource, all []MediaCard, configured []S
 		sources = slices.Clone(sources)
 		slices.SortStableFunc(sources, func(a, b CatalogSource) int { return rank[b.ID] - rank[a.ID] })
 	}
+	hasReorder := false
 	for _, src := range sources {
 		if scope != "" && scope != src.ID && scope != indexScope {
 			continue
 		}
-		tabs := sourceTabs(src)
-		for index, t := range tabs {
-			key := catalogTabKey(src, t)
-			if !slices.ContainsFunc(out.options, func(o tvTabOption) bool { return o.id == key }) {
-				// A later source contributes new controls between existing anchors.
-				// It cannot reorder an earlier source's already visible controls.
-				at := len(out.options)
-				for _, next := range tabs[index+1:] {
-					following := catalogTabKey(src, next)
-					if j := slices.IndexFunc(out.options, func(o tvTabOption) bool { return o.id == following }); j >= 0 {
-						at = j
-						break
-					}
+		if sourceHasTabReorder(src) {
+			hasReorder = true
+			break
+		}
+	}
+	if !hasReorder {
+		presentNative := make(map[string]bool, len(nativeMedia))
+		var pluginOpts []tvTabOption
+		if out.local || scope == indexScope {
+			for _, o := range nativeMedia {
+				presentNative[o.id] = true
+			}
+			pluginOpts = append(pluginOpts, pluginCategoryTabs(legacy, native)...)
+		}
+		for _, src := range sources {
+			if scope != "" && scope != src.ID && scope != indexScope {
+				continue
+			}
+			for _, t := range sourceTabs(src) {
+				key := catalogTabKey(src, t)
+				if slices.ContainsFunc(nativeMedia, func(o tvTabOption) bool { return o.id == key }) {
+					presentNative[key] = true
+				} else if !slices.ContainsFunc(pluginOpts, func(o tvTabOption) bool { return o.id == key }) {
+					pluginOpts = append(pluginOpts, tvTabOption{id: key, label: t.Label})
+					names[key] = src.Name
 				}
-				if at == len(out.options) && t.Placement.Position == "after" {
-					after := strings.TrimPrefix(t.Placement.Anchor, "builtin:welcome.library.tabs.")
-					if j := slices.IndexFunc(out.options, func(o tvTabOption) bool { return o.id == after }); j >= 0 {
-						for k := j + 1; k < len(out.options); k++ {
-							if slices.ContainsFunc(native, func(o tvTabOption) bool { return o.id == out.options[k].id }) {
-								at = k
-								break
+				if !slices.ContainsFunc(out.bindings[key], func(b catalogBinding) bool { return b.source.ID == src.ID }) {
+					out.bindings[key] = append(out.bindings[key], catalogBinding{src, t})
+				}
+			}
+			// The library's aggregate entry can still reach a source without its own All tab.
+			if !slices.ContainsFunc(out.bindings["all"], func(b catalogBinding) bool { return b.source.ID == src.ID }) {
+				out.bindings["all"] = append(out.bindings["all"], catalogBinding{src, vfs.LibraryMutation{ID: "all", Category: "all"}})
+			}
+		}
+		for _, o := range nativeMedia {
+			if presentNative[o.id] {
+				out.options = append(out.options, o)
+			}
+		}
+		out.options = append(out.options, pluginOpts...)
+	} else {
+		if out.local || scope == indexScope {
+			out.options = append(slices.Clone(nativeMedia), pluginCategoryTabs(legacy, native)...)
+		}
+		for _, src := range sources {
+			if scope != "" && scope != src.ID && scope != indexScope {
+				continue
+			}
+			tabs := sourceTabs(src)
+			for index, t := range tabs {
+				key := catalogTabKey(src, t)
+				if !slices.ContainsFunc(out.options, func(o tvTabOption) bool { return o.id == key }) {
+					// A later source contributes new controls between existing anchors.
+					// It cannot reorder an earlier source's already visible controls.
+					at := len(out.options)
+					for _, next := range tabs[index+1:] {
+						following := catalogTabKey(src, next)
+						if j := slices.IndexFunc(out.options, func(o tvTabOption) bool { return o.id == following }); j >= 0 {
+							at = j
+							break
+						}
+					}
+					if at == len(out.options) && t.Placement.Position == "after" {
+						after := strings.TrimPrefix(t.Placement.Anchor, "builtin:welcome.library.tabs.")
+						if j := slices.IndexFunc(out.options, func(o tvTabOption) bool { return o.id == after }); j >= 0 {
+							for k := j + 1; k < len(out.options); k++ {
+								if slices.ContainsFunc(native, func(o tvTabOption) bool { return o.id == out.options[k].id }) {
+									at = k
+									break
+								}
 							}
 						}
 					}
+					out.options = slices.Insert(out.options, at, tvTabOption{id: key, label: t.Label})
+					names[key] = src.Name
 				}
-				out.options = slices.Insert(out.options, at, tvTabOption{id: key, label: t.Label})
-				names[key] = src.Name
+				if !slices.ContainsFunc(out.bindings[key], func(b catalogBinding) bool { return b.source.ID == src.ID }) {
+					out.bindings[key] = append(out.bindings[key], catalogBinding{src, t})
+				}
 			}
-			if !slices.ContainsFunc(out.bindings[key], func(b catalogBinding) bool { return b.source.ID == src.ID }) {
-				out.bindings[key] = append(out.bindings[key], catalogBinding{src, t})
+			// The library's aggregate entry can still reach a source without its own All tab.
+			if !slices.ContainsFunc(out.bindings["all"], func(b catalogBinding) bool { return b.source.ID == src.ID }) {
+				out.bindings["all"] = append(out.bindings["all"], catalogBinding{src, vfs.LibraryMutation{ID: "all", Category: "all"}})
 			}
-		}
-		// The library's aggregate entry can still reach a source without its own All tab.
-		if !slices.ContainsFunc(out.bindings["all"], func(b catalogBinding) bool { return b.source.ID == src.ID }) {
-			out.bindings["all"] = append(out.bindings["all"], catalogBinding{src, vfs.LibraryMutation{ID: "all", Category: "all"}})
 		}
 	}
 	if len(out.options) == 0 {
 		out.options = append(out.options, native[0])
 	}
-	out.options = append(out.options, native[4:]...)
 	counts := map[string]int{}
 	for _, o := range out.options {
 		counts[o.label]++
@@ -232,7 +289,9 @@ func (w *WelcomeWindow) libraryTabs() catalogLayout {
 		return buildCatalogLayout(src, all, w.sources(), w.catalogScope.Get())
 	}
 	native := nativeLibraryTabs()
-	return catalogLayout{options: slices.Insert(native, 3, pluginCategoryTabs(all, native)...)}
+	opts := slices.Clone(native)
+	opts = append(opts, pluginCategoryTabs(all, native)...)
+	return catalogLayout{options: opts}
 }
 
 func (w *WelcomeWindow) selectLibraryTab(id string) {

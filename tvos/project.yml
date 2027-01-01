@@ -36,7 +36,6 @@ targets:
       - sdk: CloudKit.framework
       - sdk: CoreAudio.framework
       - sdk: CoreGraphics.framework
-      - sdk: CoreImage.framework
       - sdk: CoreMedia.framework
       - sdk: CoreText.framework
       - sdk: CoreVideo.framework
@@ -51,6 +50,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.beeplayer.tv
         PRODUCT_NAME: BeePlayerTV
+        BEEPLAYER_ICLOUD_CONTAINER: iCloud.com.beeplayer
         INFOPLIST_KEY_CFBundleDisplayName: BeePlayer
         LD_RUNPATH_SEARCH_PATHS:
           - "$(inherited)"
@@ -59,10 +59,24 @@ targets:
           - "$(inherited)"
           - "$(PROJECT_DIR)/../deps/tvos/libmpv.xcframework/tvos-arm64"
           - "$(PROJECT_DIR)/../deps/tvos/libmpv.xcframework/tvos-arm64-simulator"
+      configs:
+        Debug:
+          BEEPLAYER_APS_ENVIRONMENT: development
+        Release:
+          BEEPLAYER_APS_ENVIRONMENT: production
+    entitlements:
+      path: BeePlayerTV.entitlements
+      properties:
+        aps-environment: $(BEEPLAYER_APS_ENVIRONMENT)
+        com.apple.developer.icloud-container-identifiers:
+          - $(BEEPLAYER_ICLOUD_CONTAINER)
+        com.apple.developer.icloud-services:
+          - CloudKit
     info:
       path: Info.plist
       properties:
         CFBundleDisplayName: BeePlayer
+        BeePlayerCloudKitContainer: $(BEEPLAYER_ICLOUD_CONTAINER)
         CFBundleURLTypes:
           - CFBundleURLName: com.beeplayer.tv.deeplink
             CFBundleURLSchemes:
@@ -70,9 +84,12 @@ targets:
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
           NSAllowsLocalNetworking: true
-        NSLocalNetworkUsageDescription: "BeePlayer connects to Jellyfin, Emby, Plex, WebDAV, and LAN QR pairing servers on your local network."
+        NSBonjourServices:
+          - "_beeplayer-sync._udp"
+        NSLocalNetworkUsageDescription: "BeePlayer uses your local network to speed up iCloud sync between nearby devices and connect to media servers."
         UIBackgroundModes:
           - audio
+          - remote-notification
         UIUserInterfaceStyle: Dark
     postBuildScripts:
       - name: Embed libmpv.framework from deps/tvos/libmpv.xcframework

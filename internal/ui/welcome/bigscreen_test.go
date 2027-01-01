@@ -1,12 +1,6 @@
 package welcome
 
 import (
-	"context"
-	"io"
-	"net/http"
-	"net/url"
-	"strings"
-	"sync"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -15,7 +9,6 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/logger"
 	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/player"
-	"github.com/nexmoe/BeePlayer/internal/tvcontrol"
 	"github.com/nexmoe/BeePlayer/internal/ui/windows"
 )
 
@@ -46,46 +39,69 @@ func TestBigScreenScaleTokensAndFontFloors(t *testing.T) {
 		if !tk.BigScreen {
 			t.Fatalf("vw=%v: expected BigScreen=true", vw)
 		}
-		if tk.SecondaryFontSize < 15 || tk.SecondaryFontSize > 16 {
-			t.Fatalf("vw=%v: SecondaryFontSize = %v, want 15..16", vw, tk.SecondaryFontSize)
+		if tk.MinFontSize != 14 {
+			t.Fatalf("vw=%v: MinFontSize = %v, want 14pt", vw, tk.MinFontSize)
 		}
-		if tk.BodyFontSize < 18 || tk.BodyFontSize > 20 {
-			t.Fatalf("vw=%v: BodyFontSize = %v, want 18..20", vw, tk.BodyFontSize)
+		if tk.SecondaryFontSize != 16 {
+			t.Fatalf("vw=%v: SecondaryFontSize = %v, want 16pt", vw, tk.SecondaryFontSize)
 		}
-		if tk.CardTitleFontSize < 18 || tk.CardTitleFontSize > 22 {
-			t.Fatalf("vw=%v: CardTitleFontSize = %v, want 18..22", vw, tk.CardTitleFontSize)
+		if tk.BodyFontSize != 18 {
+			t.Fatalf("vw=%v: BodyFontSize = %v, want 18pt", vw, tk.BodyFontSize)
 		}
-		if tk.HeroTitleFontSize < 36 || tk.HeroTitleFontSize > 48 {
-			t.Fatalf("vw=%v: HeroTitleFontSize = %v, want 36..48", vw, tk.HeroTitleFontSize)
+		if tk.CardTitleFontSize != 20 {
+			t.Fatalf("vw=%v: CardTitleFontSize = %v, want 20pt", vw, tk.CardTitleFontSize)
 		}
-		if tk.MinFontSize < 14 {
-			t.Fatalf("vw=%v: MinFontSize = %v, must be >= 14", vw, tk.MinFontSize)
+		if tk.SectionTitleSize != 26 {
+			t.Fatalf("vw=%v: SectionTitleSize = %v, want 26pt", vw, tk.SectionTitleSize)
 		}
-		if tk.RailWidth < 104 {
-			t.Fatalf("vw=%v: RailWidth = %v, want >= 104 DIP", vw, tk.RailWidth)
+		if tk.HeroTitleFontSize != 56 {
+			t.Fatalf("vw=%v: HeroTitleFontSize = %v, want 56pt", vw, tk.HeroTitleFontSize)
 		}
-		if tk.RowMinHeight < 54 {
-			t.Fatalf("vw=%v: RowMinHeight = %v, want >= 54 DIP", vw, tk.RowMinHeight)
+		if tk.RailWidth != BigScreenRailWidth {
+			t.Fatalf("vw=%v: RailWidth = %v, want %v DIP", vw, tk.RailWidth, BigScreenRailWidth)
 		}
-		if tk.OverscanPadX < 48 || tk.OverscanPadY < 27 {
-			t.Fatalf("vw=%v: Overscan = %vx%v, want >= 48x27", vw, tk.OverscanPadX, tk.OverscanPadY)
+		if tk.RailTileSize != BigScreenRailTileSize || tk.RailIconSize != BigScreenRailIconSize {
+			t.Fatalf("vw=%v: Rail tile/icon = %v/%v, want %v/%v", vw, tk.RailTileSize, tk.RailIconSize, BigScreenRailTileSize, BigScreenRailIconSize)
 		}
-		if tk.FocusRingWidth < 2.5 || tk.FocusRingWidth > 3.5 {
-			t.Fatalf("vw=%v: FocusRingWidth = %v, want 2.5..3", vw, tk.FocusRingWidth)
+		if tk.RowMinHeight != 60 {
+			t.Fatalf("vw=%v: RowMinHeight = %v, want 60 DIP", vw, tk.RowMinHeight)
 		}
-		if tk.FocusScale < 1.05 {
-			t.Fatalf("vw=%v: FocusScale = %v, want >= 1.07", vw, tk.FocusScale)
+		if tk.OverscanPadX != 48 {
+			t.Fatalf("vw=%v: BigScreen OverscanPadX = %v, want 48", vw, tk.OverscanPadX)
+		}
+		if tk.FocusRingWidth != 2.0 {
+			t.Fatalf("vw=%v: FocusRingWidth = %v, want 2.0", vw, tk.FocusRingWidth)
+		}
+		if tk.FocusScale != 1.0 {
+			t.Fatalf("vw=%v: FocusScale = %v, want 1.0 (vertical lift only, zero left overhang)", vw, tk.FocusScale)
+		}
+		if tk.PosterCardWidth < 212 || tk.PosterCardWidth > 244 {
+			t.Fatalf("vw=%v: PosterCardWidth = %v, want 212..244", vw, tk.PosterCardWidth)
+		}
+		if tk.ShelfGap != 24 {
+			t.Fatalf("vw=%v: ShelfGap = %v, want 24", vw, tk.ShelfGap)
 		}
 		if !tk.HideHoverMicro {
 			t.Fatalf("vw=%v: expected HideHoverMicro=true in Big Screen mode", vw)
 		}
+	}
 
-		// Verify horizontal poster shelf converges to 4–5 visible cards per row.
-		avail := vw - tk.RailWidth - 2*tk.OverscanPadX
-		visible := avail / (tk.PosterCardWidth + tk.ShelfGap)
-		if visible < 3.8 || visible > 5.3 {
-			t.Fatalf("vw=%v: visible poster cards = %.2f (cardW=%v, gap=%v), want ~4..5", vw, visible, tk.PosterCardWidth, tk.ShelfGap)
-		}
+	// Verify TV hardware uses the same 48 DIP single alignment axis.
+	platform.SetTVDeviceDetected(true)
+	tvTk := ScaleTokensFor(true, 1920)
+	if tvTk.OverscanPadX != BigScreenTVOverscanPadX {
+		t.Fatalf("TV hardware OverscanPadX = %v, want %v", tvTk.OverscanPadX, BigScreenTVOverscanPadX)
+	}
+	platform.SetTVDeviceDetected(false)
+
+	// Verify 10-foot spotlight & wide video shelf card metrics (Continue Watching height matches 2:3 poster cover).
+	platform.SetBigScreenMode(true)
+	actW, inactW, cardH := spotlightCardMetrics()
+	if actW != 597 || inactW != 224 || cardH != 336 {
+		t.Fatalf("spotlightCardMetrics = (%v, %v, %v), want (597, 224, 336)", actW, inactW, cardH)
+	}
+	if vidW := shelfCardWidth(246, 208, 28); vidW != 340 {
+		t.Fatalf("Big Screen video shelfCardWidth = %v, want 340", vidW)
 	}
 }
 
@@ -133,16 +149,38 @@ func TestBigScreenReactiveToggleRailGlyphsAndReducedGlass(t *testing.T) {
 		t.Fatalf("toggled=%d IsBigScreen=%v, want 1 and true", toggled, platform.IsBigScreen())
 	}
 
-	// Rail reactively widens to 108 DIP without restart; bottom Input Glyph Legend Bar appears.
+	// Rail reactively scales to sleek 88 DIP without layout-shifting expansion;
+	// traveling selected highlight remains intact, and floating compact glyph pill appears.
 	bigRail, ok := tt.Find("Welcome Sidebar Rail")
 	if !ok {
 		t.Fatal("Welcome Sidebar Rail missing in Big Screen mode")
 	}
-	if bigRail.W < 104 {
-		t.Fatalf("Big Screen rail width = %v, want >= 104 DIP", bigRail.W)
+	assertDIPNear(t, "Big Screen rail width", bigRail.W, BigScreenRailWidth, 1.0)
+	if _, ok := tt.Find("Sidebar Selected Highlight primary"); !ok {
+		t.Fatal("expected Sidebar Selected Highlight preserved in Big Screen mode")
 	}
-	if _, ok := tt.Find("Input Glyph Legend Bar"); !ok {
+	if _, exists := tt.Find("Sidebar Selected Highlight bottom"); exists {
+		t.Fatal("bottom Big Screen toggle icon must not render a competing Layer 1 selected highlight circle")
+	}
+	if home := w.focusEls["rail|"+NavHome]; home.Valid() {
+		home.Focus()
+		tt.Frame()
+		focusedRail, ok := tt.Find("Welcome Sidebar Rail")
+		if !ok {
+			t.Fatal("Welcome Sidebar Rail missing after focus")
+		}
+		assertDIPNear(t, "focused Big Screen rail width (must not expand)", focusedRail.W, BigScreenRailWidth, 1.0)
+		if _, ok := tt.Find("Sidebar Focus Tooltip"); !ok {
+			t.Fatal("expected floating Sidebar Focus Tooltip when rail item is focused in Big Screen mode")
+		}
+	}
+	glyphBar, ok := tt.Find("Input Glyph Legend Bar")
+	if !ok {
 		t.Fatal("expected Input Glyph Legend Bar in Big Screen mode")
+	}
+	assertDIPNear(t, "floating glyph pill height", glyphBar.H, BigScreenGlyphBarHeight, 1.0)
+	if glyphBar.W >= 900 {
+		t.Fatalf("expected compact floating glyph pill, got full-width bar W=%v", glyphBar.W)
 	}
 	if _, ok := tt.Find("Exit Big Screen"); !ok {
 		t.Fatal("expected Exit Big Screen rail button when in Big Screen mode")
@@ -443,138 +481,6 @@ func TestFocusMemoryGamepadActionsAndLongPressContextMenu(t *testing.T) {
 	assertReactiveClean(t, tt)
 }
 
-func TestLANPairModalLifecycleQRAndCallbacks(t *testing.T) {
-	resetBigScreenPlatform(t)
-	cfg, hist, lib, srcs, dls := makeFullFixture(t)
-
-	w := New(WelcomeDeps{
-		Config:    cfg,
-		History:   hist,
-		Library:   lib,
-		Sources:   srcs,
-		Downloads: dls,
-	})
-
-	var (
-		mu          sync.Mutex
-		addedSource tvcontrol.MediaSource
-		castURL     string
-	)
-	w.OnLANPairCallbacks = func() tvcontrol.LANPairCallbacks {
-		return tvcontrol.LANPairCallbacks{
-			AddSource: func(_ context.Context, src tvcontrol.MediaSource) error {
-				mu.Lock()
-				addedSource = src
-				mu.Unlock()
-				return nil
-			},
-			Cast: func(_ context.Context, rawURL string) error {
-				mu.Lock()
-				castURL = rawURL
-				mu.Unlock()
-				return nil
-			},
-			DiagnosticLogs: func(_ context.Context) (io.ReadCloser, error) {
-				return io.NopCloser(strings.NewReader("beeplayer diagnostics\n")), nil
-			},
-		}
-	}
-
-	tt := ui.NewTester(w.View(), 1280, 720)
-	t.Cleanup(tt.Close)
-	tt.Frame()
-
-	// Navigate to Sources and verify Pair Phone (QR) button is accessible.
-	w.SelectNav(NavSources)
-	tt.Frame()
-	if _, ok := tt.Find("Pair Phone (QR)"); !ok {
-		t.Fatal("expected Pair Phone (QR) button in Sources view")
-	}
-
-	info, err := w.OpenLANPairModal()
-	if err != nil {
-		// In restricted sandboxes with no non-loopback IPv4, verify modal error state & clean close.
-		tt.Frame()
-		if !w.IsLANPairModalOpen() {
-			t.Fatal("expected modal open even on start error to show diagnostic message")
-		}
-		w.CloseLANPairModal()
-		tt.Frame()
-		if w.IsLANPairModalOpen() {
-			t.Fatal("expected modal closed after CloseLANPairModal")
-		}
-		t.Skipf("skipping live LAN HTTP assertion (no LAN IPv4 available): %v", err)
-	}
-	tt.Frame()
-
-	if !w.IsLANPairModalOpen() {
-		t.Fatal("expected IsLANPairModalOpen=true")
-	}
-	if len(info.QR) == 0 || info.URL == "" {
-		t.Fatalf("expected non-empty QR matrix and URL, got len=%d url=%q", len(info.QR), info.URL)
-	}
-	if pin := lanPairPIN(info.URL); len(pin) != 7 || pin[3] != '-' {
-		t.Fatalf("unexpected PIN format %q from %q", pin, info.URL)
-	}
-	if _, ok := tt.Find("LAN Pair QR Matrix"); !ok {
-		t.Fatal("expected LAN Pair QR Matrix rendered as MyGo boxes")
-	}
-	if _, ok := tt.Find("LAN Pair PIN"); !ok {
-		t.Fatal("expected LAN Pair PIN rendered")
-	}
-
-	// Simulate phone submitting a new source and casting a URL over HTTP.
-	form := url.Values{
-		"protocol": {"webdav"},
-		"name":     {"Living Room NAS"},
-		"url":      {"https://nas.local/movies"},
-	}
-	resp, err := http.PostForm(info.URL+"source", form)
-	if err != nil {
-		t.Fatalf("POST /source failed: %v", err)
-	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("POST /source status = %d, want 200", resp.StatusCode)
-	}
-
-	castResp, err := http.PostForm(info.URL+"cast", url.Values{"url": {"https://example.com/movie.m3u8"}})
-	if err != nil {
-		t.Fatalf("POST /cast failed: %v", err)
-	}
-	_ = castResp.Body.Close()
-	if castResp.StatusCode != http.StatusOK {
-		t.Fatalf("POST /cast status = %d, want 200", castResp.StatusCode)
-	}
-
-	mu.Lock()
-	gotSrc := addedSource
-	gotCast := castURL
-	mu.Unlock()
-	if gotSrc.Name != "Living Room NAS" || gotSrc.Protocol != tvcontrol.SourceWebDAV {
-		t.Fatalf("AddSource callback got %+v, want Living Room NAS (webdav)", gotSrc)
-	}
-	if gotCast != "https://example.com/movie.m3u8" {
-		t.Fatalf("Cast callback got %q, want https://example.com/movie.m3u8", gotCast)
-	}
-
-	tt.Frame()
-	if _, ok := tt.Find("LAN Pair Live Feedback"); !ok {
-		t.Fatal("expected live feedback panel after phone activity")
-	}
-
-	// Close modal -> server must stop listening cleanly.
-	w.CloseLANPairModal()
-	tt.Frame()
-	if w.IsLANPairModalOpen() {
-		t.Fatal("expected IsLANPairModalOpen=false after CloseLANPairModal")
-	}
-	if _, err := http.Get(info.URL); err == nil {
-		t.Fatal("expected pairing HTTP server to be closed after CloseLANPairModal")
-	}
-	assertReactiveClean(t, tt)
-}
-
 func TestBigScreenDesktopDPad(t *testing.T) {
 	t.Run("user navigates the library rail after the Android TV probe completes", func(t *testing.T) {
 		// Given a mounted library that starts before the host reports TV capability.
@@ -610,4 +516,176 @@ func TestBigScreenDesktopDPad(t *testing.T) {
 		}
 		assertReactiveClean(t, tt)
 	})
+}
+
+func TestBigScreenLeftAlignmentAndUniformLiveScaling(t *testing.T) {
+	resetBigScreenPlatform(t)
+	const tol float32 = 1.0
+
+	cfg, hist, lib, srcs, dls := makeFullFixture(t)
+	w := New(WelcomeDeps{
+		Config:    cfg,
+		History:   hist,
+		Library:   lib,
+		Sources:   srcs,
+		Downloads: dls,
+	})
+
+	tt := ui.NewTester(w.View(), 1440, 1200)
+	t.Cleanup(tt.Close)
+	tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78, Bottom: 30, ControlsLeft: 20})
+	tt.Frame()
+	tt.Frame()
+
+	// Start in desktop mode, then toggle Big Screen Mode LIVE to verify every
+	// layout padding, header control, tab bar, hero, shelf, grid, and detail view
+	// reactively re-aligns to the exact same vertical left axis and scales uniformly.
+	platform.SetBigScreenMode(true)
+	tt.Frame()
+	tt.Frame()
+
+	wantX := BigScreenRailWidth + BigScreenOverscanPadX // 104 + 48 = 152 DIP
+
+	// 1. Home: Hero Editorial, Continue Watching, Recently Added, and Sources all share wantX.
+	spotTitle := findUnclipped(t, tt, "Spotlight Title")
+	contHdr := findUnclipped(t, tt, "Section Title Continue Watching")
+	contCard := findButtonUnclipped(t, tt, "Continue Severance")
+	contThumb := findUnclipped(t, tt, "Continue Thumb Severance")
+	addedHdr := findUnclipped(t, tt, "Section Title Recently Added")
+	posterCard := findButtonUnclipped(t, tt, "Dune: Part Two")
+	posterThumb := findUnclipped(t, tt, "Poster Thumb Dune: Part Two")
+	posterTitle := findUnclipped(t, tt, "Poster Title Dune: Part Two")
+	srcHdr := findUnclipped(t, tt, "Section Title My Sources")
+	srcTile := findButtonUnclipped(t, tt, "Source Overview Cloudflare R2")
+
+	assertDIPNear(t, "bigScreen.spotlightTitle.X", spotTitle.X, wantX, tol)
+	assertDIPNear(t, "bigScreen.continueHeader.X", contHdr.X, wantX, tol)
+	assertDIPNear(t, "bigScreen.continueCard.X", contCard.X, wantX, tol)
+	assertDIPNear(t, "bigScreen.continueThumb.X", contThumb.X, wantX, tol)
+	assertDIPNear(t, "bigScreen.continueThumb.H==posterThumb.H", contThumb.H, posterThumb.H, tol)
+	assertDIPNear(t, "bigScreen.recentlyAddedHeader.X", addedHdr.X, wantX, tol)
+	assertDIPNear(t, "bigScreen.firstPosterCard.X", posterCard.X, wantX, tol)
+	assertDIPNear(t, "bigScreen.firstPosterThumb.X", posterThumb.X, wantX, tol)
+	assertDIPNear(t, "bigScreen.firstPosterTitle.X", posterTitle.X, wantX, tol)
+	assertDIPNear(t, "bigScreen.sourcesHeader.X", srcHdr.X, wantX, tol)
+	assertDIPNear(t, "bigScreen.sourceTile.X", srcTile.X, wantX, tol)
+
+	// Focusing Card #0 lifts vertically without scaling horizontally past wantX (zero left-edge overhang).
+	if err := tt.Focus("Dune: Part Two"); err == nil {
+		tt.Frame()
+		focusedThumb := findUnclipped(t, tt, "Poster Thumb Dune: Part Two")
+		assertDIPNear(t, "bigScreen.focusedFirstPosterThumb.X", focusedThumb.X, wantX, tol)
+	}
+
+	// Header lettering aligns to wantX, and Quick Open button (50x50) and Search pill (360x50) consume 10-foot Chrome tokens.
+	letterRect := findUnclipped(t, tt, "BeePlayer Brand Lettering")
+	assertDIPNear(t, "bigScreen.lettering.X", letterRect.X, wantX, tol)
+	assertDIPNear(t, "bigScreen.lettering.H", letterRect.H, 32, tol)
+
+	quickOpen := findUnclipped(t, tt, "Quick Open")
+	assertDIPNear(t, "bigScreen.quickOpen.W", quickOpen.W, 50, tol)
+	assertDIPNear(t, "bigScreen.quickOpen.H", quickOpen.H, 50, tol)
+	assertDIPNear(t, "bigScreen.quickOpen.Right", quickOpen.X+quickOpen.W, 1440-BigScreenOverscanPadX, tol)
+
+	searchBox := findUnclipped(t, tt, "Search Welcome")
+	assertDIPNear(t, "bigScreen.search.W", searchBox.W, 360, tol)
+	assertDIPNear(t, "bigScreen.search.H", searchBox.H, 50, tol)
+
+	// Poster card width scaled cleanly in 212..244 DIP range.
+	if posterCard.W < 212 || posterCard.W > 244 {
+		t.Fatalf("bigScreen.posterCard.W = %.1f, want 212..244", posterCard.W)
+	}
+
+	// 2. Library Grid: header lettering aligns to wantX, category tabs sit right of lettering, and posters share wantX.
+	w.SelectNav(NavAllMedia)
+	tt.Frame()
+	tt.Frame()
+	libLettering := findUnclipped(t, tt, "BeePlayer Brand Lettering")
+	libTabs := findUnclipped(t, tt, "Library Category Tabs")
+	libPoster := findButtonUnclipped(t, tt, "Dune: Part Two")
+	assertDIPNear(t, "bigScreen.libraryLettering.X", libLettering.X, wantX, tol)
+	assertDIPNear(t, "bigScreen.libraryTabs.X", libTabs.X, libLettering.X+libLettering.W+36, tol)
+	assertDIPNear(t, "bigScreen.libraryPoster.X", libPoster.X, wantX, tol)
+	if libPoster.W < 212 {
+		t.Fatalf("bigScreen.libraryPoster.W = %.1f, want >= 212 DIP", libPoster.W)
+	}
+
+	// 3. Detail View: floating Back button (50x50), Hero Title, Overview, and Stills share wantX.
+	w.OpenDetail("m-dune")
+	tt.Frame()
+	tt.Frame()
+	detailBack := findButtonUnclipped(t, tt, "Back")
+	detailTitle := findUnclipped(t, tt, "Detail Hero Title")
+	detailOverview := findUnclipped(t, tt, "Detail Overview Text")
+	stillsHdr := findUnclipped(t, tt, "Section Title Stills")
+
+	assertDIPNear(t, "bigScreen.detailBack.X", detailBack.X, wantX, tol)
+	assertDIPNear(t, "bigScreen.detailBack.W", detailBack.W, 50, tol)
+	assertDIPNear(t, "bigScreen.detailTitle.X", detailTitle.X, wantX, tol)
+	assertDIPNear(t, "bigScreen.detailOverview.X", detailOverview.X, wantX, tol)
+	assertDIPNear(t, "bigScreen.stillsHeader.X", stillsHdr.X, wantX, tol)
+
+	// 4. Exit Big Screen live: everything snaps back cleanly to desktop axis (80 + 28 = 108 DIP).
+	w.PopDetail()
+	w.SelectNav(NavHome)
+	platform.SetBigScreenMode(false)
+	tt.Frame()
+	tt.Frame()
+
+	desktopX := SidebarRailWidth + PagePadX
+	assertDIPNear(t, "restoredDesktop.spotlightTitle.X", findUnclipped(t, tt, "Spotlight Title").X, desktopX, tol)
+	assertDIPNear(t, "restoredDesktop.continueHeader.X", findUnclipped(t, tt, "Section Title Continue Watching").X, desktopX, tol)
+	assertDIPNear(t, "restoredDesktop.firstPoster.X", findButtonUnclipped(t, tt, "Dune: Part Two").X, desktopX, tol)
+	assertDIPNear(t, "restoredDesktop.quickOpen.W", findUnclipped(t, tt, "Quick Open").W, 36, tol)
+	assertReactiveClean(t, tt)
+}
+
+func TestBigScreenSingleFocusRingOverlayInLightMode(t *testing.T) {
+	resetBigScreenPlatform(t)
+	platform.SetBigScreenMode(true)
+	cfg, hist, lib, srcs, dls := makeFullFixture(t)
+	_ = cfg.Set(config.KeyThemeMaterial, int(config.ThemeLight))
+
+	w := New(WelcomeDeps{
+		Config:    cfg,
+		History:   hist,
+		Library:   lib,
+		Sources:   srcs,
+		Downloads: dls,
+	})
+
+	tt := ui.NewTester(w.View(), 1440, 1200)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+	tt.Frame()
+
+	// Focusing Continue Watching card renders one PassThrough focus ring overlay flush with Continue Thumb.
+	if err := tt.Focus("Continue Severance"); err != nil {
+		t.Fatalf("focus Continue Severance: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+
+	contThumb := findUnclipped(t, tt, "Continue Thumb Severance")
+	ring := findUnclipped(t, tt, "BigScreen Focus Ring Overlay")
+	assertDIPNear(t, "continue.ring.X", ring.X, contThumb.X, 0.5)
+	assertDIPNear(t, "continue.ring.Y", ring.Y, contThumb.Y, 0.5)
+	assertDIPNear(t, "continue.ring.W", ring.W, contThumb.W, 0.5)
+	assertDIPNear(t, "continue.ring.H", ring.H, contThumb.H, 0.5)
+
+	// Moving focus to a Poster card moves the single overlay ring cleanly to Poster Thumb.
+	if err := tt.Focus("Dune: Part Two"); err != nil {
+		t.Fatalf("focus Dune: Part Two: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+
+	posterThumb := findUnclipped(t, tt, "Poster Thumb Dune: Part Two")
+	posterRing := findUnclipped(t, tt, "BigScreen Focus Ring Overlay")
+	assertDIPNear(t, "poster.ring.X", posterRing.X, posterThumb.X, 0.5)
+	assertDIPNear(t, "poster.ring.Y", posterRing.Y, posterThumb.Y, 0.5)
+	assertDIPNear(t, "poster.ring.W", posterRing.W, posterThumb.W, 0.5)
+	assertDIPNear(t, "poster.ring.H", posterRing.H, posterThumb.H, 0.5)
+
+	assertReactiveClean(t, tt)
 }

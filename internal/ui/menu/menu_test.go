@@ -112,13 +112,13 @@ func setupTestMenuDeps(t *testing.T) (MenuDeps, *player.Core, *PluginMenuRegistr
 	})
 
 	plugReg := NewPluginMenuRegistry(nil)
-	_ = plugReg.HostFor("io.iina.demo").AddItem(plugin.MenuItem{
+	_ = plugReg.HostFor("example.plugin.demo").AddItem(plugin.MenuItem{
 		Title:   "Fetch Metadata",
 		Enabled: true,
 		Checked: true,
 	})
-	_ = plugReg.HostFor("io.iina.demo").AddItem(plugin.MenuItem{Separator: true})
-	_ = plugReg.HostFor("io.iina.demo").AddItem(plugin.MenuItem{
+	_ = plugReg.HostFor("example.plugin.demo").AddItem(plugin.MenuItem{Separator: true})
+	_ = plugReg.HostFor("example.plugin.demo").AddItem(plugin.MenuItem{
 		Title:   "Tools",
 		Enabled: true,
 		Children: []plugin.MenuItem{
@@ -142,7 +142,7 @@ func TestBuildAppMenuCompleteHierarchy(t *testing.T) {
 	mc := New(deps)
 	m := mc.BuildAppMenu()
 
-	// Verify all 6 core IINA menus + App + Window + Help
+	// Verify the six core player menus + App + Window + Help
 	topLabels := make([]string, 0, len(m.Items()))
 	for _, it := range m.Items() {
 		topLabels = append(topLabels, it.Label)
@@ -243,13 +243,13 @@ func TestBuildAppMenuCompleteHierarchy(t *testing.T) {
 	}
 
 	// Plugin dynamic submenu populated from registered plugin items
-	if it := m.ItemByID("plugin.sub.io.iina.demo"); it == nil || len(it.Submenu) != 3 {
+	if it := m.ItemByID("plugin.sub.example.plugin.demo"); it == nil || len(it.Submenu) != 3 {
 		t.Fatalf("expected plugin submenu with 3 items, got %+v", it)
 	}
-	if it := m.ItemByID("plugin.item.io.iina.demo.0"); it == nil || !it.IsChecked() || it.Label != "Fetch Metadata" {
+	if it := m.ItemByID("plugin.item.example.plugin.demo.0"); it == nil || !it.IsChecked() || it.Label != "Fetch Metadata" {
 		t.Errorf("expected checked plugin item Fetch Metadata, got %+v", it)
 	}
-	if it := m.ItemByID("plugin.item.io.iina.demo.2.0"); it == nil || it.Label != "Inspect Stream" {
+	if it := m.ItemByID("plugin.item.example.plugin.demo.2.0"); it == nil || it.Label != "Inspect Stream" {
 		t.Errorf("expected nested plugin item Inspect Stream, got %+v", it)
 	}
 }
@@ -259,10 +259,13 @@ func TestBuildContextMenuAndDockMenu(t *testing.T) {
 	mc := New(deps)
 
 	ctxMenu := mc.BuildContextMenu(core)
-	for _, id := range []string{"ctx.togglePause", "ctx.stop", "ctx.videoTrack", "ctx.audioTrack", "ctx.subTrack", "ctx.chapters", "ctx.screenshot", "ctx.fullScreen", "ctx.pip", "ctx.musicMode", "ctx.inspector", "ctx.settings"} {
+	for _, id := range []string{"ctx.togglePause", "ctx.stop", "ctx.videoTrack", "ctx.audioTrack", "ctx.subTrack", "ctx.chapters", "ctx.screenshot", "ctx.fullScreen", "ctx.pip", "ctx.musicMode", "ctx.inspector", "ctx.settings", "ctx.about"} {
 		if ctxMenu.ItemByID(id) == nil {
 			t.Errorf("context menu missing item %q", id)
 		}
+	}
+	if ctxItems := ctxMenu.Items(); len(ctxItems) == 0 || ctxItems[len(ctxItems)-1].ID != "ctx.about" {
+		t.Errorf("last context menu item = %v, want %q", ctxItems, "ctx.about")
 	}
 
 	dockMenu := mc.BuildDockMenu()
@@ -303,11 +306,11 @@ func TestRefreshAndLifecycleDynamicUpdates(t *testing.T) {
 	}
 
 	// Adding a plugin menu item triggers Refresh() automatically
-	_ = plugReg.HostFor("io.iina.newplug").AddItem(plugin.MenuItem{
+	_ = plugReg.HostFor("example.plugin.newplug").AddItem(plugin.MenuItem{
 		Title:   "Run Action",
 		Enabled: true,
 	})
-	if it := mc.CurrentMenu().ItemByID("plugin.item.io.iina.newplug.0"); it == nil || it.Label != "Run Action" {
+	if it := mc.CurrentMenu().ItemByID("plugin.item.example.plugin.newplug.0"); it == nil || it.Label != "Run Action" {
 		t.Fatalf("expected dynamically added plugin menu item, got %+v", it)
 	}
 }

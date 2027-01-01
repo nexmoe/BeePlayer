@@ -149,7 +149,7 @@ jobs:
           path: |
             deps/darwin-arm64
             ${{ runner.temp }}/beeplayer-media-sources
-          key: mac-media-${{ runner.arch }}-${{ steps.macos-toolchain.outputs.id }}-${{ hashFiles('scripts/build_lgpl_macos.sh', 'scripts/relocate_macos_dylibs.py', 'scripts/download_libs.go', 'scripts/medialicense/verify.go') }}
+          key: mac-media-${{ runner.arch }}-${{ steps.macos-toolchain.outputs.id }}-${{ hashFiles('scripts/build_lgpl_macos.sh', 'build/mpv/patches/**', 'scripts/relocate_macos_dylibs.py', 'scripts/download_libs.go', 'scripts/medialicense/verify.go') }}
       - name: Build macOS LGPL media libraries
         if: matrix.target == 'darwin-arm64' && steps.macos-media.outputs.cache-hit != 'true'
         run: |
@@ -163,9 +163,17 @@ jobs:
         run: |
           go run ./scripts/build_macos_app.go -arch arm64 -verify-lgpl
           sources="$RUNNER_TEMP/beeplayer-media-source-package"
-          mkdir -p "$sources/archives"
-          while IFS=$'\t' read -r name digest _; do
+          mkdir -p "$sources/archives" "$sources/build/mpv"
+          cp -R build/mpv/patches "$sources/build/mpv/"
+          while IFS=$'\t' read -r name digest source; do
             [[ "$name" == Component ]] && continue
+            if [[ "$name" == mpv-patch:* ]]; then
+              patchname="${name#mpv-patch:}"
+              [[ "$source" == "build/mpv/patches/$patchname" ]]
+              printf '%s  %s\n' "$digest" "$sources/$source" | shasum -a 256 -c -
+              cmp "$sources/$source" "deps/darwin-arm64/MediaNotices/mpv-patches/$patchname"
+              continue
+            fi
             archive="$BEEPLAYER_LGPL_CACHE/$name.tar"
             printf '%s  %s\n' "$digest" "$archive" | shasum -a 256 -c -
             cp "$archive" "$sources/archives/"
@@ -312,6 +320,7 @@ jobs:
                 test "$(readlink "$bin/$command")" = BeePlayer
               done
               test -s "$dist/BeePlayer.app/Contents/Resources/AppIcon.icns"
+              test -s "$dist/BeePlayer.app/Contents/Frameworks/libSqlitecore.dylib"
               plutil -lint "$dist/BeePlayer.app/Contents/Info.plist"
               codesign --verify --deep --strict "$dist/BeePlayer.app"
               go run ./scripts/build_macos_app.go -arch arm64 -verify-lgpl "$dist/BeePlayer.app"

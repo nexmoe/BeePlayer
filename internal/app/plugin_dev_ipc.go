@@ -15,7 +15,9 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/ipc"
+	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
 )
@@ -132,12 +134,16 @@ func (a *Application) devCall(ctx context.Context, req ipc.DevRequest) (any, err
 		ipc.DevReloadParams
 		ipc.DevEvalParams
 		ipc.DevUIInspectParams
-		Dir     string         `json:"dir"`
-		Target  string         `json:"target"`
-		Window  string         `json:"window"`
-		Out     string         `json:"out"`
-		Action  string         `json:"action"`
-		Payload map[string]any `json:"payload"`
+		Dir            string         `json:"dir"`
+		Target         string         `json:"target"`
+		Window         string         `json:"window"`
+		Out            string         `json:"out"`
+		Action         string         `json:"action"`
+		Payload        map[string]any `json:"payload"`
+		Category       string         `json:"category"`
+		Enabled        *bool          `json:"enabled"`
+		Query          string         `json:"query"`
+		IncludeBuiltin *bool          `json:"includeBuiltin"`
 	}
 	if e := json.Unmarshal(req.Params, &p); e != nil {
 		return nil, fmt.Errorf("ERR_INVALID_REQUEST: %w", e)
@@ -154,6 +160,12 @@ func (a *Application) devCall(ctx context.Context, req ipc.DevRequest) (any, err
 		}
 		return status, nil
 	case "ps":
+		wantCat := plugin.NormalizeCategory(p.Category)
+		if p.Category != "" && wantCat == "" {
+			return nil, errors.New("ERR_INVALID_REQUEST: category must be source, scraper or playback")
+		}
+		includeBuiltin := p.IncludeBuiltin == nil || *p.IncludeBuiltin
+		locale := i18n.Locale()
 		list := a.Plugins.Plugins()
 		slices.SortFunc(list, func(x, y *plugin.ManagedPlugin) int {
 			return strings.Compare(x.Manifest.Identifier, y.Manifest.Identifier)
@@ -164,20 +176,28 @@ func (a *Application) devCall(ctx context.Context, req ipc.DevRequest) (any, err
 			if id != "" && key != id {
 				continue
 			}
-			instances := []string{}
-			if a.Plugins.GlobalInstance(key) != nil {
-				instances = append(instances, "global")
+			if !includeBuiltin && pl.Builtin {
+				continue
 			}
-			if hub := a.Plugins.StateHub(key); hub != nil {
-				for _, label := range a.Players.ListPlayerLabels() {
-					for _, i := range a.Plugins.PlayerInstances(label) {
-						if i.StateHub() == hub {
-							instances = append(instances, label)
-						}
-					}
+			if wantCat != "" && pl.EffectiveCategory() != wantCat {
+				continue
+			}
+			if p.Enabled != nil && pl.Enabled != *p.Enabled {
+				continue
+			}
+			if p.Query != "" {
+				haystack := strings.Join([]string{
+					key,
+					pl.Text(locale, pl.Manifest.Name),
+					pl.Text(locale, pl.Manifest.Description),
+					pl.Manifest.Author.Name,
+					string(pl.EffectiveCategory()),
+				}, " ")
+				if !storeEntryMatchesQuery(p.Query, haystack) {
+					continue
 				}
 			}
-			rows = append(rows, map[string]any{"pluginId": key, "identifier": key, "name": pl.Manifest.Name, "version": pl.Manifest.Version, "state": pl.State, "enabled": pl.Enabled, "isExternal": pl.IsExternal, "development": pl.Development, "instances": instances})
+			rows = append(rows, a.pluginSummaryRow(pl, locale))
 		}
 		return rows, nil
 	case "slots":
@@ -406,8 +426,12 @@ func (a *Application) devOpen(ctx context.Context, id, target string) error {
 				return errors.New("ERR_WINDOW_CLOSED: UI is not ready")
 			}
 			s := a.session(a.Players.ActiveOrNew())
-			s.Main.Show()
-			a.pluginHosts.track("main:"+s.Core.Label(), s.Main.Window())
+			if platform.IsSingleWindow() {
+				a.presentPlayer(s)
+			} else {
+				s.Main.Show()
+				a.pluginHosts.track("main:"+s.Core.Label(), s.Main.Window())
+			}
 		default:
 			return errors.New("ERR_INVALID_REQUEST: unknown window target")
 		}

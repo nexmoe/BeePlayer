@@ -87,7 +87,7 @@ func TestMenuPluginUISlotsContextDockAndAppPreservingLegacy(t *testing.T) {
 	dockItem.Click(dockItem, nil)
 
 	// 3. Verify BuildAppMenu contains menu.app.playback item, custom menu.app.anime top group,
-	// AND preserves 100% of legacy IINA PluginMenuRegistry submenus ("Fetch Metadata").
+	// AND preserves 100% of existing PluginMenuRegistry submenus ("Fetch Metadata").
 	appMenu := mc.BuildAppMenu()
 	pbItem := appMenu.ItemByID("pluginui.menu.app.playback.io.beeplayer.sponsor.pb-skip-op")
 	if pbItem == nil || pbItem.Label != "Skip Current Intro" || pbItem.Accelerator != "CmdOrCtrl+Shift+S" {
@@ -102,8 +102,8 @@ func TestMenuPluginUISlotsContextDockAndAppPreservingLegacy(t *testing.T) {
 	if !slices.Contains(topLabels, "Anime") {
 		t.Fatalf("expected custom top-level 'Anime' menu group from menu.app.anime, got %v", topLabels)
 	}
-	if legacyItem := appMenu.ItemByID("plugin.item.io.iina.demo.0"); legacyItem == nil || legacyItem.Label != "Fetch Metadata" {
-		t.Fatalf("expected legacy IINA PluginMenuRegistry item preserved, got %+v", legacyItem)
+	if legacyItem := appMenu.ItemByID("plugin.item.example.plugin.demo.0"); legacyItem == nil || legacyItem.Label != "Fetch Metadata" {
+		t.Fatalf("expected existing PluginMenuRegistry item preserved, got %+v", legacyItem)
 	}
 
 	if len(dispatched) != 3 {

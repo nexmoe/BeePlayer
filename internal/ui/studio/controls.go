@@ -375,6 +375,10 @@ var studioTabSpring = &ui.Transition{
 	},
 }
 
+type studioTabIndicatorMatch struct {
+	id *byte
+}
+
 // Tabs renders a unified borderless tab bar backed by ui.TabsBase with a spring-animated
 // sliding active indicator (either TabUnderline or TabPill).
 func Tabs(selected *ui.Signal[int], labels []string, variant TabVariant, colors func() Colors) *TabsElement {
@@ -384,9 +388,6 @@ func Tabs(selected *ui.Signal[int], labels []string, variant TabVariant, colors 
 	}
 
 	parts := ui.TabsBase(selected)
-	barX := ui.NewAnimated(float32(0), studioTabSpring.Animation)
-	barW := ui.NewAnimated(float32(0), studioTabSpring.Animation)
-	placed := ui.NewSignal(false)
 	tabEls := make([]ui.Element, len(labels))
 
 	rowH := float32(40)
@@ -426,8 +427,22 @@ func Tabs(selected *ui.Signal[int], labels []string, variant TabVariant, colors 
 		)
 	}
 
+	var barX, barW *ui.Animated
+	var placed *ui.Signal[bool]
+	var underlineTransition *ui.Transition
+	if variant == TabPill {
+		barX = ui.NewAnimated(float32(0), studioTabSpring.Animation)
+		barW = ui.NewAnimated(float32(0), studioTabSpring.Animation)
+		placed = ui.NewSignal(false)
+	} else {
+		underlineTransition = &ui.Transition{
+			Animation: studioTabSpring.Animation,
+			Match:     studioTabIndicatorMatch{id: new(byte)},
+		}
+	}
+
 	syncIndicator := func(idx int, animate bool) {
-		if !list.Valid() || idx < 0 || idx >= len(tabEls) {
+		if variant != TabPill || !list.Valid() || idx < 0 || idx >= len(tabEls) {
 			return
 		}
 		el := tabEls[idx]
@@ -455,20 +470,53 @@ func Tabs(selected *ui.Signal[int], labels []string, variant TabVariant, colors 
 	}
 
 	listSize := list.Size()
+	var tabSizes []ui.Reader[ui.Size]
+	revealTab := func(idx int) {
+		if idx >= 0 && idx < len(tabEls) && tabEls[idx].Valid() {
+			tabEls[idx].ScrollIntoView(ui.ScrollIntoViewOptions{NearestContainer: true})
+		}
+	}
 	ui.Watch(listSize.Get, func(_, _ ui.Size) {
-		syncIndicator(selected.Peek(), false)
+		cur := selected.Peek()
+		if variant == TabPill {
+			animate := placed.Peek() && ui.Untrack(func() bool { return !barX.Settled() || !barW.Settled() })
+			syncIndicator(cur, animate)
+		}
+		revealTab(cur)
 	})
 	ui.Watch(selected.Get, func(cur, prev int) {
 		if cur != prev {
-			syncIndicator(cur, true)
+			if variant == TabPill {
+				syncIndicator(cur, true)
+			}
+			revealTab(cur)
 		}
 	})
 
+	attachTabBarScrub(
+		list,
+		func() int { return len(tabEls) },
+		func(idx int) (ui.Rect, bool) {
+			if idx < 0 || idx >= len(tabEls) || !tabEls[idx].Valid() {
+				return ui.Rect{}, false
+			}
+			return tabEls[idx].Bounds(), true
+		},
+		func() int { return selected.Peek() },
+		func(idx int) {
+			if idx >= 0 && idx < len(tabEls) && selected.Peek() != idx {
+				selected.Set(idx)
+			}
+		},
+		nil,
+	)
+
 	list.Children(func() {
-		ui.Show(placed.Get, func() {
-			if variant == TabPill {
+		if variant == TabPill {
+			ui.Show(placed.Get, func() {
 				ui.Box().
 					Role(ui.RoleNone).
+					Label("Tab Active Pill").
 					PassThrough(true).
 					Style(
 						s.Position(s.Absolute),
@@ -487,27 +535,8 @@ func Tabs(selected *ui.Signal[int], labels []string, variant TabVariant, colors 
 							)
 						}),
 					)
-			} else {
-				ui.Box().
-					Role(ui.RoleNone).
-					PassThrough(true).
-					Style(
-						s.Position(s.Absolute),
-						s.Bottom(1),
-						s.Left(0),
-						s.Height(3),
-						s.Radius(1.5),
-						s.ZIndex(2),
-						s.Dynamic(func() s.Attr {
-							return s.Of(
-								s.X(barX.Get()),
-								s.Width(barW.Get()),
-								s.Background(colors().TextPrimary),
-							)
-						}),
-					)
-			}
-		})
+			})
+		}
 
 		for idx, lbl := range labels {
 			i := idx
@@ -587,9 +616,10 @@ func Tabs(selected *ui.Signal[int], labels []string, variant TabVariant, colors 
 						}),
 					)
 				if variant == TabUnderline {
-					ui.Show(func() bool { return !placed.Get() && isActive() }, func() {
+					ui.Show(isActive, func() {
 						ui.Box().
 							Role(ui.RoleNone).
+							Label("Tab Active Underline").
 							PassThrough(true).
 							Style(
 								s.Position(s.Absolute),
@@ -598,14 +628,32 @@ func Tabs(selected *ui.Signal[int], labels []string, variant TabVariant, colors 
 								s.Bottom(1),
 								s.Height(3),
 								s.Radius(1.5),
+								s.ZIndex(2),
+								ui.Animate(underlineTransition),
 								s.Dynamic(func() s.Attr { return s.Background(colors().TextPrimary) }),
 							)
 					})
 				}
 			})
 			tabEls[i] = tab
+			if variant == TabPill {
+				tabSizes = append(tabSizes, tab.Size())
+			}
 		}
 	})
+
+	if variant == TabPill && len(tabSizes) > 0 {
+		ui.Watch(func() float32 {
+			var sum float32
+			for _, sz := range tabSizes {
+				s := sz.Get()
+				sum += s.Width*1000 + s.Height
+			}
+			return sum
+		}, func(_, _ float32) {
+			syncIndicator(selected.Peek(), placed.Peek())
+		})
+	}
 
 	return &TabsElement{list: list}
 }

@@ -633,6 +633,15 @@ public actor BeeSyncClient {
     public let deviceID: String
     private var localState: LocalSyncState
 
+    public static func makeCloudSyncV2Engine(
+        backend: any CloudKitSyncV2Backend, device: SyncV2Device, fileURL: URL, localStorageKey: Data,
+        legacyMasterKey: Data?, filter: @escaping @Sendable (SyncV2Op) -> SyncV2Op?
+    ) throws -> SyncV2Engine {
+        try SyncV2Engine(transport: CloudKitSyncV2Transport(backend: backend), device: device,
+                         fileURL: fileURL, localStorageKey: localStorageKey, legacyMasterKey: legacyMasterKey,
+                         foregroundPollInterval: 15, lanWakeup: BonjourLANWakeup(), filter: filter)
+    }
+
     public init(deviceID: String, initialState: LocalSyncState = LocalSyncState()) throws {
         guard SyncValidation.isValidDeviceID(deviceID) else {
             throw BeeSyncError.invalidDeviceID(deviceID)
@@ -830,29 +839,43 @@ public final class KeychainCredentialStore: Sendable {
         self.accessGroup = accessGroup
     }
 
-    public func saveData(_ data: Data, account: String) throws {
-        var query = baseQuery(account: account)
-        SecItemDelete(query as CFDictionary)
-        query[kSecValueData as String] = data
-        query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        let status = SecItemAdd(query as CFDictionary, nil)
+    public func saveData(_ data: Data, account: String, synchronizable: Bool = false) throws {
+        let status = withKeychainQuery(account: account, synchronizable: synchronizable) { query in
+            var item = query
+            item[kSecValueData as String] = data
+            item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+            let added = SecItemAdd(item as CFDictionary, nil)
+            guard added == errSecDuplicateItem else { return added }
+            return SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        }
         guard status == errSecSuccess else {
             throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
         }
     }
 
-    public func loadData(account: String) -> Data? {
-        var query = baseQuery(account: account)
-        query[kSecReturnData as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
+    public func loadData(account: String, synchronizable: Bool = false) -> Data? {
+        try? readData(account: account, synchronizable: synchronizable)
+    }
+
+    func readData(account: String, synchronizable: Bool) throws -> Data? {
         var result: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess else { return nil }
+        let status = withKeychainQuery(account: account, synchronizable: synchronizable) { query in
+            var query = query
+            query[kSecReturnData as String] = true
+            query[kSecMatchLimit as String] = kSecMatchLimitOne
+            return SecItemCopyMatching(query as CFDictionary, &result)
+        }
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+        }
         return result as? Data
     }
 
-    public func delete(account: String) {
-        SecItemDelete(baseQuery(account: account) as CFDictionary)
+    public func delete(account: String, synchronizable: Bool = false) {
+        _ = withKeychainQuery(account: account, synchronizable: synchronizable) { query in
+            SecItemDelete(query as CFDictionary)
+        }
     }
 
     public func saveCodable<T: Encodable>(_ value: T, account: String) throws {
@@ -878,7 +901,9 @@ public final class KeychainCredentialStore: Sendable {
         return generated
     }
 
-    private func baseQuery(account: String) -> [String: Any] {
+    private func withKeychainQuery(
+        account: String, synchronizable: Bool, operation: ([String: Any]) -> OSStatus
+    ) -> OSStatus {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -887,8 +912,30 @@ public final class KeychainCredentialStore: Sendable {
         if let accessGroup {
             query[kSecAttrAccessGroup as String] = accessGroup
         }
-        return query
+        if synchronizable {
+            query[kSecAttrSynchronizable as String] = kCFBooleanTrue
+            let status = operation(query)
+            #if os(macOS)
+            // macOS can report an unentitled read as item-not-found.
+            let missingEntitlement = status == errSecMissingEntitlement ||
+                (status == errSecItemNotFound && !Self.hasDataProtectionEntitlement)
+            #else
+            let missingEntitlement = status == errSecMissingEntitlement
+            #endif
+            guard missingEntitlement else { return status }
+            query.removeValue(forKey: kSecAttrSynchronizable as String)
+        }
+        return operation(query)
     }
+
+    #if os(macOS)
+    private static let hasDataProtectionEntitlement: Bool = {
+        guard let task = SecTaskCreateFromSelf(nil) else { return false }
+        return ["com.apple.application-identifier", "keychain-access-groups"].contains { name in
+            SecTaskCopyValueForEntitlement(task, name as CFString, nil) != nil
+        }
+    }()
+    #endif
 }
 
 // MARK: - CloudKit + Persistent Recovery Envelope (Zero Data Loss on Caches Purge)

@@ -28,13 +28,14 @@ var shelfScrollAnimation = ui.Animation{
 }
 
 type horizontalShelfOpts struct {
-	key         string
-	label       string
-	gap         float32
-	stepPx      float32
-	arrowTop    float32
-	padX        float32
-	usePagePadX bool
+	key            string
+	label          string
+	gap            float32
+	stepPx         float32
+	arrowTop       float32
+	padX           float32
+	usePagePadX    bool
+	bleedUnderRail bool
 }
 
 // renderHorizontalShelf renders a Kubai Studio horizontal card strip with hidden
@@ -77,17 +78,25 @@ func (w *WelcomeWindow) renderHorizontalShelf(opts horizontalShelfOpts, colors f
 					s.NoShrink(true),
 					s.Overflow(s.ScrollX),
 					s.Dynamic(func() s.Attr {
-						bleedX := float32(0)
+						bleedL := float32(0)
+						bleedR := float32(0)
 						if !opts.usePagePadX && opts.padX == 0 {
-							bleedX = currentPagePadX()
+							if opts.bleedUnderRail {
+								bleedL = homePagePadLeft()
+								bleedR = homePagePadRight()
+							} else {
+								bleedL = effectivePagePadLeft()
+								bleedR = effectivePagePadRight()
+							}
 						}
 						bleedTop := shelfShadowBleedTop
 						bleedBottom := shelfShadowBleedBottom
 						if w.isBigScreen() {
-							bleedTop = 36
-							bleedBottom = 60
+							tk := w.layoutTokens()
+							bleedTop = tk.Space.ShelfBleedTop
+							bleedBottom = tk.Space.ShelfBleedBottom
 						}
-						return s.Margin(-bleedTop, -bleedX, -bleedBottom, -bleedX)
+						return s.Margin(-bleedTop, -bleedR, -bleedBottom, -bleedL)
 					}),
 				).
 				Children(func() {
@@ -97,21 +106,27 @@ func (w *WelcomeWindow) renderHorizontalShelf(opts horizontalShelfOpts, colors f
 							s.Dynamic(func() s.Attr {
 								padR := float32(2)
 								padL := float32(0)
-								px := opts.padX
-								if opts.usePagePadX || px == 0 {
-									px = currentPagePadX()
-								}
-								if px > 0 {
-									padR = px
-									padL = px
+								if opts.usePagePadX || opts.padX == 0 {
+									if opts.bleedUnderRail {
+										padL = homePagePadLeft()
+										padR = homePagePadRight()
+									} else {
+										padL = effectivePagePadLeft()
+										padR = effectivePagePadRight()
+									}
+								} else if opts.padX > 0 {
+									dockL, dockR := nativeDockEdgeInsets()
+									padL = opts.padX + dockL
+									padR = opts.padX + dockR
 								}
 								gap := opts.gap
 								bleedTop := shelfShadowBleedTop
 								bleedBottom := shelfShadowBleedBottom
 								if w.isBigScreen() {
-									gap = max(opts.gap, BigScreenShelfGap)
-									bleedTop = 36
-									bleedBottom = 60
+									tk := w.layoutTokens()
+									gap = max(opts.gap, tk.Space.CardGap)
+									bleedTop = tk.Space.ShelfBleedTop
+									bleedBottom = tk.Space.ShelfBleedBottom
 								}
 								return s.Of(
 									s.Gap(gap),
@@ -124,11 +139,22 @@ func (w *WelcomeWindow) renderHorizontalShelf(opts horizontalShelfOpts, colors f
 
 			// Floating Left "<" button (desktop/medium only; hidden on compact and Big Screen TV)
 			ui.Show(func() bool { return !isCompactLayout() && !w.isBigScreen() && scroll.X() > shelfEdgeEpsilon }, func() {
+				leftSideAttr := s.Left(8)
+				if opts.usePagePadX {
+					leftSideAttr = s.Dynamic(func() s.Attr {
+						dockL, _ := nativeDockEdgeInsets()
+						railL := float32(0)
+						if opts.bleedUnderRail {
+							railL = currentRailLeftOffset()
+						}
+						return s.Left(railL + 8 + dockL)
+					})
+				}
 				renderShelfNavButton(
 					"Scroll Left "+opts.label,
 					i18n.T("welcome.shelf.prev"),
 					"chevron-left",
-					s.Left(8),
+					leftSideAttr,
 					opts.arrowTop,
 					func() { step(-effectiveShelfStepPx(opts.stepPx)) },
 					colors,
@@ -143,11 +169,22 @@ func (w *WelcomeWindow) renderHorizontalShelf(opts horizontalShelfOpts, colors f
 				maxX := scroll.MaxX()
 				return maxX > shelfEdgeEpsilon && scroll.X() < maxX-shelfEdgeEpsilon
 			}, func() {
+				rightSideAttr := s.Right(8)
+				if opts.usePagePadX {
+					rightSideAttr = s.Dynamic(func() s.Attr {
+						_, dockR := nativeDockEdgeInsets()
+						railR := float32(0)
+						if opts.bleedUnderRail {
+							railR = currentRailRightOffset()
+						}
+						return s.Right(railR + 8 + dockR)
+					})
+				}
 				renderShelfNavButton(
 					"Scroll Right "+opts.label,
 					i18n.T("welcome.shelf.next"),
 					"chevron-right",
-					s.Right(8),
+					rightSideAttr,
 					opts.arrowTop,
 					func() { step(effectiveShelfStepPx(opts.stepPx)) },
 					colors,
@@ -166,6 +203,7 @@ func renderShelfNavButton(
 	colors func() studio.Colors,
 ) {
 	ui.ButtonBase().
+		FocusRing(false).
 		Label(label).
 		Tooltip(tooltip).
 		OnClick(onClick).

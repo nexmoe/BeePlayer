@@ -7,6 +7,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
+	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
 
@@ -24,7 +25,8 @@ var auxSheetTransition = &ui.Transition{
 
 // OpenAuxSheet mounts an auxiliary tool view (such as SubChooser, FilterWindow,
 // InspectorWindow, LogWindow, or GuideWindow) inside WelcomeWindow's single-window
-// modal/bottom-sheet layer without spawning a separate OS window.
+// modal/bottom-sheet layer — or via UIKit's native UISheetPresentationController
+// (mygo.PresentSheet) when running inside iOS native tabs.
 func (w *WelcomeWindow) OpenAuxSheet(title string, view func()) {
 	if view == nil {
 		return
@@ -32,6 +34,15 @@ func (w *WelcomeWindow) OpenAuxSheet(title string, view func()) {
 	w.auxSheetMu.Lock()
 	w.auxSheetView = view
 	w.auxSheetMu.Unlock()
+
+	if w.presentNativeAuxSheet(strings.TrimSpace(title), view) {
+		w.poster.post(func() {
+			w.auxSheetTitle.Set(strings.TrimSpace(title))
+			w.auxSheetRev.Set(w.auxSheetRev.Peek() + 1)
+			w.auxSheetOpen.Set(true)
+		})
+		return
+	}
 
 	w.poster.post(func() {
 		w.auxSheetTitle.Set(strings.TrimSpace(title))
@@ -46,6 +57,7 @@ func (w *WelcomeWindow) CloseAuxSheet() {
 	w.auxSheetView = nil
 	w.auxSheetMu.Unlock()
 
+	w.dismissNativeAuxSheet()
 	w.poster.post(func() {
 		if w.auxSheetOpen != nil && w.auxSheetOpen.Peek() {
 			w.auxSheetOpen.Set(false)
@@ -70,12 +82,16 @@ func (w *WelcomeWindow) renderAuxSheetOverlay(colors func() studio.Colors) {
 	ui.Show(func() bool {
 		return w.auxSheetOpen != nil && w.auxSheetOpen.Get()
 	}, func() {
+		dragY := ui.NewSignal(float32(0))
+		draggingY := ui.NewSignal(false)
+		dragX := ui.NewSignal(float32(0))
+		draggingX := ui.NewSignal(false)
+
 		ui.Box().
 			Label("Welcome Aux Sheet Backdrop").
 			OnClick(w.CloseAuxSheet).
 			Style(
 				s.Position(s.Absolute),
-				s.Insets(0),
 				s.ZIndex(26),
 				ui.Animate(auxSheetTransition),
 				s.Enter(s.Opacity(0)),
@@ -84,41 +100,57 @@ func (w *WelcomeWindow) renderAuxSheetOverlay(colors func() studio.Colors) {
 					big := w.isBigScreen()
 					compact := !big && isCompactLayout()
 					safe := viewportSafeArea()
+					sz := viewportSize()
+					pl := SplitSafeModalPlacement(viewportReserved(), sz.Width, sz.Height)
 					backdrop := s.RGBA(0, 0, 0, 0.56)
 					if big || w.isReducedGlass() {
 						backdrop = s.RGBA(8, 10, 14, 0.78)
 					}
+					bleed := fullBleedSafeAreaAttr(safe)
 					if compact {
 						topPad := max(safe.Top+24, float32(44))
+						bottomPad := float32(0)
+						leftPad := safe.Left
+						rightPad := safe.Right
+						if pl.HasDivision {
+							topPad = max(topPad, pl.Top+12)
+							bottomPad = max(bottomPad, pl.Bottom)
+							leftPad = max(leftPad, pl.Left)
+							rightPad = max(rightPad, pl.Right)
+						}
 						return s.Of(
+							bleed,
 							s.Background(backdrop),
 							s.Align(s.Stretch),
 							s.Justify(s.End),
-							s.Padding(topPad, safe.Right, 0, safe.Left),
+							s.Padding(topPad, rightPad, bottomPad, leftPad),
 						)
 					}
-					padX := max(safe.Left, safe.Right)
-					padY := max(safe.Top, safe.Bottom)
+					padX := float32(20)
+					padY := float32(20)
 					if big {
 						tk := w.scaleTokens()
 						padX = max(padX, tk.OverscanPadX)
 						padY = max(padY, tk.OverscanPadY)
-					} else {
-						padX = max(padX, float32(20))
-						padY = max(padY, float32(20))
 					}
+					padTop := max(safe.Top+padY, pl.Top+padY)
+					padBottom := max(safe.Bottom+padY, pl.Bottom+padY)
+					padLeft := max(safe.Left+padX, pl.Left+padX)
+					padRight := max(safe.Right+padX, pl.Right+padX)
 					return s.Of(
+						bleed,
 						s.Background(backdrop),
 						s.Align(s.Center),
 						s.Justify(s.Center),
-						s.Padding(padY, padX, padY, padX),
+						s.Padding(padTop, padRight, padBottom, padLeft),
 					)
 				}),
 			).Children(func() {
-			ui.Column().
+			sheet := ui.Column().
 				Label("Welcome Aux Sheet").
 				OnClick(func() {}). // absorb clicks inside sheet so backdrop doesn't dismiss
 				Style(
+					s.Position(s.Relative),
 					s.BorderWidth(1),
 					s.Overflow(s.Clip),
 					ui.Animate(auxSheetTransition),
@@ -130,18 +162,24 @@ func (w *WelcomeWindow) renderAuxSheetOverlay(colors func() studio.Colors) {
 						compact := !big && isCompactLayout()
 						sz := viewportSize()
 						safe := viewportSafeArea()
+						pl := SplitSafeModalPlacement(viewportReserved(), sz.Width, sz.Height)
 						bg := sc.CardBg
 						border := sc.CardBorder
 						if w.isReducedGlass() && sc.Dark {
 							bg = s.RGBA(18, 20, 26, 0.98)
 							border = s.RGBA(255, 255, 255, 0.16)
 						}
+						var attrs []s.Attr
 						if compact {
-							h := float32(520)
-							if sz.Height > 0 {
-								h = max(float32(300), sz.Height*0.82-safe.Top)
+							availH := sz.Height
+							if pl.HasDivision && pl.MaxHeight > 0 {
+								availH = pl.MaxHeight
 							}
-							return s.Of(
+							h := float32(520)
+							if availH > 0 {
+								h = max(float32(260), min(availH-24, availH*0.84))
+							}
+							attrs = append(attrs,
 								s.Width(s.Fill),
 								s.Height(h),
 								s.Radius(20, 20, 0, 0),
@@ -149,8 +187,7 @@ func (w *WelcomeWindow) renderAuxSheetOverlay(colors func() studio.Colors) {
 								s.BorderColor(border),
 								s.Padding(0, 0, safe.Bottom, 0),
 							)
-						}
-						if big {
+						} else if big {
 							tk := w.scaleTokens()
 							modalW := float32(960)
 							modalH := float32(640)
@@ -160,7 +197,7 @@ func (w *WelcomeWindow) renderAuxSheetOverlay(colors func() studio.Colors) {
 							if sz.Height > 0 {
 								modalH = min(modalH, max(float32(420), sz.Height-2*tk.OverscanPadY))
 							}
-							return s.Of(
+							attrs = append(attrs,
 								s.Width(modalW),
 								s.Height(modalH),
 								s.Radius(20),
@@ -168,21 +205,35 @@ func (w *WelcomeWindow) renderAuxSheetOverlay(colors func() studio.Colors) {
 								s.BorderColor(border),
 								s.Shadow(s.BoxShadow{Y: 18, Blur: 48, Color: s.RGBA(0, 0, 0, 0.62)}),
 							)
+						} else {
+							modalW := clampedModalWidth(740)
+							modalH := clampedModalMaxHeight(580)
+							attrs = append(attrs,
+								s.Width(modalW),
+								s.Height(modalH),
+								s.Radius(16),
+								s.Background(bg),
+								s.BorderColor(border),
+								s.Shadow(s.BoxShadow{Y: 16, Blur: 40, Color: sc.Shadow}),
+							)
 						}
-						modalW := clampedModalWidth(740)
-						modalH := clampedModalMaxHeight(580)
-						return s.Of(
-							s.Width(modalW),
-							s.Height(modalH),
-							s.Radius(16),
-							s.Background(bg),
-							s.BorderColor(border),
-							s.Shadow(s.BoxShadow{Y: 16, Blur: 40, Color: sc.Shadow}),
-						)
+						if dy := dragY.Get(); dy != 0 {
+							attrs = append(attrs, s.Y(dy))
+						}
+						if dx := dragX.Get(); dx > 0 {
+							attrs = append(attrs, s.X(dx))
+						}
+						return s.Of(attrs...)
 					}),
-				).Children(func() {
-				// Sheet Header: Title + Close button
-				ui.Row().
+				)
+			sheet.Children(func() {
+				// Cupertino drag grabber pill on mobile/compact sheets with vertical swipe-down to dismiss.
+				ui.Show(func() bool { return !w.isBigScreen() && (isCompactLayout() || platform.IsMobile()) }, func() {
+					renderSheetGrabber("Aux Sheet Grabber", colors, dragY, draggingY, w.CloseAuxSheet)
+				})
+
+				// Sheet Header: Title + Close button (also acts as swipe-down handle on compact/mobile)
+				hdr := ui.Row().
 					Label("Aux Sheet Header").
 					Style(
 						s.Width(s.Fill),
@@ -200,6 +251,14 @@ func (w *WelcomeWindow) renderAuxSheetOverlay(colors func() studio.Colors) {
 									s.BorderColor(sc.CardBorder),
 								)
 							}
+							if isCompactLayout() || platform.IsMobile() {
+								return s.Of(
+									s.MinHeight(50),
+									s.Padding(4, 14, 10, 18),
+									s.Gap(12),
+									s.BorderColor(sc.CardBorder),
+								)
+							}
 							return s.Of(
 								s.MinHeight(50),
 								s.Padding(10, 18),
@@ -207,7 +266,9 @@ func (w *WelcomeWindow) renderAuxSheetOverlay(colors func() studio.Colors) {
 								s.BorderColor(sc.CardBorder),
 							)
 						}),
-					).Children(func() {
+					)
+				attachSheetSwipeDown(hdr, dragY, draggingY, w.CloseAuxSheet)
+				hdr.Children(func() {
 					ui.Text(func() string {
 						if title := w.auxSheetTitle.Get(); title != "" {
 							return title
@@ -238,6 +299,7 @@ func (w *WelcomeWindow) renderAuxSheetOverlay(colors func() studio.Colors) {
 						closeLabel = welcomeText("Close", "关闭")
 					}
 					ui.ButtonBase().
+						FocusRing(false).
 						Label("Close Aux Sheet").
 						Tooltip(closeLabel).
 						OnClick(w.CloseAuxSheet).
@@ -262,10 +324,14 @@ func (w *WelcomeWindow) renderAuxSheetOverlay(colors func() studio.Colors) {
 										bigScreenFocusAttr(sc, tk),
 									)
 								}
+								sz := float32(34)
+								if isCompactLayout() || platform.IsMobile() {
+									sz = 44
+								}
 								return s.Of(
-									s.Width(34),
-									s.Height(34),
-									s.Radius(17),
+									s.Width(sz),
+									s.Height(sz),
+									s.Radius(sz/2),
 									s.Background(sc.HoverBg),
 									s.TextColor(sc.TextPrimary),
 								)
@@ -299,6 +365,9 @@ func (w *WelcomeWindow) renderAuxSheetOverlay(colors func() studio.Colors) {
 						}
 					})
 				})
+
+				// Left-edge interactive swipe-back strip for dismissing AuxSheet on mobile/compact.
+				renderEdgeSwipeBackZone("Aux Sheet Edge Swipe Back", func() float32 { return 72 }, dragX, draggingX, w.CloseAuxSheet)
 			})
 		})
 	})

@@ -19,6 +19,7 @@ public struct CinemaPlayerView: View {
 
     @StateObject private var mpv = MPVPlayerController()
     @StateObject private var displayCriteria = DisplayCriteriaManager()
+    @State private var didCleanUpPlayback = false
 
     // Overlay & Remote UX State
     @State private var isOSCVisible: Bool = true
@@ -117,7 +118,7 @@ public struct CinemaPlayerView: View {
                         commitPendingSeek()
                     },
                     onPlayPausePressed: {
-                        mpv.togglePlayPause()
+                        togglePlayback()
                         revealOSCTemporarily()
                     }
                 )
@@ -209,7 +210,7 @@ public struct CinemaPlayerView: View {
             handleRemoteMove(direction)
         }
         .onPlayPauseCommand {
-            mpv.togglePlayPause()
+            togglePlayback()
             revealOSCTemporarily()
         }
         .onExitCommand {
@@ -224,8 +225,14 @@ public struct CinemaPlayerView: View {
             )
             mpv.setSpeed(appState.settings.defaultPlaybackSpeed)
             mpv.play()
+            appState.setActivePlaybackPlaying(item: request.item, episode: request.episode, playing: true,
+                                              positionSec: request.startPositionSec, durationSec: playbackDuration)
             startHeartbeat()
             revealOSCTemporarily()
+        }
+        .onChange(of: mpv.positionSec) { _, position in
+            guard !didCleanUpPlayback else { return }
+            appState.updatePlaybackSnapshot(mediaKey: playbackMediaKey, positionSec: position, durationSec: playbackDuration)
         }
         .onDisappear {
             cleanupAndPersistProgress()
@@ -282,7 +289,7 @@ public struct CinemaPlayerView: View {
                 // Row 2: Transport + Time + Right Quick Actions
                 HStack(spacing: 22) {
                     Button {
-                        mpv.togglePlayPause()
+                        togglePlayback()
                         revealOSCTemporarily()
                     } label: {
                         Image(systemName: mpv.isPlaying ? "pause.fill" : "play.fill")
@@ -464,6 +471,7 @@ public struct CinemaPlayerView: View {
         HStack(spacing: 14) {
             Button {
                 let nextEp = prompt.nextEpisode
+                cleanupAndPersistProgress(event: .episodeChange)
                 appState.launchPlayback(
                     item: request.item,
                     version: nextEp.versions.first ?? request.version,
@@ -827,20 +835,34 @@ public struct CinemaPlayerView: View {
         }
     }
 
-    private func cleanupAndPersistProgress() {
+    private var playbackMediaKey: String { request.episode?.mediaKey ?? request.item.mediaKey }
+
+    private var playbackDuration: Double {
+        max(mpv.durationSec, request.episode?.durationSec ?? request.item.durationSec)
+    }
+
+    private func togglePlayback() {
+        let wasPlaying = mpv.isPlaying
+        mpv.togglePlayPause()
+        if wasPlaying {
+            appState.recordPlaybackProgress(mediaKey: playbackMediaKey, positionSec: mpv.positionSec,
+                                            durationSec: playbackDuration, event: .pause)
+        } else {
+            appState.setActivePlaybackPlaying(item: request.item, episode: request.episode, playing: true,
+                                              positionSec: mpv.positionSec, durationSec: playbackDuration)
+        }
+    }
+
+    private func cleanupAndPersistProgress(event: SyncV2Engine.Event = .stop) {
+        guard !didCleanUpPlayback else { return }
+        didCleanUpPlayback = true
         heartbeatTimer?.invalidate()
         holdSeekTimer?.invalidate()
         seekDebounceTask?.cancel()
         oscAutoHideTask?.cancel()
 
-        let key = request.episode?.mediaKey ?? request.item.mediaKey
-        if mpv.positionSec > 1 {
-            appState.recordPlaybackProgress(
-                mediaKey: key,
-                positionSec: mpv.positionSec,
-                durationSec: max(mpv.durationSec, request.episode?.durationSec ?? request.item.durationSec)
-            )
-        }
+        appState.recordPlaybackProgress(mediaKey: playbackMediaKey, positionSec: mpv.positionSec,
+                                        durationSec: playbackDuration, event: event)
         mpv.shutdown()
         displayCriteria.resetToUIStandardMode()
     }

@@ -18,8 +18,7 @@ import (
 
 var (
 	ErrUnsupported = errors.ErrUnsupported
-	// ErrUserActionRequired indicates that system Settings opened for the user
-	// to confirm the file associations.
+	// ErrUserActionRequired means the user still needs to confirm associations.
 	ErrUserActionRequired = errors.New("choose BeePlayer in the system default-app settings")
 )
 

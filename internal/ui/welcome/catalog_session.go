@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/vfs"
 )
 
@@ -30,22 +31,23 @@ type catalogPageState struct {
 	facets     vfs.CatalogFacets
 }
 type catalogWall struct {
-	rev     *ui.Signal[uint64]
-	key     string
-	ctx     context.Context
-	cancel  context.CancelFunc
-	pages   []*catalogPageState
-	items   []MediaCard
-	origins map[string][]MediaCard
+	rev          *ui.Signal[uint64]
+	key          string
+	ctx          context.Context
+	cancel       context.CancelFunc
+	pages        []*catalogPageState
+	items        []MediaCard
+	origins      map[string][]MediaCard
+	series       map[string][]catalogSeriesEntry
+	requests     chan struct{}
+	onPageLoaded func([]MediaCard)
 }
 
 type catalogSelection struct {
-	scope         string
-	genre, region string
-	year          int
-	order         LibrarySort
-	filter        LibraryFilter
-	private       map[string]string
+	libraryMediaFilters
+	scope   string
+	order   LibrarySort
+	private map[string]string
 }
 
 func (s catalogSelection) matchesSource(id string) bool {
@@ -108,11 +110,12 @@ func (wall *catalogWall) reset() {
 func (w *WelcomeWindow) beginCatalog(targets []catalogTarget) {
 	wall := &w.catalogWall
 	wall.rev.Get()
-	key, _ := json.Marshal(targets)
-	if string(key) != wall.key {
+	data, _ := json.Marshal(targets)
+	key := i18n.Locale() + ":" + string(data)
+	if key != wall.key {
 		previous := wall.pages
 		wall.reset()
-		wall.key = string(key)
+		wall.key = key
 		for _, t := range targets {
 			p := &catalogPageState{target: t, seen: map[string]bool{}, ids: map[string]bool{}}
 			// Keep choices visible while a new selection loads, including empty responses.
@@ -143,6 +146,18 @@ func (w *WelcomeWindow) loadCatalogPage(p *catalogPageState, refresh bool) {
 
 // A home chart has an independent cursor and lifetime. Its pages must never
 // advance the library grid or another chart using the same subscription.
+func requestCatalogPage(ctx context.Context, lib CatalogLibrary, requests chan struct{}, source string, req vfs.CatalogQueryRequest, refresh bool) (CatalogPage, error) {
+	if requests != nil {
+		select {
+		case requests <- struct{}{}:
+			defer func() { <-requests }()
+		case <-ctx.Done():
+			return CatalogPage{}, ctx.Err()
+		}
+	}
+	return lib.CatalogPage(ctx, source, req, refresh)
+}
+
 func (wall *catalogWall) loadPage(w *WelcomeWindow, p *catalogPageState, refresh bool) {
 	ctx := wall.ctx
 	if ctx == nil || ctx.Err() != nil || p.busy || p.done || !slices.Contains(wall.pages, p) {
@@ -153,6 +168,7 @@ func (wall *catalogWall) loadPage(w *WelcomeWindow, p *catalogPageState, refresh
 	req.Cursor = p.cursor
 	delay := w.pluginSearchDebounce
 	lib := w.deps.Library.(CatalogLibrary)
+	requests := wall.requests
 	go func() {
 		if req.Query != "" && req.Cursor == "" && !refresh {
 			timer := time.NewTimer(delay)
@@ -166,7 +182,7 @@ func (wall *catalogWall) loadPage(w *WelcomeWindow, p *catalogPageState, refresh
 		if ctx.Err() != nil {
 			return
 		}
-		page, err := lib.CatalogPage(ctx, p.target.Source, req, refresh)
+		page, err := requestCatalogPage(ctx, lib, requests, p.target.Source, req, refresh)
 		if ctx.Err() != nil {
 			return
 		}
@@ -180,9 +196,14 @@ func (wall *catalogWall) loadPage(w *WelcomeWindow, p *catalogPageState, refresh
 			p.err = err
 			if err == nil {
 				wall.appendPage(p, page)
+				if wall.onPageLoaded != nil {
+					wall.onPageLoaded(wall.items)
+				}
 				if p.err == nil && p.empty == 1 && !p.done {
 					wall.loadPage(w, p, false)
 				}
+			} else if wall.onPageLoaded != nil && len(wall.items) == 0 {
+				wall.onPageLoaded(nil)
 			}
 			wall.rev.Set(wall.rev.Peek() + 1)
 		})
@@ -238,23 +259,6 @@ func (w *WelcomeWindow) loadMoreCatalog() {
 	if started {
 		w.catalogWall.rev.Set(w.catalogWall.rev.Peek() + 1)
 	}
-}
-
-// A manual refresh starts over without reusing an expired cursor or cache hit.
-func (w *WelcomeWindow) refreshCatalog() {
-	wall := &w.catalogWall
-	if len(wall.pages) == 0 {
-		return
-	}
-	wall.suspend()
-	wall.ctx, wall.cancel = w.catalogQueryContext()
-	wall.items = nil
-	for i, old := range wall.pages {
-		p := &catalogPageState{target: old.target, seen: map[string]bool{}, ids: map[string]bool{}}
-		wall.pages[i] = p
-		w.loadCatalogPage(p, true)
-	}
-	wall.rev.Set(wall.rev.Peek() + 1)
 }
 
 // Close can run before the native view owner is disposed. A shared lifetime

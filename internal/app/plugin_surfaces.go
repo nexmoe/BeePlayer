@@ -62,10 +62,10 @@ func (a *Application) mountPluginWebView(id, surface, entry string) *pluginui.We
 	if p == nil || !p.Enabled {
 		return nil
 	}
-	h.surfaceMu.Lock()
-	defer h.surfaceMu.Unlock()
 	entry = strings.TrimPrefix(entry, "@plugin/")
+	h.surfaceMu.Lock()
 	if existing, ok := a.PluginSurfaces.Get(id, surface); ok {
+		h.surfaceMu.Unlock()
 		if entry != "" && existing.State().Asset != entry {
 			if err := existing.LoadFile(entry); err != nil {
 				return nil
@@ -73,6 +73,7 @@ func (a *Application) mountPluginWebView(id, surface, entry string) *pluginui.We
 		}
 		return existing
 	}
+	defer h.surfaceMu.Unlock()
 	host := pluginui.NewWebViewSurfaceHost(pluginui.SurfaceHostOptions{
 		PluginID: id, SurfaceID: surface, RootDir: p.Root, Clickable: true, NetworkGranted: p.Manifest.HasPermission(plugin.PermissionNetwork), AllowedDomains: p.Manifest.AllowedDomains,
 		InitialTheme: h.themeSnapshot(pluginui.SurfaceStyleStudio),
@@ -111,13 +112,14 @@ func (a *Application) mountPluginWebView(id, surface, entry string) *pluginui.We
 
 func (h *pluginHostsV2) clearSurfaces(id string) {
 	h.surfaceMu.Lock()
-	defer h.surfaceMu.Unlock()
-	for _, s := range h.a.PluginSurfaces.Snapshot() {
-		if s.PluginID == id {
-			initialSurfaceRoutes.Delete(s.Origin)
-		}
+	surfaces := h.a.PluginSurfaces.DetachPlugin(id)
+	for _, surface := range surfaces {
+		initialSurfaceRoutes.Delete(surface.Origin())
 	}
-	h.a.PluginSurfaces.UnregisterPlugin(id)
+	h.surfaceMu.Unlock()
+	for _, surface := range surfaces {
+		surface.Dispose()
+	}
 }
 
 func (a *Application) pluginSearchProviders(query string) []welcome.PluginSearchGroup {
@@ -215,7 +217,10 @@ func (a *Application) pluginSourceSchemas() []welcome.PluginSourceSchema {
 	}
 	for _, it := range a.PluginSlots.ResolveSlot(pluginui.SlotWelcomeSourceModal, nil, nil).Items {
 		if m := it.Mutation; m != nil {
-			schema := welcome.PluginSourceSchema{PluginID: m.PluginID, Label: m.Surface.Title, Icon: m.Surface.Icon}
+			schema := welcome.PluginSourceSchema{
+				PluginID: m.PluginID, Label: m.Surface.Title, Icon: m.Surface.Icon,
+				Category: str(m.Surface.Meta["category"]),
+			}
 			_ = decode(m.Surface.Meta["fields"], &schema.Fields)
 			out = append(out, schema)
 		}

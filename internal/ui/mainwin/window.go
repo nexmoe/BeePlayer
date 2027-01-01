@@ -1,7 +1,8 @@
-// Package mainwin implements BeePlayer's 1:1 IINA-faithful main player window.
+// Package mainwin implements the BeePlayer main window.
 package mainwin
 
 import (
+	"context"
 	"math"
 	"runtime"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/ffmpeg"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
+	"github.com/nexmoe/BeePlayer/internal/mobilebridge"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/player"
@@ -35,7 +37,7 @@ const (
 
 // ComputeInitialVideoBounds computes a centered, aspect-preserving window rectangle
 // for a video of size videoW×videoH inside workArea, clamped to ~75% of workArea
-// (or 100% for ResizeWindowOptionFitScreen) matching real IINA's clean proportions.
+// (or 100% for ResizeWindowOptionFitScreen).
 func ComputeInitialVideoBounds(videoW, videoH int, workArea mygo.Rectangle, option config.ResizeWindowOption) (mygo.Rectangle, bool) {
 	if videoW <= 0 || videoH <= 0 {
 		return mygo.Rectangle{}, false
@@ -108,7 +110,7 @@ func ComputeInitialVideoBounds(videoW, videoH int, workArea mygo.Rectangle, opti
 	return mygo.Rectangle{X: x, Y: y, Width: w, Height: h}, true
 }
 
-// MainWindow is BeePlayer's 1:1 IINA MainWindowController equivalent built with MyGo native UI.
+// MainWindow manages native player controls and surfaces.
 type MainWindow struct {
 	core       *player.Core
 	cfg        *config.Store
@@ -141,10 +143,10 @@ type MainWindow struct {
 	recentSingleClickGen    uint64
 	arrowHold               arrowHoldState
 
-	aspect             windowAspect
-	pinch              stagePinch
-	videoStage         ui.Element
-	oscIconEls         map[string]ui.Element
+	aspect                windowAspect
+	pinch                 stagePinch
+	videoStage            ui.Element
+	oscIconEls            map[string]ui.Element
 	forcePress            *ui.PointerEvent
 	forceFired            bool
 	stagePressConsumed    bool
@@ -153,11 +155,13 @@ type MainWindow struct {
 	stageSuppressedClicks int
 
 	// Platform flag (defaults to runtime.GOOS, overridable in tests)
-	goos string
+	goos          string
+	titleSyncHook func(string)
 
 	// Reactive playback state
-	snapSig        *ui.Signal[player.Snapshot]
-	underlayActive *ui.Signal[bool]
+	snapSig             *ui.Signal[player.Snapshot]
+	playbackPreparation *ui.Signal[*playbackPreparation]
+	underlayActive      *ui.Signal[bool]
 
 	// Reactive preference signals
 	themePrefSig        *ui.Signal[config.Theme]
@@ -192,6 +196,8 @@ type MainWindow struct {
 	controlsVisible           *ui.Signal[bool]
 	controlsHovered           *ui.Signal[bool]
 	volumePopoverOpen         *ui.Signal[bool]
+	sourcePopoverOpen         *ui.Signal[bool]
+	sourceProvider            playbackSourceProvider
 	speedPopoverOpen          *ui.Signal[bool]
 	networkPopoverOpen        *ui.Signal[bool]
 	settingsPopoverOpen       *ui.Signal[bool]
@@ -203,7 +209,7 @@ type MainWindow struct {
 	osdMsgSig                 *ui.Signal[model.OSDMessage]
 	osdPosSig                 *ui.Signal[components.OSDPosition]
 	peekStateSig              *ui.Signal[components.ThumbnailPeekState]
-	timelinePreview          *timelinePreviewRequest
+	timelinePreview           *timelinePreviewRequest
 	fileDragOverSig           *ui.Signal[bool]
 	rootDataDragOver          bool
 	edgeDataDragOver          bool
@@ -236,10 +242,20 @@ type MainWindow struct {
 	// Optional Pro Review Studio HUD, overlays, drag-drop, and auto-suggest banner state.
 	review reviewStudioState
 
-	// Mobile touch drag gestures & 10-foot TV / Big Screen player state.
-	touchDrag   touchDragState
-	touchHUDSig *ui.Signal[TouchHUDState]
-	bigScreen   bigScreenPlayerState
+	// Mobile touch drag gestures, screen lock & 10-foot TV / Big Screen player state.
+	embeddedLandscapeSig   *ui.Signal[bool]
+	videoFillSig           *ui.Signal[bool]
+	touchDrag              touchDragState
+	touchHUDSig            *ui.Signal[TouchHUDState]
+	touchDoubleTapSig      *ui.Signal[TouchDoubleTapState]
+	touchTempSpeed2xSig    *ui.Signal[bool]
+	touchTempSpeedValSig   *ui.Signal[float64]
+	suppressTempSpeedOSD   atomic.Bool
+	touchLockedSig         *ui.Signal[bool]
+	unlockPromptVisibleSig *ui.Signal[bool]
+	unlockPromptCancel     func()
+	unlockPromptGen        uint64
+	bigScreen              bigScreenPlayerState
 }
 
 // New creates a MainWindow controller wired to the given player core, config store,
@@ -264,9 +280,10 @@ func New(core *player.Core, cfg *config.Store, sidebars appuib.SidebarHost, acti
 		extras:     extras,
 		goos:       runtime.GOOS,
 
-		desktopMounted: ui.NewSignal(true),
-		snapSig:        ui.NewSignalFunc(initialSnap, nil),
-		underlayActive: ui.NewSignal(false),
+		desktopMounted:      ui.NewSignal(true),
+		snapSig:             ui.NewSignalFunc(initialSnap, nil),
+		playbackPreparation: ui.NewSignal((*playbackPreparation)(nil)),
+		underlayActive:      ui.NewSignal(false),
 
 		themePrefSig:        ui.NewSignal(readEnum[config.Theme](cfg, config.KeyThemeMaterial, config.ThemeDark)),
 		showRemainingSig:    ui.NewSignal(cfg.Bool(config.KeyShowRemainingTime)),
@@ -298,6 +315,7 @@ func New(core *player.Core, cfg *config.Store, sidebars appuib.SidebarHost, acti
 		controlsVisible:     ui.NewSignal(true),
 		controlsHovered:     ui.NewSignal(false),
 		volumePopoverOpen:   ui.NewSignal(false),
+		sourcePopoverOpen:   ui.NewSignal(false),
 		speedPopoverOpen:    ui.NewSignal(false),
 		networkPopoverOpen:  ui.NewSignal(false),
 		settingsPopoverOpen: ui.NewSignal(false),
@@ -305,7 +323,7 @@ func New(core *player.Core, cfg *config.Store, sidebars appuib.SidebarHost, acti
 		settingsPopoverPage: ui.NewSignal(components.QuickSettingsPageRoot),
 		osdVisibleSig:       ui.NewSignal(false),
 		osdMsgSig:           ui.NewSignalFunc(model.OSDMessage{}, nil),
-		osdPosSig:           ui.NewSignal(components.OSDTopLeft),
+		osdPosSig:           ui.NewSignal(components.OSDTopCenter),
 		peekStateSig:        ui.NewSignalFunc(components.ThumbnailPeekState{}, nil),
 		fileDragOverSig:     ui.NewSignal(false),
 		cropActiveSig:       ui.NewSignal(false),
@@ -321,7 +339,14 @@ func New(core *player.Core, cfg *config.Store, sidebars appuib.SidebarHost, acti
 		pluginActivePopoverKey: ui.NewSignal(""),
 		pluginQuickSubpage:     ui.NewSignal(""),
 
-		touchHUDSig: ui.NewSignal(TouchHUDState{}),
+		embeddedLandscapeSig:   ui.NewSignal(false),
+		videoFillSig:           ui.NewSignal(false),
+		touchHUDSig:            ui.NewSignal(TouchHUDState{}),
+		touchDoubleTapSig:      ui.NewSignal(TouchDoubleTapState{}),
+		touchTempSpeed2xSig:    ui.NewSignal(false),
+		touchTempSpeedValSig:   ui.NewSignal(config.ArrowHoldSpeedForward(cfg)),
+		touchLockedSig:         ui.NewSignal(false),
+		unlockPromptVisibleSig: ui.NewSignal(false),
 	}
 
 	w.initBigScreenState()
@@ -343,6 +368,9 @@ func New(core *player.Core, cfg *config.Store, sidebars appuib.SidebarHost, acti
 	}
 	if belowHost, ok := w.sidebars.(interface{ SetBelowWindowHeader(bool) }); ok {
 		belowHost.SetBelowWindowHeader(true)
+	}
+	if mobileHost, ok := w.sidebars.(interface{ SetMobileOverlayFunc(func() bool) }); ok {
+		mobileHost.SetMobileOverlayFunc(w.isMobileChrome)
 	}
 	return w
 }
@@ -375,8 +403,6 @@ func (w *MainWindow) Open() {
 		Content:                ui.View(func() { ui.Show(w.desktopMounted.Get, w.view) }),
 	})
 
-	win.SetWindowButtonsTheme(mygo.ThemeDark)
-
 	w.mu.Lock()
 	w.win = win
 	w.mu.Unlock()
@@ -406,6 +432,9 @@ func (w *MainWindow) Open() {
 	win.OnClosed(func() {
 		w.cleanup()
 	})
+
+	// The first show can synchronously mount the view and query the window controls.
+	win.SetWindowButtonsTheme(mygo.ThemeDark)
 
 	// Apply saved initial window geometry if configured; otherwise fit initial video aspect cleanly.
 	if rawGeom := w.cfg.String(config.KeyInitialWindowSizePosition); rawGeom != "" {
@@ -511,6 +540,17 @@ func (w *MainWindow) togglePIP(fromMinimize bool) {
 		w.actions.TogglePIP(w.core)
 		return
 	}
+	if platform.IsMobile() && mobilebridge.Available() && w.core != nil && !w.closed.Load() {
+		snap := w.core.Info.Snapshot()
+		vw, vh := snap.VideoWidth, snap.VideoHeight
+		if vw <= 0 || vh <= 0 {
+			vw, vh = 16, 9
+		}
+		go func(width, height int) {
+			_ = mobilebridge.EnterPiP(context.Background(), width, height)
+		}(vw, vh)
+		return
+	}
 	if !mygo.App.IsReady() || w.core == nil || w.closed.Load() {
 		return
 	}
@@ -589,11 +629,19 @@ func (w *MainWindow) togglePIP(fromMinimize bool) {
 }
 
 func (w *MainWindow) renderVideoPicture() {
-	if w.core != nil {
+	if w.core == nil {
+		return
+	}
+	// Creating the video surface can initialize mpv. Mount it when playback
+	// starts so an empty player can show while its media is being prepared.
+	ui.Show(func() bool {
+		snap := w.snapSig.Get()
+		return snap.PlaybackGeneration != 0 || (snap.State >= model.StateLoading && snap.State <= model.StatePaused)
+	}, func() {
 		ui.Video(w.core.VideoPlayer()).
 			Fit(ui.Contain).
 			Style(s.Width(s.Fill), s.Height(s.Fill))
-	}
+	})
 }
 
 func (w *MainWindow) renderPIP(vp *ui.VideoPlayer, pip platform.PIPController) {
@@ -645,15 +693,15 @@ func (w *MainWindow) renderPIP(vp *ui.VideoPlayer, pip platform.PIPController) {
 	}
 
 	platform.RenderPIPHUD(platform.PIPHUDProps{
-		Video:             vp,
-		Title:             w.windowTitle,
-		AudioOnly:         audioOnly.Get,
-		Paused:            paused.Get,
-		Muted:             muted.Get,
-		Volume:            volume.Get,
-		Progress:          progress.Get,
-		Position:          position.Get,
-		Duration:          duration.Get,
+		Video:     vp,
+		Title:     w.windowTitle,
+		AudioOnly: audioOnly.Get,
+		Paused:    paused.Get,
+		Muted:     muted.Get,
+		Volume:    volume.Get,
+		Progress:  progress.Get,
+		Position:  position.Get,
+		Duration:  duration.Get,
 		StreamStatus: func() string {
 			snap := w.snapSig.Get()
 			if snap.CanSeek() {
@@ -722,7 +770,7 @@ func (w *MainWindow) HideOSD() {
 // FadeInControls reveals the titlebar & OSC and resets the auto-hide timer.
 func (w *MainWindow) FadeInControls() {
 	w.dispatch(func() {
-		if w.cropActiveSig.Peek() {
+		if w.cropActiveSig.Peek() || w.IsTouchLocked() {
 			return
 		}
 		w.controlsVisible.Set(true)
@@ -861,6 +909,7 @@ func (w *MainWindow) rememberWindowPosition() {
 }
 
 func (w *MainWindow) cleanup() {
+	w.CancelPlaybackPreparation()
 	if !w.closed.CompareAndSwap(false, true) {
 		return
 	}
@@ -872,6 +921,8 @@ func (w *MainWindow) cleanup() {
 	w.clearRecentSingleClick()
 	w.cancelArrowHold(false)
 	w.cancelTouchGesture()
+	w.cancelTouchDoubleTap()
+	w.cancelUnlockPrompt()
 	w.cleanupBigScreenState()
 	w.unbindSidebarCoordinator()
 	w.cleanupPluginUI()
@@ -949,18 +1000,21 @@ func (w *MainWindow) bindSubscriptions() {
 			snap := w.core.Info.Snapshot()
 			w.postPlayerUpdate(func() {
 				previous := w.snapSig.Peek()
-				if previous.PlaybackGeneration != snap.PlaybackGeneration || snap.State == model.StateLoading {
-					w.clearThumbnailPeek()
-				}
+				w.refreshTimelinePreview(previous, snap)
 				w.snapSig.Set(snap)
 				w.updateHDRBadgeForSnapshot(previous, snap)
 				if snap.CurrentURL != previous.CurrentURL && w.bigScreen.backGuard != nil {
 					w.bigScreen.backGuard.Reset()
 				}
 				if snap.State == model.StatePlaying && previous.State != model.StatePlaying {
-					w.scheduleControlsAutoHide()
+					if !w.isMobileChromePeek() || w.controlsVisible.Peek() {
+						w.scheduleControlsAutoHide()
+					}
 					w.WakeOLEDDimmer()
 				} else if snap.State != previous.State || snap.IsAudioOnly != previous.IsAudioOnly {
+					if w.isMobileChromePeek() && snap.State != model.StatePlaying {
+						w.cancelControlsAutoHide()
+					}
 					w.rescheduleOLEDDimmer()
 				}
 				if snap.PIPStatus == platform.PIPInPIP {
@@ -977,13 +1031,10 @@ func (w *MainWindow) bindSubscriptions() {
 				if snap.IsOnTop != w.isOnTopSig.Peek() {
 					w.isOnTopSig.Set(snap.IsOnTop)
 				}
+				if titleInputsChanged(previous, snap) {
+					w.syncWindowTitle(titleFromSnapshot(snap, w.useMediaTitleSig.Peek()))
+				}
 				if win := w.Window(); win != nil && !win.IsDestroyed() {
-					if titleInputsChanged(previous, snap) {
-						title := titleFromSnapshot(snap, w.useMediaTitleSig.Peek())
-						if title != win.Title() {
-							win.SetTitle(title)
-						}
-					}
 					if aspectLockInputsChanged(previous, snap) {
 						w.syncAspectLock()
 					}
@@ -1030,9 +1081,10 @@ func (w *MainWindow) bindSubscriptions() {
 	})
 	sub(config.KeyUseMediaTitle, func() {
 		w.useMediaTitleSig.Set(w.cfg.Bool(config.KeyUseMediaTitle))
-		if win := w.Window(); win != nil && !win.IsDestroyed() {
-			win.SetTitle(w.windowTitle())
-		}
+		w.syncWindowTitle(w.windowTitle())
+	})
+	sub(config.KeyAppLanguage, func() {
+		w.syncWindowTitle(w.windowTitle())
 	})
 	sub(config.KeyMaxVolume, func() { w.maxVolumeSig.Set(float64(max(100, w.cfg.Int(config.KeyMaxVolume)))) })
 	sub(config.KeyUseExactSeek, func() {
@@ -1089,7 +1141,7 @@ func (w *MainWindow) wireCoreHandlers() {
 		}
 	}
 	w.core.Input.WindowScale = w.scaleVideoWindow
-	w.core.Input.IINACommand = func(cmd string) bool {
+	w.core.Input.AppCommand = func(cmd string) bool {
 		switch cmd {
 		case "toggle-fullscreen":
 			w.ToggleFullScreen()
@@ -1159,6 +1211,7 @@ func (w *MainWindow) palette() theme.Palette {
 
 func (w *MainWindow) anyOSCPopoverOpen() bool {
 	return (w.volumePopoverOpen != nil && w.volumePopoverOpen.Get()) ||
+		(w.sourcePopoverOpen != nil && w.sourcePopoverOpen.Get()) ||
 		(w.speedPopoverOpen != nil && w.speedPopoverOpen.Get()) ||
 		(w.networkPopoverOpen != nil && w.networkPopoverOpen.Get()) ||
 		(w.settingsPopoverOpen != nil && w.settingsPopoverOpen.Get()) ||
@@ -1169,6 +1222,7 @@ func (w *MainWindow) anyOSCPopoverOpen() bool {
 
 func (w *MainWindow) anyOSCPopoverOpenPeek() bool {
 	return (w.volumePopoverOpen != nil && w.volumePopoverOpen.Peek()) ||
+		(w.sourcePopoverOpen != nil && w.sourcePopoverOpen.Peek()) ||
 		(w.speedPopoverOpen != nil && w.speedPopoverOpen.Peek()) ||
 		(w.networkPopoverOpen != nil && w.networkPopoverOpen.Peek()) ||
 		(w.settingsPopoverOpen != nil && w.settingsPopoverOpen.Peek()) ||
@@ -1180,6 +1234,9 @@ func (w *MainWindow) anyOSCPopoverOpenPeek() bool {
 func (w *MainWindow) closeOSCPopovers() {
 	if w.volumePopoverOpen != nil && w.volumePopoverOpen.Peek() {
 		w.volumePopoverOpen.Set(false)
+	}
+	if w.sourcePopoverOpen != nil && w.sourcePopoverOpen.Peek() {
+		w.sourcePopoverOpen.Set(false)
 	}
 	if w.speedPopoverOpen != nil && w.speedPopoverOpen.Peek() {
 		w.speedPopoverOpen.Set(false)
@@ -1257,6 +1314,9 @@ func (w *MainWindow) shouldShowFadeableControls() bool {
 	if w.cropActiveSig.Get() {
 		return false
 	}
+	if w.touchLockedSig != nil && w.touchLockedSig.Get() {
+		return false
+	}
 	if w.anyOSCPopoverOpen() {
 		return true
 	}
@@ -1265,6 +1325,12 @@ func (w *MainWindow) shouldShowFadeableControls() bool {
 
 func (w *MainWindow) shouldDisplayOSD(msg model.OSDMessage) bool {
 	if !w.cfg.Bool(config.KeyEnableOSD) {
+		return false
+	}
+	if msg.Type == model.OSDSpeed && (w.suppressTempSpeedOSD.Load() || w.IsTouchTempSpeed2xActive() || w.IsTempSpeed2xActive()) {
+		return false
+	}
+	if msg.Type == model.OSDVolume && w.TouchHUD().Active && w.TouchHUD().Kind == touchGestureVolume {
 		return false
 	}
 	switch msg.Type {
@@ -1280,10 +1346,54 @@ func (w *MainWindow) shouldDisplayOSD(msg model.OSDMessage) bool {
 	return true
 }
 
+const mobileControlsAutoHideMinTimeoutSec = 4.5
+
+func (w *MainWindow) isAnySidebarOpenPeek() bool {
+	return w.sidebars != nil && w.sidebars.IsAnyShowing()
+}
+
 func (w *MainWindow) scheduleControlsAutoHide() {
 	w.cancelControlsAutoHide()
 	if w.cursorIdleSig.Peek() {
 		w.cursorIdleSig.Set(false)
+	}
+	if w.isMobileChromePeek() {
+		// On mobile, never auto-hide while paused/loading/buffering, or while any
+		// mobile sheet/popover, sidebar drawer, or timeline scrub is active.
+		if !w.oscAutoHideSig.Peek() ||
+			w.snapSig.Peek().State != model.StatePlaying ||
+			w.cropActiveSig.Peek() ||
+			w.anyOSCPopoverOpenPeek() ||
+			w.isAnySidebarOpenPeek() ||
+			w.scrubbingTimeline {
+			return
+		}
+		timeout := w.oscTimeoutSig.Peek()
+		if timeout < mobileControlsAutoHideMinTimeoutSec {
+			timeout = mobileControlsAutoHideMinTimeoutSec
+		}
+		w.mu.Lock()
+		ctx := w.viewCtx
+		w.mu.Unlock()
+		if ctx == nil {
+			return
+		}
+		cancel := ctx.After(time.Duration(timeout*float64(time.Second)), func() {
+			if w.isMobileChromePeek() &&
+				w.oscAutoHideSig.Peek() &&
+				w.snapSig.Peek().State == model.StatePlaying &&
+				!w.cropActiveSig.Peek() &&
+				!w.anyOSCPopoverOpenPeek() &&
+				!w.isAnySidebarOpenPeek() &&
+				!w.scrubbingTimeline {
+				w.controlsVisible.Set(false)
+				w.clearThumbnailPeek()
+			}
+		})
+		w.mu.Lock()
+		w.fadeCancel = cancel
+		w.mu.Unlock()
+		return
 	}
 	cursorCanHide := w.cursorMovedOnStage && w.hideCursorSig.Peek() && w.snapSig.Peek().State == model.StatePlaying
 	if (!w.oscAutoHideSig.Peek() && !cursorCanHide) || w.cropActiveSig.Peek() || w.anyOSCPopoverOpenPeek() || w.scrubbingTimeline {
@@ -1364,6 +1474,9 @@ func (w *MainWindow) cancelOSDFade() {
 }
 
 func (w *MainWindow) setControlsHovered(in bool) {
+	if w.isTouchGestureEnabled() || w.isMobileChromePeek() {
+		return
+	}
 	w.controlsHovered.Set(in)
 	if in {
 		w.FadeInControls()
@@ -1384,6 +1497,98 @@ func (w *MainWindow) clearThumbnailPeek() {
 
 func (w *MainWindow) windowTitle() string {
 	return titleFromSnapshot(w.snapSig.Peek(), w.useMediaTitleSig.Peek())
+}
+
+func (w *MainWindow) isMobileOS() bool {
+	if w == nil {
+		return platform.IsMobile()
+	}
+	if w.goos != "" {
+		return w.goos == "ios" || w.goos == "android"
+	}
+	return platform.IsMobile()
+}
+
+func (w *MainWindow) isIOSPlatform() bool {
+	if w == nil {
+		return runtime.GOOS == "ios"
+	}
+	if w.goos != "" {
+		return w.goos == "ios"
+	}
+	return runtime.GOOS == "ios"
+}
+
+func (w *MainWindow) topCenterOverlayInset(titleBar ui.Reader[ui.TitleBar], safeArea ui.Reader[ui.Insets], reserved ui.Reader[ui.Reserved], headerDocked ui.Reader[bool], stageSize ui.Reader[ui.Size]) float32 {
+	if headerDocked != nil && headerDocked.Get() {
+		return 14
+	}
+	var stageW, stageH float32
+	if stageSize != nil {
+		sz := stageSize.Get()
+		stageW, stageH = sz.Width, sz.Height
+	}
+	var safe ui.Insets
+	if safeArea != nil {
+		safe = safeArea.Get()
+	}
+	if w.isBigScreen() {
+		_, padY := ComputeTVOverscanPadding(stageW, stageH)
+		return padY
+	}
+	titlebarShown := !w.cropActiveSig.Get() && !w.isFullScreenSig.Get() &&
+		(w.touchLockedSig == nil || !w.touchLockedSig.Get()) &&
+		w.shouldShowFadeableControls()
+	if w.isMobileChrome() {
+		mobileTop, _, _, _ := ComputeMobilePlayerOuterInsets(stageW, stageH, safe)
+		top := max(float32(16), mobileTop)
+		if titlebarShown && !w.isAnySidebarOpenTracked() {
+			top = mobileTop + titlebarMobileButtonSize + 10
+		}
+		if reserved != nil && stageW > 0 {
+			for _, occ := range reserved.Get().Occlusions {
+				if occ.W > 0 && occ.H > 0 && occ.X+occ.W > stageW*0.30 && occ.X < stageW*0.70 && occ.Y < 96 {
+					top = max(top, occ.Y+occ.H+8)
+				}
+			}
+		}
+		return top
+	}
+	if w.isFullScreenSig.Get() {
+		return max(float32(16), safe.Top+12)
+	}
+	var tb ui.TitleBar
+	if titleBar != nil {
+		tb = titleBar.Get()
+	}
+	lay := ComputeTitlebarLayoutWithSafeArea(tb, safe, false, w.goos)
+	if titlebarShown {
+		return lay.Height + lay.TopOffset + 10
+	}
+	return max(float32(16), lay.TopOffset+14)
+}
+
+// shouldSyncWindowTitle reports whether MainWindow owns a desktop OS title bar
+// whose title should mirror active playback media/filename. Mobile embedded
+// routes (e.g. iOS native UITabBarController tabs) never have a desktop title
+// bar, and calling win.SetTitle on a UIKit tab window overwrites tabBarItem.title.
+func (w *MainWindow) shouldSyncWindowTitle() bool {
+	return !(w.IsEmbedded() && w.isMobileOS())
+}
+
+func (w *MainWindow) syncWindowTitle(title string) {
+	if !w.shouldSyncWindowTitle() {
+		return
+	}
+	if w.titleSyncHook != nil {
+		w.titleSyncHook(title)
+		return
+	}
+	if win := w.Window(); win != nil && !win.IsDestroyed() {
+		if title != win.Title() {
+			win.SetTitle(title)
+		}
+	}
 }
 
 func titleFromSnapshot(snap player.Snapshot, useMediaTitle bool) string {
@@ -1447,6 +1652,8 @@ func (w *MainWindow) view() {
 		w.cancelPendingSingleClick()
 		w.clearRecentSingleClick()
 		w.cancelTouchGesture()
+		w.cancelTouchDoubleTap()
+		w.cancelUnlockPrompt()
 		w.cancelBackGuardToast()
 		w.cancelOLEDDimmerTimers()
 		w.mu.Lock()
@@ -1455,6 +1662,8 @@ func (w *MainWindow) view() {
 		}
 		w.mu.Unlock()
 	})
+
+	w.bindMobileSystemBars()
 
 	// Schedule initial controls auto-hide once the view context is active so
 	// idle playback controls fade out even before the first pointer event.
@@ -1474,6 +1683,36 @@ func (w *MainWindow) view() {
 			w.resetCollapsedSidebarEdgeHover()
 		} else {
 			w.scheduleControlsAutoHide()
+		}
+	})
+
+	// On mobile, keep controls alive while a sidebar drawer is open and
+	// resume auto-hide (if playing and visible) once it closes.
+	if th, ok := w.sidebars.(interface{ IsAnyShowingTracked() bool }); ok {
+		ui.Watch(th.IsAnyShowingTracked, func(open, _ bool) {
+			if !w.isMobileChromePeek() {
+				return
+			}
+			if open {
+				w.cancelControlsAutoHide()
+			} else if w.controlsVisible.Peek() {
+				w.scheduleControlsAutoHide()
+			}
+		})
+	}
+
+	// Reset cascading Quick Settings submenu back to Root whenever it closes (Esc, backdrop tap, etc.).
+	ui.Watch(w.settingsPopoverOpen.Get, func(open, prev bool) {
+		if !open && prev {
+			w.settingsPopoverClosedPage = w.settingsPopoverPage.Peek()
+			if c != nil {
+				w.settingsPopoverClosedAt = c.Now()
+			} else {
+				w.settingsPopoverClosedAt = time.Now()
+			}
+			if w.settingsPopoverPage.Peek() != components.QuickSettingsPageRoot {
+				w.settingsPopoverPage.Set(components.QuickSettingsPageRoot)
+			}
 		}
 	})
 
@@ -1501,14 +1740,24 @@ func (w *MainWindow) view() {
 
 	// Sync MyGo's context theme with BeePlayer's theme preference so Liquid Glass
 	// shaders render authentic dark glass in Dark mode even if macOS is in Light mode.
+	// In Big Screen mode, clear Focus to Transparent so MyGo never paints a default
+	// square focus ring on top of custom 10-foot focus visuals.
 	ui.Effect(func() {
+		bigScreen := w.isBigScreen()
 		switch w.themePrefSig.Get() {
 		case config.ThemeDark:
-			c.SetTheme(ui.DarkTheme())
+			c.SetTheme(studio.SuppressFocusRingTheme(ui.DarkTheme(), bigScreen))
 		case config.ThemeLight:
-			c.SetTheme(ui.LightTheme())
+			c.SetTheme(studio.SuppressFocusRingTheme(ui.LightTheme(), bigScreen))
 		default:
-			c.SetTheme(nil)
+			if bigScreen {
+				c.SetThemes(
+					studio.SuppressFocusRingTheme(ui.LightTheme(), true),
+					studio.SuppressFocusRingTheme(ui.DarkTheme(), true),
+				)
+			} else {
+				c.SetThemes(nil, nil)
+			}
 		}
 	})
 
@@ -1516,23 +1765,25 @@ func (w *MainWindow) view() {
 	titleBar := c.TitleBar()
 	safeArea := c.SafeArea()
 	reserved := c.Reserved()
-	foldReserveBottom := ui.NewMemo(func() float32 {
-		if !w.IsEmbedded() && !platform.IsMobile() {
-			return 0
-		}
+	foldMetrics := ui.NewMemo(func() TabletopFoldMetrics {
 		sz := winSize.Get()
-		_, bottom, ok := HorizontalFoldDivision(reserved.Get(), sz.Width, sz.Height)
-		if !ok {
-			return 0
-		}
-		return bottom
+		return ComputeTabletopFoldMetrics(reserved.Get(), sz.Width, sz.Height, w.IsEmbedded() || platform.IsMobile())
+	})
+	foldReserveBottom := ui.NewMemo(func() float32 {
+		return foldMetrics.Get().BottomReserve
 	})
 	sidebarOverlay := ui.NewMemo(func() bool {
+		if w.isMobileChrome() {
+			return true
+		}
 		ww := winSize.Get().Width
 		return ww > 0 && ww < sidebar.SidebarOverlayBreakpoint
 	})
 	sidebarActive := ui.NewMemo(w.isSidebarOccupyingStageTracked)
 	headerDocked := ui.NewMemo(func() bool {
+		if w.isMobileChrome() {
+			return false
+		}
 		return !w.isFullScreenSig.Get() && !w.cropActiveSig.Get() && (sidebarActive.Get() || w.isStudioMode())
 	})
 	dockedHeaderHeight := ui.NewMemo(func() float32 {
@@ -1543,14 +1794,19 @@ func (w *MainWindow) view() {
 		return lay.Height + lay.TopOffset
 	})
 
+	// Full-bleed edge-to-edge theater root:
+	// Using Position(Absolute) + Insets(0) places root in its parent's padding box so standalone
+	// windows bleed directly under MyGo's root SafeArea (status bar, Dynamic Island, notch, Home
+	// Indicator) with zero top/bottom black bars, while embedded mode fills 100% of PlayerRoute.
 	root := ui.Box().
 		Focusable().
+		FocusRing(false).
 		AutoFocus(ui.FocusOptions{PreventScroll: true, NoRing: true}).
 		Label("BeePlayer Main Window").
 		Style(s.Dynamic(func() s.Attr {
 			attrs := []s.Attr{
-				s.Width(s.Fill),
-				s.Height(s.Fill),
+				s.Position(s.Absolute),
+				s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
 				s.Background(s.RGB(0, 0, 0)),
 				s.Overflow(s.Clip),
 			}
@@ -1678,22 +1934,22 @@ func (w *MainWindow) view() {
 						})
 
 						videoStage.Children(func() {
-	// Keep video above the horizontal hinge when iPhone Duo is half-open in tabletop mode,
-	// leaving the lower pane clean for touch playback controls.
-	videoBox := ui.Box().
-		PassThrough(true).
-		Style(s.Dynamic(func() s.Attr {
-			return s.Of(
-				s.Position(s.Absolute),
-				s.Top(0),
-				s.Left(0),
-				s.Right(0),
-				s.Bottom(foldReserveBottom.Get()),
-			)
-		}))
-	videoBox.Children(func() {
-		w.renderStageVideo(c, stageSize)
-	})
+							// Keep video above the horizontal hinge when iPhone Duo is half-open in tabletop mode,
+							// leaving the lower pane clean for touch playback controls.
+							videoBox := ui.Box().
+								PassThrough(true).
+								Style(s.Dynamic(func() s.Attr {
+									return s.Of(
+										s.Position(s.Absolute),
+										s.Top(0),
+										s.Left(0),
+										s.Right(0),
+										s.Bottom(foldReserveBottom.Get()),
+									)
+								}))
+							videoBox.Children(func() {
+								w.renderStageVideo(c, stageSize)
+							})
 
 							// Layer 2: Plugin WebView / custom overlay hook + Mode C StageState (Danmaku / HUD / SkipPrompt)
 							if w.actions.RenderPluginOverlay != nil {
@@ -1729,10 +1985,16 @@ func (w *MainWindow) view() {
 									s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
 								)).
 								Children(func() {
-									// 4a. Signature cinema bottom-scrim playback control bar (Cinema mode only)
-									ui.Show(func() bool { return !w.cropActiveSig.Get() && !w.isStudioMode() }, func() {
+									// 4a. Signature cinema bottom-scrim playback control bar (Cinema mode only;
+									// hidden when iPhone Duo Tabletop Flex Deck owns the lower half below the fold).
+									ui.Show(func() bool {
+										return !w.cropActiveSig.Get() && !w.isStudioMode() && !foldMetrics.Get().Active
+									}, func() {
 										w.renderCinemaBottomOSC(stageSize)
 									})
+
+									// 4a-mobile. Mobile center floating transport cluster (-10s | Play/Pause | +10s)
+									w.renderMobileCenterTransport(foldMetrics)
 
 									// 4a-studio. Studio Pro Review Top Bar + Bottom Transport HUD (Studio mode only)
 									w.renderStudioHUDLayer()
@@ -1747,45 +2009,94 @@ func (w *MainWindow) view() {
 										Palette:          w.palette,
 									})
 
-									// 4c. Playback OSDView (top-left of Video Stage; screenshot toasts render at the window top-right)
-									ui.Dynamic(func() {
-										_ = w.pluginUISig.Get()
-										reg, sduiStore, _, onAction := w.pluginDeps()
-										components.OSDView(components.OSDProps{
-											Message: w.osdMsgSig.Get,
-											Visible: func() bool {
-												return w.osdVisibleSig.Get() && w.osdMsgSig.Get().Type != model.OSDScreenshot
-											},
-											Position:       w.osdPosSig.Get,
-											TextSize:       w.effectiveOSDTextSize,
-											ContainerWidth: func() float32 { return stageSize.Get().Width },
-											UseLiquidGlass: w.useVideoGlass,
-											Palette:        w.palette,
-											TopInset: func() float32 {
-												if headerDocked.Get() {
-													return 14
-												}
-												tb := titleBar.Get()
-												return max(tb.Height, float32(36)) + max(float32(0), safeArea.Get().Top) + 14
-											},
-											OnRevealFile: func(path string) {
-												if w.actions.ShowExternalFile != nil {
-													w.actions.ShowExternalFile(path)
-												} else {
-													_ = w.extras.OpenInFileManager(path)
-												}
-											},
-											OnDeleteFile: func(path string) {
-												_ = w.extras.MoveToTrash(path)
-											},
-											OnDismiss:      w.HideOSD,
-											PluginRegistry: reg,
-											SDUIStore:      sduiStore,
-											OnPluginAction: onAction,
-											PluginRevision: w.pluginRegRev.Get,
-											EvalContext:    w.pluginEvalContext,
+									// 4c. Unified Top-Center Player HUD Stack:
+									// Consolidates playback OSD, temporary hold-speed capsule, HDR/Dolby Vision badge,
+									// and Studio auto-suggest pill into a single centered top stack with zero overlap.
+									isOSDTopCenter := func() bool {
+										return w.osdPosSig.Get() == components.OSDTopCenter
+									}
+									osdVisibleNormal := func() bool {
+										if !w.osdVisibleSig.Get() {
+											return false
+										}
+										msg := w.osdMsgSig.Get()
+										if msg.Type == model.OSDScreenshot {
+											return false
+										}
+										if msg.Type == model.OSDSpeed &&
+											((w.touchTempSpeed2xSig != nil && w.touchTempSpeed2xSig.Get()) ||
+												(w.bigScreen.tempSpeed2xSig != nil && w.bigScreen.tempSpeed2xSig.Get())) {
+											return false
+										}
+										return true
+									}
+									renderPlaybackOSD := func(inline bool) {
+										ui.Dynamic(func() {
+											_ = w.pluginUISig.Get()
+											reg, sduiStore, _, onAction := w.pluginDeps()
+											components.OSDView(components.OSDProps{
+												Message: w.osdMsgSig.Get,
+												Visible: func() bool {
+													return osdVisibleNormal() && (inline == isOSDTopCenter())
+												},
+												Position:       w.osdPosSig.Get,
+												Inline:         inline,
+												TextSize:       w.effectiveOSDTextSize,
+												ContainerWidth: func() float32 { return stageSize.Get().Width },
+												UseLiquidGlass: w.useVideoGlass,
+												IOS:            w.isIOSPlatform,
+												Palette:        w.palette,
+												TopInset: func() float32 {
+													return w.topCenterOverlayInset(titleBar, safeArea, reserved, headerDocked, stageSize)
+												},
+												OnRevealFile: func(path string) {
+													if w.actions.ShowExternalFile != nil {
+														w.actions.ShowExternalFile(path)
+													} else {
+														_ = w.extras.OpenInFileManager(path)
+													}
+												},
+												OnDeleteFile: func(path string) {
+													_ = w.extras.MoveToTrash(path)
+												},
+												OnDismiss:      w.HideOSD,
+												PluginRegistry: reg,
+												SDUIStore:      sduiStore,
+												OnPluginAction: onAction,
+												PluginRevision: w.pluginRegRev.Get,
+												EvalContext:    w.pluginEvalContext,
+											})
 										})
-									})
+									}
+
+									ui.Column().
+										Label("Top Center HUD Stack").
+										PassThrough(true).
+										Style(s.Dynamic(func() s.Attr {
+											leftPad, rightPad := float32(16), float32(16)
+											if w.isMobileChrome() {
+												sz := stageSize.Get()
+												_, r, _, l := ComputeMobilePlayerOuterInsets(sz.Width, sz.Height, safeArea.Get())
+												leftPad, rightPad = l, r
+											}
+											return s.Of(
+												s.Position(s.Absolute),
+												s.Top(w.topCenterOverlayInset(titleBar, safeArea, reserved, headerDocked, stageSize)),
+												s.Left(leftPad),
+												s.Right(rightPad),
+												s.Align(s.Center),
+												s.Gap(8),
+											)
+										})).
+										Children(func() {
+											w.renderTempSpeedHUDInline()
+											renderPlaybackOSD(true)
+											w.renderHDRBadgeInline(stageSize)
+											w.renderStudioSuggestBannerInline()
+										})
+
+									// Non-centered OSD fallback when osdPosSig is explicitly overridden to a corner.
+									renderPlaybackOSD(false)
 
 									// 4d. BufferIndicatorView
 									showBuffering, offBuffering := config.Signal[bool](w.cfg, config.KeyShowBufferingThrobber, c.Post)
@@ -1794,8 +2105,12 @@ func (w *MainWindow) view() {
 									ui.OnCleanup(offSeeking)
 									components.BufferIndicatorView(components.BufferIndicatorProps{
 										Visible: func() bool {
+											if preparation := w.playbackPreparation.Get(); preparation != nil {
+												return preparation.cancel != nil
+											}
 											return showTransferIndicator(w.snapSig.Get(), showBuffering.Get(), showSeeking.Get())
 										},
+										Preparing:      w.isPreparingPlayback,
 										PausedForCache: func() bool { return showBuffering.Get() && w.snapSig.Get().PausedForCache },
 										Seeking:        func() bool { return showSeeking.Get() && w.snapSig.Get().Seeking },
 										IsNetwork:      func() bool { return w.snapSig.Get().IsNetworkResource },
@@ -1815,7 +2130,7 @@ func (w *MainWindow) view() {
 										Palette:        w.palette,
 									})
 
-									w.renderPlaybackFailure()
+									w.renderPlaybackFailure(stageSize)
 
 									// 4e. AdditionalInfoView (fullscreen top-right clock, battery, title)
 									components.AdditionalInfoView(components.AdditionalInfoProps{
@@ -1828,21 +2143,23 @@ func (w *MainWindow) view() {
 										TopInset:       func() float32 { return 18 },
 									})
 
-									// 4f. Transient top-right HDR / Dolby Vision format badge pill
-									w.renderHDRBadge(titleBar, headerDocked, stageSize)
-
 									// 4g. Floating bottom-right Skip Intro / Credits / Recap segment pill
-									w.renderSkipSegmentPill(stageSize)
-
-									// 4h. Non-blocking top-right Studio auto-suggest toast pill (Cinema mode only)
-									w.renderStudioSuggestBanner(titleBar, headerDocked)
+									w.renderSkipSegmentPill(stageSize, foldMetrics)
 
 									// 4i. Mobile touch drag HUD pills (Seek Preview / Brightness / Volume)
-									w.renderTouchGestureHUD()
+									// and right-center Lock/Unlock icon.
+									w.renderTouchGestureHUD(foldMetrics)
+									w.renderMobileSideLockControl(stageSize, foldMetrics)
 
-									// 4j. 10-foot TV / Big Screen overlays (Progressive Seek, Temp 2x, Minimal Adjustment Bar, Next Episode, Back Guard, OLED Dimmer)
+									// 4j. 10-foot TV / Big Screen overlays (Progressive Seek, Minimal Adjustment Bar, Next Episode, Back Guard, OLED Dimmer)
 									w.renderBigScreenOverlays(stageSize)
 								})
+
+							// Layer 4.2: Mobile Cinema Frosted Glass Sheets (Quick Settings / Speed / Chapters) above OSC.
+							w.renderMobileSheetsOverlay(stageSize, foldMetrics)
+
+							// Layer 4.5: iPhone Duo Tabletop Flex Deck mounted below the horizontal fold crease.
+							w.renderTabletopFlexDeck(foldMetrics, stageSize)
 
 							// Right-edge drop-reveal target inside Video Stage (when sidebar is closed)
 							if w.sidebars != nil {
@@ -1896,7 +2213,7 @@ func (w *MainWindow) view() {
 							}
 						})
 
-						// Right (docked sibling on desktop/tablet, or full-height overlay drawer on narrow < 480 DIP mobile widths).
+						// Right (docked sibling on desktop/tablet, or full-height overlay drawer on narrow < 480 DIP & mobile widths).
 						if w.sidebars != nil {
 							ui.Show(func() bool {
 								return sidebarOverlay.Get() && w.isAnySidebarOpenTracked()
@@ -1906,6 +2223,7 @@ func (w *MainWindow) view() {
 									Style(s.Of(
 										s.Position(s.Absolute),
 										s.Insets(0),
+										s.ZIndex(40),
 										s.Background(s.RGBA(0, 0, 0, 0.48)),
 									)).
 									OnClick(func() {
@@ -1927,6 +2245,7 @@ func (w *MainWindow) view() {
 											s.Top(0),
 											s.Right(0),
 											s.Bottom(0),
+											s.ZIndex(45),
 											s.MaxWidth(ww),
 										)
 									}
@@ -1954,8 +2273,11 @@ func (w *MainWindow) view() {
 		//   - Sidebar open or Studio windowed: solid dark docked top bar spanning above BOTH Video Stage
 		//     and Right Sidebar, keeping trailing buttons anchored at the far top-right corner.
 		//   - Studio fullscreen: hidden so Studio Top Bar cleanly owns the top edge.
+		mobileSheetOpen := ui.NewMemo(func() bool {
+			return w.isMobileChrome() && !w.cropActiveSig.Get() && !w.isStudioMode() && !foldMetrics.Get().Active && w.activeMobileSheet() != mobileSheetNone
+		})
 		ui.Show(func() bool { return !w.isStudioMode() || !w.isFullScreenSig.Get() }, func() {
-			w.renderTitlebar(titleBar, winSize, headerDocked)
+			w.renderTitlebar(titleBar, winSize, headerDocked, mobileSheetOpen)
 		})
 
 		// Screenshot captured OSD & preview card anchored at the far top-right corner of the

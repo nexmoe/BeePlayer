@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -44,12 +46,11 @@ func TestOpenCatalogDetailFollowsPlaybackProgress(t *testing.T) {
 			return view.HasText(label)
 		}
 	}
-	waitForPlugin(t, "episode pagination", hasText("More episodes"))
+	waitForPlugin(t, "automatically loaded second episode", hasText("Two"))
 	loaded, ok := lib.catalogView(card.ID)
-	if !ok || len(loaded.episodes) != 1 {
-		t.Fatal("missing first episode page")
+	if !ok || len(loaded.episodes) != 2 || !view.HasText("One") || view.HasText("More episodes") {
+		t.Fatal("detail did not automatically load both episode pages")
 	}
-	// The player fetches episode pages independently of the open detail.
 	episodes := a.playlistEpisodes(ctx, loaded)
 	if len(episodes) != 2 {
 		t.Fatal("missing second episode in the player queue")
@@ -70,22 +71,172 @@ func TestOpenCatalogDetailFollowsPlaybackProgress(t *testing.T) {
 			progress[library.MediaFileID(src.ID, episodes[1].Path)].PositionSec == 15
 	})
 	resume := i18n.Tf("welcome.detail.resumeEpisode", map[string]any{"season": 1, "episode": 2, "time": "00:15"})
-	waitForPlugin(t, "resume action before loading the second page", hasText(resume))
+	waitForPlugin(t, "resume action for the second episode", hasText(resume))
 	var played string
 	w.OnOpenURL = func(raw string) { played = raw }
 	checkPluginE2E(t, view.Click(resume))
 	if want := catalogPlayURL(card.ID, src.ID, "catalog/ep-2", ""); played != want {
 		t.Fatalf("resume opens %q, want %q", played, want)
 	}
-	checkPluginE2E(t, view.Click("More episodes"))
-	waitForPlugin(t, "second episode", hasText("Two"))
-
 	// The open detail retains its loaded pages even if the shared cache evicts them.
 	a.media.catalog.clear()
 	origin := mediaOrigin{key: library.MediaFileID(src.ID, episodes[1].Path)}
 	checkPluginE2E(t, a.writeMediaProgress(ctx, origin, player.TrackedProgress{Position: 25, Duration: 90, Paused: true}))
 	resume = i18n.Tf("welcome.detail.resumeEpisode", map[string]any{"season": 1, "episode": 2, "time": "00:25"})
 	waitForPlugin(t, "updated resume action after cache eviction", hasText(resume))
+	w.PopDetail()
+	view.Frame()
+	w.OpenDetail(card.ID)
+	waitForPlugin(t, "first page after reopening from the last episode", hasText("One"))
+	if !view.HasText("Two") || !view.HasText(resume) {
+		t.Fatal("reopening the detail lost the latest episode or resume action")
+	}
+}
+
+func TestCatalogResumesScrapedEpisodeAfterSourceRemoval(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	installTestCatalog(t, dir)
+	a := v2App(t, dir, catalogTestID)
+	replacement := addCatalog(t, a, "both", "Orchard（中配）")
+	b := welcomeLibrary{welcomeBridge{app: a}}
+	page, err := b.CatalogPage(ctx, replacement.ID, vfs.CatalogQueryRequest{Category: "series"}, false)
+	checkPluginE2E(t, err)
+	card := page.Items[0]
+	const oldSource, itemID, episodeID, fileID = "old-provider", "orchard-dubbed", "orchard-dubbed-2", "old-route"
+	checkPluginE2E(t, a.LibraryDB.PutSource(ctx, library.Source{ID: oldSource, Kind: "local", Name: "Old source"}))
+	checkPluginE2E(t, a.LibraryDB.PutMediaItem(ctx, library.MediaItem{ID: itemID, Kind: "series", Title: "Orchard（中配）", ExternalIDsJSON: `{"tmdb":"9"}`}))
+	checkPluginE2E(t, a.LibraryDB.PutEpisode(ctx, library.Episode{ID: episodeID, SeriesID: itemID, SeasonNum: 1, EpisodeNum: 2}))
+	checkPluginE2E(t, a.LibraryDB.PutMediaFile(ctx, library.MediaFile{ID: fileID, SourceID: oldSource, EpisodeID: episodeID, Path: "old-2.mkv"}))
+	now := time.Now()
+	checkPluginE2E(t, a.LibraryDB.PutWatchProgress(ctx, library.WatchProgress{
+		MediaKey: fileID, PositionSec: 37, DurationSec: 90, LastPlayedAt: now,
+	}))
+	checkPluginE2E(t, a.LibraryDB.DeleteSource(ctx, oldSource))
+	archived, err := a.LibraryDB.GetWatchProgress(ctx, episodeID)
+	checkPluginE2E(t, err)
+	if archived.PositionSec != 37 {
+		t.Fatalf("archived episode progress = %v", archived.PositionSec)
+	}
+	if !slices.ContainsFunc(b.ContinueWatching(), func(item welcome.ContinueItem) bool {
+		return item.MediaID == itemID && item.EpisodeNum == 2 && item.Position == 37*time.Second && item.URL == ""
+	}) {
+		t.Fatal("the archived checkpoint disappeared from Continue Watching")
+	}
+	original := library.CatalogPlayback{
+		Record: library.CatalogRecord{SourceID: "original-audio", Card: vfs.CatalogCard{
+			ID: "original", MediaKind: "series", ExternalIDs: map[string]string{"tmdb": "9"},
+			PluginMetadata: vfs.PluginMetadata{Title: "Orchard"},
+		}},
+		Episode: vfs.CatalogEpisode{Path: "different/ep-2", Season: 1, Episode: 2},
+	}
+	checkPluginE2E(t, a.LibraryDB.PutCatalogProgress(ctx, original, library.WatchProgress{
+		MediaKey:    library.MediaFileID(original.Record.SourceID, original.Episode.Path),
+		PositionSec: 55, DurationSec: 90, LastPlayedAt: now.Add(time.Second),
+	}))
+	first, err := b.CatalogDetail(ctx, card.ID, "", "", false)
+	checkPluginE2E(t, err)
+	last, err := b.CatalogDetail(ctx, card.ID, first.NextCursor, "", false)
+	checkPluginE2E(t, err)
+	d := b.CatalogDetailWithProgress(&last.Detail)
+	want := catalogPlayURL(card.ID, replacement.ID, "catalog/ep-2", "")
+	if d.ResumeEpisode == nil || d.ResumeEpisode.EpisodeNum != 2 || d.ResumeEpisode.Progress != 37*time.Second || d.PlayURL != want {
+		t.Fatalf("replacement detail did not resume the original dubbed episode: %+v", d.ResumeEpisode)
+	}
+	parsed, err := url.Parse(want)
+	checkPluginE2E(t, err)
+	playCtx, err := a.catalogPlaybackContext(ctx, parsed)
+	checkPluginE2E(t, err)
+	file := library.MediaFile{SourceID: replacement.ID, Path: "catalog/ep-2"}
+	session := playCtx.Value(catalogSessionKey{}).(*catalogPlaybackSession)
+	queue, start := a.catalogPlaylist(playCtx, session, file)
+	if start < 0 || queue[start].Progress != 37 {
+		t.Fatalf("replacement playlist missed the checkpoint: index %d", start)
+	}
+	media, err := a.buildTrackedMedia(playCtx, file)
+	checkPluginE2E(t, err)
+	defer media.Close()
+	if media.Resume != 37 {
+		t.Fatalf("replacement opened at %v seconds, want 37", media.Resume)
+	}
+}
+
+func TestCatalogPersonalStateFollowsReplacementSource(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	installTestCatalog(t, dir)
+	a := v2App(t, dir, catalogTestID)
+	b := welcomeLibrary{welcomeBridge{app: a}}
+	old := addCatalog(t, a, "both", "Orchard（中配）")
+	replacement := addCatalog(t, a, "both", "Orchard国语版")
+	oldPage, err := b.CatalogPage(ctx, old.ID, vfs.CatalogQueryRequest{Category: "series"}, false)
+	checkPluginE2E(t, err)
+	oldID := oldPage.Items[0].ID
+	if on, err := b.ToggleFavorite(oldID); !on || err != nil {
+		t.Fatalf("initial favorite = %v, %v", on, err)
+	}
+	page, err := b.CatalogDetail(ctx, oldID, "", "", false)
+	checkPluginE2E(t, err)
+	_, err = b.CatalogDetail(ctx, oldID, page.NextCursor, "", false)
+	checkPluginE2E(t, err)
+	legacyPath := "catalog/ep-2"
+	legacyKey := library.MediaFileID(old.ID, legacyPath)
+	checkPluginE2E(t, b.MarkWatched(oldID, legacyKey, true))
+	langs := watchLanguages{Audio: "zh", Sub: "en"}
+	checkPluginE2E(t, a.SyncV2.remember(ctx, legacyKey, langs))
+	checkPluginE2E(t, a.DeleteVFSSource(ctx, old.ID))
+
+	newPage, err := b.CatalogPage(ctx, replacement.ID, vfs.CatalogQueryRequest{Category: "series"}, false)
+	checkPluginE2E(t, err)
+	newCard := newPage.Items[0]
+	if !newCard.Favorite || b.ResolveArchivedCatalogDetail(ctx, oldID) != newCard.ID {
+		t.Fatal("the favorite did not follow its replacement")
+	}
+	legacyURL := catalogPlayURL(oldID, old.ID, legacyPath, "")
+	u, err := url.Parse(legacyURL)
+	checkPluginE2E(t, err)
+	idx := b.indexPtr()
+	m := historyPersonalMedia(idx, u)
+	candidates := b.matchingCatalogRoutes(idx, m.work)
+	if len(candidates) != 1 || candidates[0].id != newCard.ID {
+		t.Fatalf("wrong history replacements: %d", len(candidates))
+	}
+	resolved, err := b.historyEpisode(ctx, m, candidates[0])
+	checkPluginE2E(t, err)
+	if resolved.Path != legacyPath || resolved.Episode != 2 {
+		t.Fatalf("history rerouted to the wrong episode: %+v", resolved)
+	}
+	info := b.ResolveHistoryMetadata([]string{legacyURL})[legacyURL]
+	if !info.HideFromContinue {
+		t.Fatal("a marked watched episode leaked back into Continue Watching through history")
+	}
+	newKey := library.MediaFileID(replacement.ID, resolved.Path)
+	newMedia := personalCatalogMedia(library.CatalogPlayback{Record: candidates[0].view.record, Episode: resolved})
+	if got := a.SyncV2.preferredTrackLanguages(ctx, idx.languagePreferenceKeys(newMedia, newKey), newKey); got != langs {
+		t.Fatalf("replacement language preference = %+v", got)
+	}
+	checkPluginE2E(t, b.MarkWatched(newCard.ID, newKey, false))
+	for _, key := range []string{legacyKey, newKey} {
+		p, err := a.LibraryDB.GetWatchProgress(ctx, key)
+		checkPluginE2E(t, err)
+		if p.Watched || p.PositionSec != 0 {
+			t.Fatalf("old playback checkpoint remained after marking unwatched: %+v", p)
+		}
+	}
+	checkPluginE2E(t, b.RemoveContinue(newKey))
+	for _, key := range []string{legacyKey, newKey} {
+		if _, err := a.LibraryDB.GetWatchProgress(ctx, key); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("checkpoint still exists after removal: %s: %v", key, err)
+		}
+	}
+	if on, err := b.ToggleFavorite(newCard.ID); on || err != nil {
+		t.Fatalf("clearing the favorite from the replacement = %v, %v", on, err)
+	}
+	favorites, err := a.LibraryDB.ListFavorites(ctx)
+	checkPluginE2E(t, err)
+	if len(favorites) != 0 {
+		t.Fatalf("stale favorites remain: %v", favorites)
+	}
 }
 
 func installTestCatalog(t *testing.T, dir string) {
@@ -304,7 +455,7 @@ func TestOnlineCatalogPluginPackages(t *testing.T) {
 	if root == "" {
 		t.Skip("set BEEPLAYER_TEST_CATALOG_PACKAGES to a directory of packaged protocol plugins")
 	}
-	for _, key := range []string{"openstream", "applecms", "drpy", "iptv", "opencinema"} {
+	for _, key := range []string{"applecms", "drpy", "iptv", "opencinema"} {
 		t.Run(key, func(t *testing.T) { testCatalogPackage(t, root, key) })
 	}
 }
@@ -312,10 +463,7 @@ func TestOnlineCatalogPluginPackages(t *testing.T) {
 func testCatalogPackage(t *testing.T, root, key string) {
 	a := v2App(t, t.TempDir())
 	id := "org.beeplayer." + key
-	version := "1.0.0"
-	if key == "openstream" {
-		version = "2.0.0"
-	}
+	const version = "1.0.0"
 	installed, err := a.Plugins.InstallPackage(filepath.Join(root, id+"-"+version+".beeplugin"))
 	checkPluginE2E(t, err)
 	checkPluginE2E(t, a.Plugins.Enable(installed.Manifest.Identifier))
@@ -385,11 +533,7 @@ func testPackagedCatalog(t *testing.T, ctx context.Context, a *Application, id, 
 		t.Fatal("online provider allowed scan")
 	}
 	lib := welcomeLibrary{welcomeBridge{app: a}}
-	category := "all"
-	if key == "openstream" {
-		category = "category:anime"
-	}
-	page, err := lib.CatalogPage(ctx, row.ID, vfs.CatalogQueryRequest{Category: category, Query: "海贼王", Limit: 20}, false)
+	page, err := lib.CatalogPage(ctx, row.ID, vfs.CatalogQueryRequest{Category: "all", Query: "海贼王", Limit: 20}, false)
 	checkPluginE2E(t, err)
 	if len(page.Items) != 1 || page.Items[0].Title != "海贼王" {
 		t.Fatal(page)
@@ -405,131 +549,10 @@ func testPackagedCatalog(t *testing.T, ctx context.Context, a *Application, id, 
 	checkPluginE2E(t, err)
 	stream, err := p.(*vfs.PluginSource).ResolvePlaybackStream(playback, u.Query().Get("path"))
 	checkPluginE2E(t, err)
-	if !strings.HasPrefix(stream.URL, "https://media.example.org/") || key == "openstream" && stream.AdFilter == nil {
-		t.Fatal("wrong stream or missing route filter")
+	if !strings.HasPrefix(stream.URL, "https://media.example.org/") {
+		t.Fatal("wrong stream")
 	}
 	t.Log("loaded", detail.Detail.EpisodeCount, "episodes")
-	if key == "openstream" {
-		// Exercise the actual app bridge, layout and packaged provider together.
-		a.media.catalog.clear()
-		w := a.newWelcomeWindow("test")
-		defer w.Close()
-		w.SelectNav(welcome.NavHome)
-		tt := ui.NewTester(w.View(), 1100, 780)
-		defer tt.Close()
-		wait := func(label string) {
-			t.Helper()
-			until := time.Now().Add(3 * time.Second)
-			for time.Now().Before(until) {
-				tt.Frame()
-				if tt.HasText(label) {
-					return
-				}
-				time.Sleep(10 * time.Millisecond)
-			}
-			t.Fatalf("missing %s in library: %v", label, tt.Texts())
-		}
-		wait("最近热播")
-		wait("热播剧集")
-		wait("影院热映")
-		wait("影院新片")
-		wait("热门动漫")
-		wait("人气动画")
-		w.SelectNav(welcome.NavAllMedia)
-		wait("综艺")
-		if tt.HasText("最近热播") || tt.HasText("影院热映") || tt.HasText("热门动漫") {
-			t.Fatal("home sections leaked into library tabs")
-		}
-		for _, sample := range []struct{ tab, title string }{
-			{"体育", "足球决赛"}, {"短剧", "夏日来信"}, {"纪录片", "地球脉动"}, {"少儿", "小小探险家"},
-		} {
-			wait(sample.tab)
-			checkPluginE2E(t, tt.Click(sample.tab))
-			wait(sample.title)
-		}
-		wait("动漫")
-		checkPluginE2E(t, tt.Click("动漫"))
-		wait("海贼王")
-		checkPluginE2E(t, tt.Click("海贼王"))
-		until := time.Now().Add(3 * time.Second)
-		for time.Now().Before(until) {
-			tt.Frame()
-			if d, ok := lib.GetDetail(page.Items[0].ID); ok && d.EpisodeCount == 2 {
-				return
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-		t.Fatal("native detail did not load episodes")
-	}
-}
-
-// Opt in separately. The hermetic package tests above never consult a remote service.
-func TestOpenStreamOnlineDiscovery(t *testing.T) {
-	root := os.Getenv("BEEPLAYER_TEST_LIVE_CATALOG")
-	if root == "" {
-		t.Skip("set BEEPLAYER_TEST_LIVE_CATALOG to a packaged OpenStream 2.x plugin")
-	}
-	a := v2App(t, t.TempDir())
-	installed, err := a.Plugins.InstallPackage(root)
-	checkPluginE2E(t, err)
-	id := installed.Manifest.Identifier
-	checkPluginE2E(t, a.Plugins.Enable(id))
-	ctx := t.Context()
-	row, err := a.AddVFSSource(ctx, welcome.SourceConfig{Kind: welcome.SourcePlugin, PluginID: id})
-	checkPluginE2E(t, err)
-	lib := welcomeLibrary{welcomeBridge{app: a}}
-	for _, chart := range []struct {
-		category string
-		kind     welcome.MediaKind
-	}{{"category:trending", welcome.MediaSeries}, {"category:nowplaying", welcome.MediaMovie}, {"category:animehot", welcome.MediaSeries}} {
-		start := time.Now()
-		page, err := lib.CatalogPage(ctx, row.ID, vfs.CatalogQueryRequest{Category: chart.category, Limit: 5}, false)
-		checkPluginE2E(t, err)
-		t.Logf("%s %d cards in %s", chart.category, len(page.Items), time.Since(start).Round(time.Millisecond))
-		if len(page.Items) == 0 || len(page.Items) > 5 {
-			t.Errorf("%s returned %d cards", chart.category, len(page.Items))
-		}
-		for _, item := range page.Items {
-			if item.Title == "" || item.Kind != chart.kind || item.PosterKey == "" {
-				t.Errorf("%s returned unexpected %s card %q", chart.category, item.Kind, item.Title)
-			}
-		}
-	}
-	for _, category := range []string{"movies", "series", "category:anime", "category:shows",
-		"category:sports", "category:shorts", "category:documentary", "category:kids"} {
-		start := time.Now()
-		page, err := lib.CatalogPage(ctx, row.ID, vfs.CatalogQueryRequest{Category: category}, false)
-		t.Logf("%s %d cards in %s", category, len(page.Items), time.Since(start).Round(time.Millisecond))
-		if err != nil || len(page.Items) == 0 {
-			t.Errorf("%s returned no results (%v)", category, err)
-		}
-		if id, custom := strings.CutPrefix(category, "category:"); custom {
-			for _, item := range page.Items {
-				if item.PluginLibrary == nil || !slices.ContainsFunc(item.PluginLibrary.Categories, func(c vfs.PluginLibraryField) bool { return c.ID == id }) {
-					t.Errorf("%s returned an unrelated card %q", category, item.Title)
-					break
-				}
-			}
-		}
-	}
-	start := time.Now()
-	page, err := lib.CatalogPage(ctx, row.ID, vfs.CatalogQueryRequest{Category: "category:anime", Query: "海贼王"}, false)
-	checkPluginE2E(t, err)
-	t.Logf("search %d cards in %s", len(page.Items), time.Since(start).Round(time.Millisecond))
-	for _, item := range page.Items {
-		if item.Title != "海贼王" && item.Title != "航海王" {
-			continue
-		}
-		start = time.Now()
-		detail, err := lib.CatalogDetail(ctx, item.ID, "", "", false)
-		checkPluginE2E(t, err)
-		t.Logf("detail year %d, %d episodes on first page, has next page %t in %s", item.Year, detail.Detail.EpisodeCount, detail.NextCursor != "", time.Since(start).Round(time.Millisecond))
-		if detail.Detail.EpisodeCount == 0 {
-			t.Fatal("no playable episodes")
-		}
-		return
-	}
-	t.Fatal("missing anime")
 }
 
 func TestCatalogReconfiguration(t *testing.T) {
@@ -574,45 +597,6 @@ func TestCatalogReconfiguration(t *testing.T) {
 	}
 }
 
-func TestCatalogLegacyMigration(t *testing.T) {
-	root := os.Getenv("BEEPLAYER_TEST_CATALOG_PACKAGES")
-	if root == "" {
-		t.Skip("set BEEPLAYER_TEST_CATALOG_PACKAGES to a catalog plugin build")
-	}
-	a := v2App(t, t.TempDir())
-	ctx := t.Context()
-	old, _, err := a.Plugins.InstallOrUpgradePackage(filepath.Join(root, "org.beeplayer.openstream-1.5.6.beeplugin"))
-	checkPluginE2E(t, err)
-	id := old.Manifest.Identifier
-	row, err := a.AddVFSSource(ctx, welcome.SourceConfig{Kind: welcome.SourcePlugin, PluginID: id, PluginFields: map[string]string{"mode": "cms", "url": "https://cms.example.org/private"}})
-	checkPluginE2E(t, err)
-	if row.SecretRef == "" || strings.Contains(row.ConfigJSON, "private") {
-		t.Fatal("legacy credentials leaked")
-	}
-	upgraded, changed, err := a.Plugins.InstallOrUpgradePackage(filepath.Join(root, "org.beeplayer.openstream-2.0.0.beeplugin"))
-	checkPluginE2E(t, err)
-	if !changed || upgraded.Manifest.Version != "2.0.0" {
-		t.Fatal("failed to upgrade")
-	}
-	ws := welcomeSources{welcomeBridge{app: a}}
-	status := ws.sourceItem(row)
-	if status.Status != welcome.SourceError || !strings.Contains(status.LastError, "AppleCMS") {
-		t.Fatalf("missing migration notice: %q", status.LastError)
-	}
-	if _, _, ok := a.activeCatalog(row.ID); ok {
-		t.Fatal("deprecated mode receiving queries")
-	}
-	_, err = a.UpdateVFSSource(ctx, row.ID, welcome.SourceConfig{Kind: welcome.SourcePlugin, PluginID: id, ProviderKey: "openstream"})
-	if err == nil {
-		t.Fatal("silently lost old mode")
-	}
-	original, err := a.LibraryDB.GetSource(ctx, row.ID)
-	checkPluginE2E(t, err)
-	if original.ConfigJSON != row.ConfigJSON || original.SecretRef != row.SecretRef {
-		t.Fatal("upgrade overwrote subscription")
-	}
-}
-
 func TestCatalogRetireOnlyUnreferenced(t *testing.T) {
 	idx := welcomeLibraryIndex{sourceRows: []library.Source{{ID: "plugin", Kind: "plugin", ConfigJSON: `{"pluginId":"org.example","pluginFields":{"mode":"old"}}`}},
 		itemByID: map[string]*library.MediaItem{}, favorites: map[string]bool{"starred": true},
@@ -627,5 +611,102 @@ func TestCatalogRetireOnlyUnreferenced(t *testing.T) {
 	hidden := idx.retiredCatalogItems(libraryProviders{"org.example/provider": {Catalog: &vfs.CatalogSchema{Version: 1}, Migrations: &vfs.LibraryMigrations{Field: "mode", RetiredScan: []string{"old"}}}})
 	if len(hidden) != 1 || !hidden["old"] {
 		t.Fatal(hidden)
+	}
+}
+
+func TestOnlineCatalogMultiSeasonDetail(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	const pluginID = "org.example.multiseason"
+	installV2(t, dir, pluginID, false, map[string]any{"permissions": []string{"beeplayer-source", "network-request"}, "allowedDomains": []string{"example.org"}}, `
+ globalThis.seasonRequests = [];
+ beeplayer.vfs.registerProvider({
+  id: "multi", name: "MultiSeason", scan: false, scrape: false,
+  configSchema: { fields: [] },
+  library: {
+   catalog: { version: 1, categories: ["series"] },
+   playbackSourceFilter: "route",
+   filters: [{ id: "route", label: "线路" }],
+  },
+  list: () => [],
+  stat: path => ({ path }),
+  resolveStream: path => ({ direct: true, url: "https://example.org/" + path + ".m3u8" }),
+  queryCatalog: () => ({ items: [{ id: "douban:37090480", mediaKind: "series", title: "十三邀 第九季", year: 2026, rating: 8.8, externalIds: { douban: "37090480" } }] }),
+  getCatalogDetail: (req) => {
+   seasonRequests.push(req.season || 0);
+   const season = req.season || 9;
+   const seasons = [
+    { number: 1, displayTitle: "十三邀 第一季", year: 2016, rating: 8.4, overview: season === 1 ? "第一季详情简介" : "", externalIds: { douban: "26801784" }, loaded: season === 1 },
+    { number: 8, displayTitle: "十三邀 第八季", year: 2024, rating: 9.2, overview: season === 8 ? "第八季详情简介" : "", externalIds: { douban: "36969257" }, loaded: season === 8 },
+    { number: 9, displayTitle: "十三邀 第九季", year: 2026, rating: 8.8, overview: "第九季详情简介", externalIds: { douban: "37090480" }, loaded: season === 9 },
+   ];
+   const epBySeason = {
+    1: [{ path: "catalog/douban:26801784/ep-1", name: "第01集", season: 1, episode: 1, sources: ["非凡资源"] }],
+    8: [{ path: "catalog/douban:36969257/ep-1", name: "许知远重访许倬云", season: 8, episode: 1, sources: ["量子资源"] }],
+    9: [
+     { path: "catalog/douban:37090480/ep-1", name: "第01集", season: 9, episode: 1, sources: ["量子资源", "红牛资源"] },
+     { path: "catalog/douban:37090480/ep-14", name: "第14集", season: 9, episode: 14, sources: ["红牛资源"] },
+    ],
+   };
+   return {
+    card: { id: "douban:37090480", mediaKind: "series", title: "十三邀", year: 2026, rating: 8.8, overview: "第九季详情简介", externalIds: { douban: "37090480" } },
+    defaultSeason: 9,
+    seasons,
+    episodes: epBySeason[season] || [],
+   };
+  },
+ });
+ `)
+	a := v2App(t, dir, pluginID)
+	src, err := a.AddVFSSource(ctx, welcome.SourceConfig{Kind: welcome.SourcePlugin, PluginID: pluginID, ProviderKey: "multi"})
+	checkPluginE2E(t, err)
+	lib := welcomeLibrary{welcomeBridge{app: a}}
+	page, err := lib.CatalogPage(ctx, src.ID, vfs.CatalogQueryRequest{Category: "series"}, false)
+	checkPluginE2E(t, err)
+	card := page.Items[0]
+
+	w := a.newWelcomeWindow("test")
+	view := ui.NewTester(w.View(), 1440, 980)
+	defer view.Close()
+	w.OpenDetail(card.ID)
+
+	hasText := func(label string) func() bool {
+		return func() bool {
+			view.Frame()
+			return view.HasText(label)
+		}
+	}
+
+	playS9 := i18n.Tf("welcome.detail.playEpisode", map[string]any{"season": 9, "episode": 1})
+	waitForPlugin(t, "season 9 default selection", hasText(playS9))
+	if !view.HasText("十三邀 第九季") {
+		t.Fatal("expected hero title to resolve to Season 9 display title")
+	}
+	tab8 := i18n.Tf("welcome.detail.seasonNum", map[string]any{"num": 8})
+	tab1 := i18n.Tf("welcome.detail.seasonNum", map[string]any{"num": 1})
+	if !view.HasText(tab8) || !view.HasText(tab1) {
+		t.Fatalf("expected consolidated season tabs %q and %q", tab1, tab8)
+	}
+	if view.HasText(i18n.Tf("welcome.detail.seasonNum", map[string]any{"num": 0})) {
+		t.Fatal("unexpected Season 0 tab")
+	}
+
+	// Switching to Season 8 triggers on-demand loading and updates hero + CTA + episodes.
+	checkPluginE2E(t, view.Click(tab8))
+	playS8 := i18n.Tf("welcome.detail.playEpisode", map[string]any{"season": 8, "episode": 1})
+	waitForPlugin(t, "season 8 lazy load", hasText(playS8))
+	if !view.HasText("十三邀 第八季") || !view.HasText("第八季详情简介") {
+		t.Fatal("expected hero metadata to update for Season 8")
+	}
+	if !view.HasText("1. 许知远重访许倬云") {
+		t.Fatal("expected Season 8 episode title to render")
+	}
+
+	// Switching back to Season 9 uses the already-loaded episodes without losing them.
+	tab9 := i18n.Tf("welcome.detail.seasonNum", map[string]any{"num": 9})
+	checkPluginE2E(t, view.Click(tab9))
+	waitForPlugin(t, "switch back to season 9", hasText(playS9))
+	if !view.HasText("十三邀 第九季") {
+		t.Fatal("expected Season 9 title after switching back")
 	}
 }

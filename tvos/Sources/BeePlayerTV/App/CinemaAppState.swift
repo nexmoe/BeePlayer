@@ -1,7 +1,6 @@
 import BeePlayerCore
 import Combine
 import Foundation
-import Network
 import SwiftUI
 
 #if canImport(UIKit)
@@ -35,27 +34,33 @@ public final class CinemaAppState: ObservableObject {
 
     // Sync & Persistence
     @Published public var settings: CinemaSettings = CinemaSettings()
-    @Published public var syncStatusMessage: String = "Ready"
-    @Published public var lastSyncedAt: Date?
-    @Published public var isSyncing: Bool = false
+    @Published public private(set) var syncStatus = SyncV2Status()
+    @Published public private(set) var syncSetupError: String?
+    @Published public private(set) var sourceStatusMessage: String?
+    public var isSyncing: Bool { syncStatus.syncing }
     @Published public var pendingRiskyChange: PendingRiskySettingChange?
-
-    // LAN QR Pairing Server
-    @Published public var pairingURLString: String?
-    @Published public var pairingStatusMessage: String = ""
 
     public let focusMemory = FocusMemoryStore()
     public let keychain = KeychainCredentialStore()
     public let cloudRecovery = CloudKitRecoveryStore()
     public let deviceID: String
 
-    private var syncClient: BeeSyncClient?
+    let cloudKitBackend = AppleCloudKitSyncV2Backend(
+        containerIdentifier: Bundle.main.object(forInfoDictionaryKey: "BeePlayerCloudKitContainer") as? String
+    )
+    private var syncEngine: SyncV2Engine?
+    private var syncStatusTask: Task<Void, Never>?
+    private var bootstrapComplete = false
+    private var syncForegroundActive = false
+    private var projectedIndexes: [String: SyncV2Checkpoint] = [:]
+    private var previousPreferences: [String: SyncV2Value] = [:]
+    private var playbackSnapshot: (key: String, position: Double, duration: Double)?
+    private var activeLocalNowPlaying: CinemaSyncProjection.NowPlaying?
+    private let localStorageKeyAccount = "beeplayer.sync.v2.storage_key"
     private var rollbackTimer: Timer?
-    private var pairingListener: NWListener?
 
     public init() {
         self.deviceID = keychain.stableDeviceID()
-        self.syncClient = try? BeeSyncClient(deviceID: deviceID)
         self.mediaItems = Self.cinemaSampleCatalog()
         self.spotlightFocusedItemID = mediaItems.first?.id
         Task {
@@ -68,7 +73,13 @@ public final class CinemaAppState: ObservableObject {
     public var continueWatchingItems: [MediaItem] {
         mediaItems
             .filter { $0.isInContinueWatching }
-            .sorted { ($0.lastPlayedAt ?? .distantPast) > ($1.lastPlayedAt ?? .distantPast) }
+            .sorted { a, b in
+                if a.isPlaying != b.isPlaying { return a.isPlaying }
+                if a.isPlaying && b.isPlaying {
+                    return (a.playingUpdatedAt ?? .distantPast) > (b.playingUpdatedAt ?? .distantPast)
+                }
+                return (a.lastPlayedAt ?? .distantPast) > (b.lastPlayedAt ?? .distantPast)
+            }
     }
 
     public var spotlightItems: [MediaItem] {
@@ -114,30 +125,106 @@ public final class CinemaAppState: ObservableObject {
     // MARK: - Bootstrap & Zero-Data-Loss Recovery
 
     public func bootstrapPersistentState() async {
-        if let restored = await cloudRecovery.restore(allowCloudKit: settings.cloudKitBackupEnabled) {
-            self.sources = restored.sources
-            self.settings = restored.settings
-            if let client = syncClient {
-                await client.replaceState(restored.syncState)
-                applySyncStateToCatalog(restored.syncState)
+        let restored = await cloudRecovery.restore(allowCloudKit: false)
+        if let restored {
+            sources = restored.sources
+            settings = restored.settings
+        }
+        settings.syncV2Domains = .all
+        previousPreferences = CinemaSyncProjection.preferences(settings)
+        do {
+            let storageKey: Data
+            if let saved = keychain.loadData(account: localStorageKeyAccount) { storageKey = saved }
+            else {
+                storageKey = try SyncV2Crypto.generateRecoveryKey()
+                try keychain.saveData(storageKey, account: localStorageKeyAccount)
             }
-            self.syncStatusMessage = "Recovered \(restored.sources.count) sources from Keychain/iCloud"
+            let folder = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask,
+                                                      appropriateFor: nil, create: true)
+            let engine = try BeeSyncClient.makeCloudSyncV2Engine(
+                backend: cloudKitBackend,
+                device: SyncV2Device(deviceID: deviceID, name: UIDevice.current.name,
+                                     appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String),
+                fileURL: folder.appendingPathComponent("BeePlayer/sync-v2.state"), localStorageKey: storageKey,
+                legacyMasterKey: keychain.loadData(account: "beeplayer.sync.v2.recovery_key"),
+                filter: { CinemaSyncProjection.filter($0) }
+            )
+            syncEngine = engine
+            await engine.setAutomaticScheduling(settings.autoCloudSync)
+            try await migrateLocalState(restored?.syncState, into: engine)
+            await applySyncCatalog()
+            let lastSyncedAt = await engine.status.lastSyncedAt
+            syncStatusTask = Task { [weak self] in
+                var previousSync = lastSyncedAt
+                var wasSyncing = false
+                var needsCredentialBackfill = true
+                for await status in await engine.statuses() {
+                    guard let self else { return }
+                    self.syncStatus = status
+                    if !status.syncing && (wasSyncing || previousSync != status.lastSyncedAt) {
+                        await self.applySyncCatalog(refreshChangedSources: true)
+                    }
+                    if needsCredentialBackfill && !status.syncing && previousSync != status.lastSyncedAt {
+                        needsCredentialBackfill = false
+                        for source in self.sources {
+                            let secret = self.keychain.loadCodable(SourceSecret.self, account: self.secretAccount(for: source.id))
+                            await self.queueSourceCredential(source, secret: secret ?? SourceSecret(), onlyIfMissing: true)
+                        }
+                    }
+                    previousSync = status.lastSyncedAt
+                    wasSyncing = status.syncing
+                }
+            }
+        } catch {
+            syncSetupError = error.localizedDescription
         }
-        updateTopShelfSnapshots()
-        if !sources.isEmpty {
-            await refreshAllSources()
-        }
-        if settings.autoCloudSync, settings.syncSourceID != nil {
-            await performCloudSync()
-        }
+        bootstrapComplete = true
+        persistState(captureSettings: false)
+        await syncEngine?.setForeground(syncForegroundActive)
+        if settings.autoCloudSync { await syncEngine?.schedule(.launch) }
+        await refreshAllSources(automatic: true)
     }
 
-    public func persistState() {
+    private func migrateLocalState(_ legacy: LocalSyncState?, into engine: SyncV2Engine) async throws {
+        guard !UserDefaults.standard.bool(forKey: "beeplayer.sync.v2.migrated") else { return }
+        for source in sources {
+            try await engine.record(domain: .library, kind: "sources", entityKey: source.id,
+                                    payload: CinemaSyncProjection.sourcePayload(source), onlyIfMissing: true)
+        }
+        for old in legacy?.records.values.map({ $0 }) ?? [] {
+            let key = CinemaSyncProjection.portableMediaKey(old.key)
+            switch old.kind {
+            case BeeSyncConstants.kindWatch:
+                let payload = try old.watch.map { try SyncV2Value(encoding: $0) }
+                try await engine.record(domain: .playback, kind: "watch_progress", entityKey: key,
+                                        payload: old.isDeleted ? nil : payload, deleted: old.isDeleted, onlyIfMissing: true)
+            case BeeSyncConstants.kindFavorite:
+                try await engine.record(domain: .playback, kind: "favorites", entityKey: key,
+                                        deleted: old.isDeleted, onlyIfMissing: true)
+            case BeeSyncConstants.kindSource where old.isDeleted:
+                try await engine.record(domain: .library, kind: "sources", entityKey: old.key,
+                                        deleted: true, onlyIfMissing: true)
+            default: break
+            }
+        }
+        UserDefaults.standard.set(true, forKey: "beeplayer.sync.v2.migrated")
+    }
+
+    public func persistState(captureSettings: Bool = true) {
+        guard bootstrapComplete else { return }
+        let backup = TVPersistentBackup(sources: sources, syncState: LocalSyncState(), settings: settings)
+        let before = previousPreferences
+        let after = CinemaSyncProjection.preferences(settings)
+        previousPreferences = after
+        updateTopShelfSnapshots()
         Task {
-            let syncState = await syncClient?.currentState() ?? LocalSyncState()
-            let backup = TVPersistentBackup(sources: sources, syncState: syncState, settings: settings)
-            await cloudRecovery.persist(backup, pushToCloudKit: settings.cloudKitBackupEnabled)
-            updateTopShelfSnapshots()
+            await cloudRecovery.persist(backup, pushToCloudKit: false)
+            if captureSettings {
+                let edits = after.filter { before[$0.key] != $0.value }
+                for (key, value) in edits {
+                    await recordSyncEdit(domain: .settings, kind: "preference", key: key, payload: value)
+                }
+            }
         }
     }
 
@@ -171,74 +258,123 @@ public final class CinemaAppState: ObservableObject {
         )
     }
 
-    public func recordPlaybackProgress(mediaKey: String, positionSec: Double, durationSec: Double) {
-        let watched = durationSec > 0 && (positionSec / durationSec) >= 0.96
-        if let idx = mediaItems.firstIndex(where: { $0.mediaKey == mediaKey }) {
-            mediaItems[idx].positionSec = positionSec
-            if durationSec > 0 {
-                mediaItems[idx].durationSec = durationSec
-            }
-            mediaItems[idx].watched = watched
-            mediaItems[idx].lastPlayedAt = Date()
-        }
-        Task {
-            await syncClient?.recordWatchProgress(
-                mediaKey: mediaKey,
-                positionSec: positionSec,
-                durationSec: durationSec,
-                watched: watched
+    public func updatePlaybackSnapshot(mediaKey: String, positionSec: Double, durationSec: Double) {
+        guard positionSec.isFinite, durationSec.isFinite else { return }
+        playbackSnapshot = (mediaKey, max(0, positionSec), max(0, durationSec))
+    }
+
+    public func setActivePlaybackPlaying(item: MediaItem, episode: Episode?, playing: Bool,
+                                         positionSec: Double, durationSec: Double) {
+        let rawKey = episode?.mediaKey ?? item.mediaKey
+        let portableKey = CinemaSyncProjection.portableMediaKey(rawKey)
+        let nowMS = Int64(Date().timeIntervalSince1970 * 1_000)
+        #if canImport(UIKit)
+        let deviceName = UIDevice.current.name
+        #else
+        let deviceName = "Apple TV"
+        #endif
+        if playing {
+            let np = CinemaSyncProjection.NowPlaying(
+                deviceID: deviceID,
+                deviceName: deviceName,
+                platform: "tvos",
+                mediaKey: portableKey,
+                mediaID: item.id,
+                episodeID: episode?.id,
+                title: item.title,
+                positionSec: max(0, positionSec.isFinite ? positionSec : 0),
+                durationSec: max(0, durationSec.isFinite ? durationSec : 0),
+                updatedAt: nowMS
             )
-            persistState()
+            if activeLocalNowPlaying?.mediaKey == np.mediaKey && activeLocalNowPlaying?.episodeID == np.episodeID {
+                return
+            }
+            activeLocalNowPlaying = np
+            Task {
+                if item.sourceID != "sample-cinema", let payload = try? SyncV2Value(encoding: np) {
+                    await recordSyncEdit(domain: .playback, kind: "now_playing", key: deviceID,
+                                         payload: payload, event: .start)
+                }
+                await applySyncCatalog()
+            }
+        } else {
+            guard activeLocalNowPlaying != nil else { return }
+            activeLocalNowPlaying = nil
+            Task {
+                await recordSyncEdit(domain: .playback, kind: "now_playing", key: deviceID,
+                                     deleted: true, event: .stop)
+                await applySyncCatalog()
+            }
         }
+    }
+
+    public func recordPlaybackProgress(mediaKey: String, positionSec: Double, durationSec: Double,
+                                       event: SyncV2Engine.Event = .stop) {
+        if (event == .stop || event == .episodeChange), playbackSnapshot?.key == mediaKey { playbackSnapshot = nil }
+        if event == .stop || event == .episodeChange || event == .background,
+           activeLocalNowPlaying != nil {
+            activeLocalNowPlaying = nil
+            Task {
+                await recordSyncEdit(domain: .playback, kind: "now_playing", key: deviceID,
+                                     deleted: true, event: event)
+            }
+        }
+        guard positionSec.isFinite, durationSec.isFinite, positionSec > 1 else { return }
+        let watched = durationSec > 0 && positionSec / durationSec >= 0.96
+        updateLocalWatch(mediaKey: mediaKey, position: positionSec, duration: durationSec, watched: watched)
+        Task {
+            await queueWatch(mediaKey: mediaKey, position: positionSec, duration: durationSec, watched: watched, event: event)
+        }
+    }
+
+    private func updateLocalWatch(mediaKey: String, position: Double, duration: Double, watched: Bool) {
+        if let index = mediaItems.firstIndex(where: { $0.mediaKey == mediaKey }) {
+            mediaItems[index].positionSec = position
+            if duration > 0 { mediaItems[index].durationSec = duration }
+            mediaItems[index].watched = watched
+            mediaItems[index].lastPlayedAt = Date()
+            if selectedDetailItem?.id == mediaItems[index].id { selectedDetailItem = mediaItems[index] }
+        }
+    }
+
+    private func queueWatch(mediaKey: String, position: Double, duration: Double, watched: Bool,
+                            event: SyncV2Engine.Event) async {
+        guard let item = mediaItems.first(where: { $0.mediaKey == mediaKey || $0.seasons.contains { season in
+            season.episodes.contains { $0.mediaKey == mediaKey }
+        } }), item.sourceID != "sample-cinema", !item.sourceKind.hasServerCatalog else { return }
+        let watch = SyncWatchValue(positionSec: position, durationSec: duration, watched: watched,
+                                   lastPlayedAt: Int64(Date().timeIntervalSince1970 * 1_000_000))
+        if let payload = try? SyncV2Value(encoding: watch) {
+            await recordSyncEdit(domain: .playback, kind: "watch_progress", key: CinemaSyncProjection.portableMediaKey(mediaKey),
+                                 payload: payload, event: event)
+        }
+        await applySyncCatalog()
     }
 
     public func markWatched(_ item: MediaItem, watched: Bool) {
-        guard let idx = mediaItems.firstIndex(where: { $0.id == item.id }) else { return }
-        mediaItems[idx].watched = watched
-        mediaItems[idx].positionSec = watched ? mediaItems[idx].durationSec : 0
-        mediaItems[idx].lastPlayedAt = Date()
-        if selectedDetailItem?.id == item.id {
-            selectedDetailItem = mediaItems[idx]
-        }
-        Task {
-            await syncClient?.recordWatchProgress(
-                mediaKey: item.mediaKey,
-                positionSec: mediaItems[idx].positionSec,
-                durationSec: mediaItems[idx].durationSec,
-                watched: watched
-            )
-            persistState()
-        }
+        let position = watched ? item.durationSec : 0
+        updateLocalWatch(mediaKey: item.mediaKey, position: position, duration: item.durationSec, watched: watched)
+        Task { await queueWatch(mediaKey: item.mediaKey, position: position, duration: item.durationSec, watched: watched, event: .localEdit) }
     }
 
     public func removeFromContinueWatching(_ item: MediaItem) {
-        guard let idx = mediaItems.firstIndex(where: { $0.id == item.id }) else { return }
-        mediaItems[idx].positionSec = 0
-        mediaItems[idx].watched = false
-        if selectedDetailItem?.id == item.id {
-            selectedDetailItem = mediaItems[idx]
-        }
+        updateLocalWatch(mediaKey: item.mediaKey, position: 0, duration: item.durationSec, watched: false)
+        guard item.sourceID != "sample-cinema", !item.sourceKind.hasServerCatalog else { return }
         Task {
-            await syncClient?.recordWatchProgress(
-                mediaKey: item.mediaKey,
-                positionSec: 0,
-                durationSec: mediaItems[idx].durationSec,
-                watched: false
-            )
-            persistState()
+            await recordSyncEdit(domain: .playback, kind: "watch_progress",
+                                 key: CinemaSyncProjection.portableMediaKey(item.mediaKey), deleted: true)
         }
     }
 
     public func toggleFavorite(_ item: MediaItem) {
-        guard let idx = mediaItems.firstIndex(where: { $0.id == item.id }) else { return }
-        mediaItems[idx].isFavorite.toggle()
-        let fav = mediaItems[idx].isFavorite
-        if selectedDetailItem?.id == item.id {
-            selectedDetailItem = mediaItems[idx]
-        }
+        guard let index = mediaItems.firstIndex(where: { $0.id == item.id }) else { return }
+        mediaItems[index].isFavorite.toggle()
+        let favorite = mediaItems[index].isFavorite
+        if selectedDetailItem?.id == item.id { selectedDetailItem = mediaItems[index] }
+        guard item.sourceID != "sample-cinema" else { return }
         Task {
-            await syncClient?.recordFavorite(mediaKey: item.mediaKey, isFavorite: fav)
-            persistState()
+            await recordSyncEdit(domain: .playback, kind: "favorites", key: CinemaSyncProjection.portableMediaKey(item.mediaKey),
+                                 deleted: !favorite)
         }
     }
 
@@ -274,8 +410,9 @@ public final class CinemaAppState: ObservableObject {
         }
         try? keychain.saveCodable(secret, account: secretAccount(for: source.id))
         Task {
-            await syncClient?.recordSource(source, deleted: false)
-            persistState()
+            await recordSyncEdit(domain: .library, kind: "sources", key: source.id, payload: CinemaSyncProjection.sourcePayload(source))
+            await queueSourceCredential(source, secret: secret)
+            persistState(captureSettings: false)
             await refreshSource(source)
         }
     }
@@ -284,18 +421,25 @@ public final class CinemaAppState: ObservableObject {
         sources.removeAll { $0.id == source.id }
         keychain.delete(account: secretAccount(for: source.id))
         mediaItems.removeAll { $0.sourceID == source.id }
+        projectedIndexes.removeValue(forKey: source.id)
         Task {
-            await syncClient?.recordSource(source, deleted: true)
-            persistState()
+            await recordSyncEdit(domain: .library, kind: "sources", key: source.id, deleted: true)
+            await recordSyncEdit(domain: .secrets, kind: "credential", key: "source:" + source.id, deleted: true)
+            persistState(captureSettings: false)
         }
     }
 
-    public func refreshAllSources() async {
+    public func refreshAllSources(automatic: Bool = false) async {
+        guard !isRefreshingLibrary else { return }
         isRefreshingLibrary = true
-        defer { isRefreshingLibrary = false }
+        sourceStatusMessage = nil
+        await syncEngine?.beginLibraryScan()
         for source in sources where source.scanEnabled {
+            if automatic && settings.syncV2DesktopScanOnly && source.kind.usesPortableIndex { continue }
             await refreshSource(source)
         }
+        await syncEngine?.endLibraryScan()
+        isRefreshingLibrary = false
         updateTopShelfSnapshots()
     }
 
@@ -340,16 +484,18 @@ public final class CinemaAppState: ObservableObject {
                     guard !entry.isDirectory else { return nil }
                     let ext = (entry.path as NSString).pathExtension.lowercased()
                     guard videoExts.contains(ext) else { return nil }
+                    let root = URL(string: source.endpoint)?.path ?? ""
+                    let path = self.relativeIndexPath(entry.path, root: root)
                     let version = MediaVersion(
-                        id: "\(source.id):\(entry.path)",
+                        id: CinemaSyncProjection.mediaKey(sourceID: source.id, path: path),
                         label: ext.uppercased(),
-                        streamURL: client.streamURL(for: entry.path),
+                        streamURL: client.streamURL(for: path),
                         headers: client.authHeaders(),
                         fileSizeBytes: entry.contentLength
                     )
                     return MediaItem(
                         id: "\(source.id):\(entry.path)",
-                        mediaKey: "webdav://\(source.id)\(entry.path)",
+                        mediaKey: version.id,
                         sourceID: source.id,
                         sourceName: source.name,
                         sourceKind: .webdav,
@@ -376,14 +522,15 @@ public final class CinemaAppState: ObservableObject {
                     let ext = (entry.path as NSString).pathExtension.lowercased()
                     guard videoExts.contains(ext) else { return nil }
                     let name = (entry.path as NSString).lastPathComponent
+                    let path = self.relativeIndexPath(entry.path, root: source.prefix ?? "")
                     let version = MediaVersion(
-                        id: "\(source.id):\(entry.path)",
+                        id: CinemaSyncProjection.mediaKey(sourceID: source.id, path: path),
                         label: ext.uppercased(),
                         streamURL: client.objectURL(key: entry.path)
                     )
                     return MediaItem(
                         id: "\(source.id):\(entry.path)",
-                        mediaKey: "s3://\(source.id)\(entry.path)",
+                        mediaKey: version.id,
                         sourceID: source.id,
                         sourceName: source.name,
                         sourceKind: .s3,
@@ -396,65 +543,96 @@ public final class CinemaAppState: ObservableObject {
             case .http:
                 let item = try HTTPStreamClient.makeMediaItem(from: source.endpoint, title: source.name, sourceID: source.id)
                 fetched = [item]
+            case .smb, .ftp, .sftp, .nfs:
+                return
             }
 
-            if !fetched.isEmpty {
+            guard sources.contains(where: { $0.id == source.id }) else { return }
+            if !fetched.isEmpty, projectedIndexes[source.id] == nil {
                 mediaItems.removeAll { $0.sourceID == source.id || $0.sourceID == "sample-cinema" }
                 mediaItems.append(contentsOf: fetched)
-                if let state = await syncClient?.currentState() {
-                    applySyncStateToCatalog(state)
-                }
+                await applySyncCatalog()
             }
         } catch {
-            syncStatusMessage = "Source \(source.name): \(error.localizedDescription)"
+            sourceStatusMessage = "Source \(source.name): \(error.localizedDescription)"
         }
     }
 
-    public func performCloudSync() async {
-        guard let syncClient else { return }
-        guard let syncSourceID = settings.syncSourceID,
-              let source = sources.first(where: { $0.id == syncSourceID })
-        else {
-            syncStatusMessage = "Select a WebDAV or S3/R2 source for BeePlayer Cloud Sync"
-            return
-        }
-        let secret = keychain.loadCodable(SourceSecret.self, account: secretAccount(for: source.id)) ?? SourceSecret()
-        isSyncing = true
-        defer { isSyncing = false }
+    // MARK: - iCloud Sync v2
 
+    private func recordSyncEdit(domain: SyncV2Domain, kind: String, key: String, payload: SyncV2Value? = nil,
+                                deleted: Bool = false, event: SyncV2Engine.Event = .localEdit) async {
+        guard let syncEngine else { return }
         do {
-            let backend: SyncStorageBackend
-            switch source.kind {
-            case .webdav:
-                backend = try WebDAVClient(
-                    endpoint: source.endpoint,
-                    username: source.username,
-                    password: secret.password,
-                    bearerToken: secret.accessToken
-                )
-            case .s3:
-                backend = try S3Client(
-                    endpoint: source.endpoint,
-                    bucket: source.bucket ?? "",
-                    region: source.region ?? "auto",
-                    accessKey: secret.accessKeyID ?? "",
-                    secretKey: secret.secretAccessKey ?? "",
-                    sessionToken: secret.sessionToken,
-                    forcePathStyle: source.forcePathStyle
-                )
-            default:
-                throw BeeSyncError.storageNotConfigured
+            let changed = try await syncEngine.record(domain: domain, kind: kind, entityKey: key, payload: payload, deleted: deleted)
+            if changed && event != .background && settings.autoCloudSync {
+                await syncEngine.schedule(event)
             }
-            let folder = (settings.syncSnapshotPath as NSString).deletingLastPathComponent
-            let result = try await syncClient.sync(storage: backend, folder: folder.isEmpty ? "/" : folder)
-            let updatedState = await syncClient.currentState()
-            applySyncStateToCatalog(updatedState)
-            lastSyncedAt = result.syncedAt
-            syncStatusMessage = "Synced \(result.mergedRecordCount) records across \(max(1, result.deviceCount)) devices"
-            persistState()
-        } catch {
-            syncStatusMessage = "Sync failed: \(error.localizedDescription)"
+        } catch { syncSetupError = error.localizedDescription }
+    }
+
+    public func performCloudSync() async {
+        guard settings.autoCloudSync, let syncEngine else { return }
+        syncSetupError = nil
+        try? await syncEngine.syncNow()
+    }
+
+    public func setSyncForeground(_ active: Bool) {
+        guard syncForegroundActive != active else { return }
+        syncForegroundActive = active
+        Task {
+            guard bootstrapComplete, syncForegroundActive == active, let syncEngine else { return }
+            await syncEngine.setForeground(active)
+            if active && syncForegroundActive && settings.autoCloudSync {
+                await syncEngine.schedule(.foreground)
+            }
         }
+    }
+
+    public func syncBackground() async {
+        guard bootstrapComplete else { return }
+        if !syncForegroundActive { await syncEngine?.setForeground(false) }
+        if activeLocalNowPlaying != nil {
+            activeLocalNowPlaying = nil
+            await recordSyncEdit(domain: .playback, kind: "now_playing", key: deviceID,
+                                 deleted: true, event: .background)
+        }
+        if let snapshot = playbackSnapshot {
+            let watched = snapshot.duration > 0 && snapshot.position / snapshot.duration >= 0.96
+            if snapshot.position > 1 {
+                await queueWatch(mediaKey: snapshot.key, position: snapshot.position,
+                                 duration: snapshot.duration, watched: watched, event: .background)
+            }
+        }
+        persistState()
+        if settings.autoCloudSync { try? await syncEngine?.pushPending() }
+    }
+
+    func syncRemoteNotification() async -> Bool {
+        guard bootstrapComplete, settings.autoCloudSync, let syncEngine else { return false }
+        do {
+            try await syncEngine.pullRemote()
+            return true
+        } catch { return false }
+    }
+
+    public func setAutomaticSync(_ enabled: Bool) {
+        settings.autoCloudSync = enabled
+        persistState(captureSettings: false)
+        Task {
+            await syncEngine?.setAutomaticScheduling(enabled)
+            if enabled { await syncEngine?.schedule(.launch) }
+        }
+    }
+
+    private func queueSourceCredential(_ source: MediaSource, secret: SourceSecret, onlyIfMissing: Bool = false) async {
+        guard let syncEngine else { return }
+        do {
+            guard let payload = try CinemaSyncProjection.credentialPayload(username: source.username, secret: secret) else { return }
+            let changed = try await syncEngine.record(domain: .secrets, kind: "credential", entityKey: "source:" + source.id,
+                                                      payload: payload, onlyIfMissing: onlyIfMissing)
+            if changed, settings.autoCloudSync { await syncEngine.schedule(.localEdit) }
+        } catch { syncSetupError = error.localizedDescription }
     }
 
     // MARK: - High-Risk Setting 10-Second Auto-Rollback
@@ -511,124 +689,190 @@ public final class CinemaAppState: ObservableObject {
         pendingRiskyChange = nil
     }
 
-    // MARK: - LAN QR Pairing Local HTTP Receiver
-
-    public func startLANPairingServer() {
-        stopLANPairingServer()
-        let port = NWEndpoint.Port(rawValue: 28765)!
-        do {
-            let listener = try NWListener(using: .tcp, on: port)
-            listener.newConnectionHandler = { [weak self] connection in
-                connection.start(queue: .global(qos: .userInitiated))
-                connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, _, _ in
-                    guard let data, let raw = String(data: data, encoding: .utf8) else {
-                        connection.cancel()
-                        return
-                    }
-                    if raw.hasPrefix("POST /pair"), let bodyRange = raw.range(of: "\r\n\r\n") {
-                        let jsonBody = Data(raw[bodyRange.upperBound...].utf8)
-                        if let payload = try? JSONDecoder().decode(LANPairingSubmission.self, from: jsonBody) {
-                            let appStateRef = self
-                            Task { @MainActor in
-                                appStateRef?.applyLANPairing(payload)
-                            }
-                            let okResp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"ok\":true}"
-                            connection.send(content: Data(okResp.utf8), completion: .contentProcessed { _ in connection.cancel() })
-                            return
-                        }
-                    }
-                    let html = Self.lanPairingHTMLPage()
-                    let resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n\(html)"
-                    connection.send(content: Data(resp.utf8), completion: .contentProcessed { _ in connection.cancel() })
-                }
-            }
-            listener.start(queue: .global(qos: .userInitiated))
-            pairingListener = listener
-            let ip = Self.localLANIPAddress() ?? "appletv.local"
-            pairingURLString = "http://\(ip):28765/"
-            pairingStatusMessage = "Scan with your phone on the same Wi-Fi to add a server or stream URL."
-        } catch {
-            pairingStatusMessage = "Could not start LAN pairing server: \(error.localizedDescription)"
-        }
-    }
-
-    public func stopLANPairingServer() {
-        pairingListener?.cancel()
-        pairingListener = nil
-    }
-
-    private func applyLANPairing(_ payload: LANPairingSubmission) {
-        let sourceID = "\(payload.kind.rawValue)-\(UUID().uuidString.prefix(6).lowercased())"
-        let source = MediaSource(
-            id: sourceID,
-            kind: payload.kind,
-            name: payload.name.isEmpty ? payload.kind.displayName : payload.name,
-            endpoint: payload.endpoint,
-            username: payload.username,
-            bucket: payload.bucket,
-            region: payload.region
-        )
-        let secret = SourceSecret(
-            accessToken: payload.token,
-            password: payload.password,
-            accessKeyID: payload.accessKeyID,
-            secretAccessKey: payload.secretAccessKey
-        )
-        addSource(source, secret: secret)
-        pairingStatusMessage = "Added \(source.name) (\(source.kind.displayName)) from phone!"
-    }
-
     // MARK: - Helpers
 
     private func secretAccount(for sourceID: String) -> String {
         "beeplayer.source.secret.\(sourceID)"
     }
 
-    private func applySyncStateToCatalog(_ state: LocalSyncState) {
-        for record in state.records.values {
-            switch record.kind {
-            case BeeSyncConstants.kindWatch:
-                guard let watch = record.watch, !record.isDeleted else { continue }
-                if let idx = mediaItems.firstIndex(where: { $0.mediaKey == record.key }) {
-                    mediaItems[idx].positionSec = watch.positionSec
-                    if watch.durationSec > 0 {
-                        mediaItems[idx].durationSec = watch.durationSec
-                    }
-                    mediaItems[idx].watched = watch.watched
-                    if watch.lastPlayedAt > 0 {
-                        mediaItems[idx].lastPlayedAt = Date(timeIntervalSince1970: Double(watch.lastPlayedAt) / 1_000_000.0)
-                    }
-                }
-            case BeeSyncConstants.kindFavorite:
-                if let idx = mediaItems.firstIndex(where: { $0.mediaKey == record.key }) {
-                    mediaItems[idx].isFavorite = !record.isDeleted
-                }
-            case BeeSyncConstants.kindSource:
-                if record.isDeleted {
-                    sources.removeAll { $0.id == record.key }
-                } else if let srcVal = record.source,
-                          let kind = MediaSourceKind(rawValue: srcVal.kind)
-                {
-                    if !sources.contains(where: { $0.id == record.key }) {
-                        sources.append(
-                            MediaSource(
-                                id: record.key,
-                                kind: kind,
-                                name: srcVal.name,
-                                endpoint: srcVal.endpoint ?? "",
-                                libraryID: srcVal.config?["library_id"]?.stringValue ?? srcVal.config?["libraryId"]?.stringValue,
-                                bucket: srcVal.config?["bucket"]?.stringValue,
-                                region: srcVal.config?["region"]?.stringValue,
-                                prefix: srcVal.config?["prefix"]?.stringValue,
-                                forcePathStyle: srcVal.config?["force_path_style"]?.boolValue ?? false,
-                                scanEnabled: srcVal.scanEnabled
-                            )
-                        )
-                    }
-                }
-            default:
-                break
+    private func applySyncCatalog(refreshChangedSources: Bool = false) async {
+        guard let syncEngine else { return }
+        let (records, checkpoints) = await syncEngine.catalogSnapshot()
+        let beforeSources = sources
+        var sourcesNeedingRefresh: Set<String> = []
+        for op in records where op.domain == .library && op.kind == "sources" {
+            let local = sources.first(where: { $0.id == op.entityKey })
+            if op.deleted {
+                sources.removeAll { $0.id == op.entityKey }
+                mediaItems.removeAll { $0.sourceID == op.entityKey }
+                projectedIndexes.removeValue(forKey: op.entityKey)
+                keychain.delete(account: secretAccount(for: op.entityKey))
+            } else if let source = CinemaSyncProjection.source(from: op, preserving: local), source != local {
+                sources.removeAll { $0.id == source.id }
+                sources.append(source)
+                sourcesNeedingRefresh.insert(source.id)
             }
+        }
+        for op in records where op.domain == .secrets && op.entityKey.hasPrefix("source:") {
+            let id = String(op.entityKey.dropFirst("source:".count))
+            guard let index = sources.firstIndex(where: { $0.id == id }) else { continue }
+            let account = secretAccount(for: id)
+            if op.deleted {
+                if keychain.loadData(account: account) != nil || sources[index].username != nil {
+                    keychain.delete(account: account)
+                    sources[index].username = nil
+                    sourcesNeedingRefresh.insert(id)
+                }
+            } else if let result = CinemaSyncProjection.credential(from: op),
+                      keychain.loadCodable(SourceSecret.self, account: account) != result.secret || sources[index].username != result.username {
+                do {
+                    try keychain.saveCodable(result.secret, account: account)
+                    sources[index].username = result.username
+                    sourcesNeedingRefresh.insert(id)
+                } catch { syncSetupError = error.localizedDescription }
+            }
+        }
+        // Each checkpoint replaces the file inventory for only its own source.
+        for checkpoint in checkpoints {
+            guard checkpoint.data != nil,
+                  let source = sources.first(where: { $0.id == checkpoint.sourceID }), !source.kind.hasServerCatalog,
+                  projectedIndexes[source.id] != checkpoint || sourcesNeedingRefresh.contains(source.id) else { continue }
+            let indexed = indexedItems(checkpoint, source: source)
+            projectedIndexes[source.id] = checkpoint
+            mediaItems.removeAll { $0.sourceID == source.id || (!indexed.isEmpty && $0.sourceID == "sample-cinema") }
+            mediaItems.append(contentsOf: indexed)
+        }
+        let watch = Dictionary(uniqueKeysWithValues: records.filter { $0.domain == .playback && $0.kind == "watch_progress" }
+            .map { ($0.entityKey, $0) })
+        let favorites = Dictionary(uniqueKeysWithValues: records.filter { $0.domain == .playback && $0.kind == "favorites" }
+            .map { ($0.entityKey, !$0.deleted) })
+        let now = Date()
+        let deviceNames = Dictionary(uniqueKeysWithValues: syncStatus.devices.map { ($0.deviceId, $0.name) })
+        var activeSessions: [CinemaSyncProjection.NowPlaying] = []
+        if let local = activeLocalNowPlaying {
+            activeSessions.append(local)
+        }
+        for op in records where op.domain == .playback && op.kind == "now_playing" && !op.deleted && op.entityKey != deviceID {
+            if var np = CinemaSyncProjection.nowPlaying(from: op), np.isFresh(now: now) {
+                if np.deviceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    np.deviceName = deviceNames[np.deviceID] ?? np.platform ?? np.deviceID
+                }
+                activeSessions.append(np)
+            }
+        }
+        activeSessions.sort { lhs, rhs in
+            if (lhs.deviceID == deviceID) != (rhs.deviceID == deviceID) { return lhs.deviceID == deviceID }
+            return lhs.updatedAt > rhs.updatedAt
+        }
+        for index in mediaItems.indices {
+            let key = CinemaSyncProjection.portableMediaKey(mediaItems[index].mediaKey)
+            if let op = watch[key], !mediaItems[index].sourceKind.hasServerCatalog {
+                if op.deleted {
+                    mediaItems[index].positionSec = 0
+                    mediaItems[index].watched = false
+                    mediaItems[index].lastPlayedAt = nil
+                } else if let value = op.payload?.object {
+                    mediaItems[index].positionSec = value["position_sec"]?.number ?? 0
+                    if let duration = value["duration_sec"]?.number, duration > 0 { mediaItems[index].durationSec = duration }
+                    mediaItems[index].watched = value["watched"]?.bool ?? false
+                    if let played = value["last_played_at"]?.number, played > 0 {
+                        mediaItems[index].lastPlayedAt = Date(timeIntervalSince1970: played / 1_000_000)
+                    }
+                }
+            }
+            if let favorite = favorites[key] ?? favorites[mediaItems[index].id] { mediaItems[index].isFavorite = favorite }
+            let episodeKeys = Set(mediaItems[index].seasons.flatMap(\.episodes).map { CinemaSyncProjection.portableMediaKey($0.mediaKey) })
+            let episodeIDs = Set(mediaItems[index].seasons.flatMap(\.episodes).map(\.id))
+            var matchedDevices: [String] = []
+            var latestPlaying: Date? = nil
+            for sess in activeSessions {
+                let matches = sess.mediaKey == key ||
+                    episodeKeys.contains(sess.mediaKey) ||
+                    (sess.episodeID.map { episodeIDs.contains($0) } ?? false) ||
+                    (sess.episodeID == nil && sess.mediaID == mediaItems[index].id)
+                guard matches else { continue }
+                let label = sess.deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !label.isEmpty && !matchedDevices.contains(label) {
+                    matchedDevices.append(label)
+                }
+                let updated = Date(timeIntervalSince1970: Double(sess.updatedAt) / 1_000.0)
+                if latestPlaying == nil || updated > latestPlaying! {
+                    latestPlaying = updated
+                }
+            }
+            mediaItems[index].playingDevices = matchedDevices
+            mediaItems[index].playingUpdatedAt = latestPlaying
+            if !mediaItems[index].seasons.isEmpty {
+                var item = mediaItems[index]
+                for season in item.seasons.indices {
+                    for index in item.seasons[season].episodes.indices {
+                        var episode = item.seasons[season].episodes[index]
+                        guard let op = watch[episode.mediaKey] else { continue }
+                        episode.positionSec = op.deleted ? 0 : op.payload?.object?["position_sec"]?.number ?? 0
+                        episode.watched = !op.deleted && op.payload?.object?["watched"]?.bool == true
+                        item.seasons[season].episodes[index] = episode
+                    }
+                }
+                mediaItems[index] = item
+            }
+        }
+        if let detail = selectedDetailItem { selectedDetailItem = mediaItems.first(where: { $0.id == detail.id }) }
+        let beforeSettings = settings
+        for op in records where op.domain == .settings && op.kind == "preference" {
+            CinemaSyncProjection.applyPreference(op, to: &settings)
+        }
+        if beforeSources != sources || beforeSettings != settings { persistState(captureSettings: false) }
+        else { updateTopShelfSnapshots() }
+        if refreshChangedSources {
+            for source in sources where sourcesNeedingRefresh.contains(source.id) && source.scanEnabled {
+                if settings.syncV2DesktopScanOnly && source.kind.usesPortableIndex { continue }
+                await refreshSource(source)
+            }
+        }
+    }
+
+    private func relativeIndexPath(_ path: String, root: String) -> String {
+        let slashes = CharacterSet(charactersIn: "/")
+        let path = path.trimmingCharacters(in: slashes)
+        let root = root.trimmingCharacters(in: slashes)
+        return root.isEmpty || !path.hasPrefix(root + "/") ? path : String(path.dropFirst(root.count + 1))
+    }
+
+    private func indexedItems(_ checkpoint: SyncV2Checkpoint, source: MediaSource) -> [MediaItem] {
+        let secret = keychain.loadCodable(SourceSecret.self, account: secretAccount(for: source.id)) ?? SourceSecret()
+        let webdav = source.kind == .webdav ? try? WebDAVClient(endpoint: source.endpoint, username: source.username,
+                                                               password: secret.password, bearerToken: secret.accessToken) : nil
+        let s3 = source.kind == .s3 ? try? S3Client(endpoint: source.endpoint, bucket: source.bucket ?? "",
+                                                  region: source.region ?? "auto", accessKey: secret.accessKeyID ?? "",
+                                                  secretKey: secret.secretAccessKey ?? "", sessionToken: secret.sessionToken,
+                                                  forcePathStyle: source.forcePathStyle) : nil
+        return CinemaSyncProjection.indexedItems(checkpoint, source: source) { id, path, size in
+            let url: URL
+            var headers: [String: String] = [:]
+            if let webdav {
+                url = webdav.streamURL(for: path)
+                headers = webdav.authHeaders()
+            } else if let s3 {
+                let slashes = CharacterSet(charactersIn: "/")
+                let parts = [source.prefix ?? "", path].map { $0.trimmingCharacters(in: slashes) }.filter { !$0.isEmpty }
+                url = s3.objectURL(key: parts.joined(separator: "/"))
+            } else {
+                guard var endpoint = URLComponents(string: source.endpoint), endpoint.host != nil,
+                      endpoint.scheme == source.kind.rawValue || source.kind == .http && endpoint.scheme == "https" else { return nil }
+                if [.smb, .ftp, .sftp].contains(source.kind) {
+                    endpoint.user = source.username
+                    endpoint.password = secret.password
+                }
+                if source.kind != .http {
+                    let parts = [endpoint.path, source.networkShare ?? "", path]
+                        .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "/")) }.filter { !$0.isEmpty }
+                    endpoint.path = "/" + parts.joined(separator: "/")
+                }
+                guard let resolved = endpoint.url else { return nil }
+                url = resolved
+            }
+            return MediaVersion(id: id, label: (path as NSString).pathExtension.uppercased(), streamURL: url,
+                                headers: headers, fileSizeBytes: size)
         }
     }
 
@@ -677,59 +921,6 @@ public final class CinemaAppState: ObservableObject {
             .map { String($0).lowercased() }
             .joined()
         return !initials.isEmpty && initials.hasPrefix(query)
-    }
-
-    private static func localLANIPAddress() -> String? {
-        var address: String?
-        var ifaddr: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&ifaddr) == 0, let firstAddr = ifaddr else { return nil }
-        defer { freeifaddrs(ifaddr) }
-        for ptr in sequence(first: firstAddr, next: { $0.pointee.ifa_next }) {
-            let flags = Int32(ptr.pointee.ifa_flags)
-            let addr = ptr.pointee.ifa_addr.pointee
-            if (flags & (IFF_UP | IFF_RUNNING | IFF_LOOPBACK)) == (IFF_UP | IFF_RUNNING),
-               addr.sa_family == UInt8(AF_INET)
-            {
-                var hostname = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-                if getnameinfo(
-                    ptr.pointee.ifa_addr,
-                    socklen_t(addr.sa_len),
-                    &hostname,
-                    socklen_t(hostname.count),
-                    nil,
-                    0,
-                    NI_NUMERICHOST
-                ) == 0 {
-                    let ip = String(cString: hostname)
-                    if !ip.hasPrefix("169.254.") {
-                        address = ip
-                        break
-                    }
-                }
-            }
-        }
-        return address
-    }
-
-    private static func lanPairingHTMLPage() -> String {
-        """
-        <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
-        <title>BeePlayer Apple TV Pairing</title>
-        <style>body{background:#0B0C10;color:#fff;font-family:-apple-system,sans-serif;padding:24px;max-width:480px;margin:auto}
-        input,select,button{width:100%;padding:12px;margin:8px 0;border-radius:10px;border:1px solid #333;background:#16181E;color:#fff}
-        button{background:#5393FF;border:none;font-weight:600}</style></head><body>
-        <h2>Pair Media Source to Apple TV</h2>
-        <select id="kind"><option value="jellyfin">Jellyfin</option><option value="emby">Emby</option><option value="plex">Plex</option><option value="webdav">WebDAV</option><option value="s3">S3 / R2</option><option value="http">HTTP Stream</option></select>
-        <input id="name" placeholder="Display Name (e.g. Home NAS)">
-        <input id="endpoint" placeholder="Server or Stream URL (https://...)">
-        <input id="username" placeholder="Username (optional)">
-        <input id="password" type="password" placeholder="Password (optional)">
-        <input id="token" placeholder="API Token / Access Token (optional)">
-        <button onclick="send()">Send to Apple TV</button><p id="msg"></p>
-        <script>async function send(){const r=await fetch('/pair',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({kind:kind.value,name:name.value,endpoint:endpoint.value,username:username.value||null,password:password.value||null,token:token.value||null})});
-        msg.textContent=r.ok?'Sent to Apple TV!':'Failed';}</script></body></html>
-        """
     }
 
     private static func cinemaSampleCatalog() -> [MediaItem] {

@@ -2,6 +2,7 @@ package welcome
 
 import (
 	"context"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/ui/streaminfo"
@@ -21,6 +22,8 @@ type smartSourceProvider interface {
 }
 
 type versionNetworkInfo struct {
+	size    vfs.StreamSize
+	at      time.Time
 	pending bool
 	sample  vfs.StreamNetworkSample
 }
@@ -66,7 +69,14 @@ func (s *versionSizes) smartInfo(id string) *ui.Signal[*smartSourceInfo] {
 	return s.smart[id]
 }
 
+func (v MediaVersion) CanProbeStream() bool {
+	return v.PlayURL != "" && !v.IsLocalCopy && v.SourceKind == SourcePlugin
+}
+
 func (s *versionSizes) loadSmartSource(w *WelcomeWindow, version MediaVersion, provider smartSourceProvider) {
+	if !version.CanProbeStream() {
+		return
+	}
 	w.poster.postIfBound(func() {
 		info := s.smartInfo(version.ID)
 		if s.ctx.Err() != nil || info.Peek() != nil {
@@ -83,20 +93,13 @@ func (s *versionSizes) loadSmartSource(w *WelcomeWindow, version MediaVersion, p
 	})
 }
 
-func (s *versionSizes) load(w *WelcomeWindow, det *MediaDetail) {
-	if !det.Live {
-		s.loadVersions(w, det.Versions, "")
-	}
-}
-
 func (s *versionSizes) loadVersions(w *WelcomeWindow, versions []MediaVersion, smartID string) {
 	details, _ := w.deps.Library.(versionDetailProvider)
 	provider, _ := w.deps.Library.(versionSizeProvider)
 	if (details == nil || smartID == "") && provider == nil {
 		return
 	}
-	// The popup is being constructed. Publish progress only after the current
-	// render, when both the menu column and the detail footer are mounted.
+	// The selector may still be rendering when background loading begins.
 	w.poster.postIfBound(func() {
 		if s.ctx.Err() != nil {
 			return
@@ -116,36 +119,86 @@ func (s *versionSizes) loadVersions(w *WelcomeWindow, versions []MediaVersion, s
 func (s *versionSizes) probe(w *WelcomeWindow, versions []MediaVersion, smartID string,
 	probe func(context.Context, []MediaVersion, func(string, vfs.StreamSize, vfs.StreamNetworkSample)),
 ) {
+	// Discovery can append several groups of sites while the first probes
+	// are running. Add only new rows. Expiry still renews the comparison
+	// together, so old scores cannot outrank a new batch.
+	refresh := false
+	if smartID != "" {
+		for _, v := range versions {
+			if v.ID == "" || v.ID == smartID || !v.CanProbeStream() {
+				continue
+			}
+			info := s.networkInfo(v.ID).Peek()
+			if info != nil && !info.pending && time.Since(info.at) >= vfs.MenuSampleLifetime {
+				refresh = true
+				break
+			}
+		}
+	}
+	// Keep successful values visible during revalidation. An older comparison
+	// finishing after a catalog refresh must not overwrite its replacement.
+	started := make(map[string]*versionNetworkInfo)
 	var pending []MediaVersion
 	for _, v := range versions {
-		if v.ID == "" || v.PlayURL == "" || v.IsLocalCopy || v.SourceKind != SourcePlugin {
+		if v.ID == "" || !v.CanProbeStream() {
 			continue
 		}
 		label := s.label(v.ID)
-		sizePending := v.Size <= 0 && (label.Peek() == "" || label.Peek() == "—")
-		networkPending := smartID != "" && v.ID != smartID && s.networkInfo(v.ID).Peek() == nil
-		if sizePending || networkPending {
+		sizePending := v.Size <= 0 && (label.Peek() == "" || label.Peek() == "—" && smartID == "")
+		measure := smartID != "" && v.ID != smartID && (refresh || s.networkInfo(v.ID).Peek() == nil)
+		if measure || sizePending || refresh {
 			pending = append(pending, v)
 		}
 		if sizePending {
 			label.Set("…")
 		}
-		if networkPending {
-			s.networkInfo(v.ID).Set(&versionNetworkInfo{pending: true})
+		if measure {
+			row := s.networkInfo(v.ID)
+			info := &versionNetworkInfo{pending: true}
+			if prev := row.Peek(); prev != nil {
+				info.sample, info.size = prev.sample, prev.size
+			}
+			started[v.ID] = info
+			row.Set(info)
 		}
 	}
 	if len(pending) == 0 {
 		return
 	}
+	// A newly discovered edition cannot compete with the playing edition.
+	// New sites for this very file still need the automatic resolver to
+	// validate their language and group before they may be recommended.
+	manualOnly := false
+	if smartID != "" && versions[0].CanProbeStream() && pending[0].ID != smartID {
+		auto := versions[0]
+		manualOnly = true
+		for _, v := range pending {
+			if v.SourceID == auto.SourceID && v.Path == auto.Path {
+				pending = append([]MediaVersion{auto}, pending...)
+				manualOnly = false
+				break
+			}
+		}
+	}
 	probe(s.ctx, pending, func(id string, result vfs.StreamSize, network vfs.StreamNetworkSample) {
 		if s.ctx.Err() != nil {
 			return
 		}
+		if manualOnly {
+			network.ManualOnly = true
+		}
 		w.poster.postIfBound(func() {
 			if s.ctx.Err() == nil {
+				if info := started[id]; info != nil && s.networkInfo(id).Peek() != info {
+					return
+				}
 				s.label(id).Set(streaminfo.Size(result))
 				if smartID != "" && id != smartID {
-					s.networkInfo(id).Set(&versionNetworkInfo{sample: network})
+					at := network.MeasuredAt
+					if at.IsZero() {
+						at = time.Now()
+					}
+					s.networkInfo(id).Set(&versionNetworkInfo{size: result, sample: network, at: at})
 				}
 			}
 		})

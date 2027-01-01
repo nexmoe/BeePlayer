@@ -84,7 +84,7 @@ type MatchResult struct {
 
 type AutoFileMatcher struct {
 	// SearchPaths are relative to the media folder or absolute. A trailing
-	// wildcard searches the immediate subfolders. Nil uses IINA's "./*".
+	// wildcard searches the immediate subfolders. Nil uses "./*".
 	SearchPaths        []string
 	PreferredLanguages []string
 	PriorityStrings    []string

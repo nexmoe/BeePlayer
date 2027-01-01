@@ -297,10 +297,7 @@ func (ps *pluginPrefStore) matchingSubsLocked(pluginID, key string) []func() {
 
 func bindPluginPref[T comparable](w *SettingsWindow, rc *renderCtx, plug *plugin.ManagedPlugin, key string, read func() T, raw func(T) any) *ui.Signal[T] {
 	sig := ui.NewSignal(read())
-	saveError := ui.NewSignal("")
-	ui.Show(func() bool { return saveError.Get() != "" }, func() {
-		renderPluginBanner(rc, saveError, true, func() { saveError.Set("") })
-	})
+	toastID := "settings.plugin.pref:" + plug.Manifest.Identifier + ":" + key
 	dispatch := uiDispatcher()
 	unsub := w.pluginPrefs.Subscribe(plug.Manifest.Identifier, key, func() {
 		dispatch(func() { sig.Set(read()) })
@@ -318,17 +315,21 @@ func bindPluginPref[T comparable](w *SettingsWindow, rc *renderCtx, plug *plugin
 			value = raw(v)
 		}
 		if err := w.savePluginSetting(plug, key, value); err != nil {
-			saveError.Set(settingsText("Could not save plugin settings. ", "无法保存插件设置。") + err.Error())
+			w.showToast(studio.ToastOptions{
+				ID:    toastID,
+				Tone:  studio.ToastError,
+				Title: settingsText("Could not save plugin settings. ", "无法保存插件设置。") + err.Error(),
+			})
 			sig.Set(previous)
 			return
 		}
-		saveError.Set("")
+		w.dismissToast(toastID)
 	})
 	return sig
 }
 
 // ---------------------------------------------------------------------------
-// IINA preferencesPage & helpPage Embedded WebViewSurfaceHost Sheet
+// Embedded plugin preferences and help
 // ---------------------------------------------------------------------------
 
 func (w *SettingsWindow) effectiveThemeSnapshot(sysDark bool, loc string) pluginui.ThemeSnapshot {
@@ -353,7 +354,7 @@ func (ps *PluginPageState) openPluginHelpPage(c *ui.Context, plug *plugin.Manage
 	}
 	if u, err := url.Parse(raw); err == nil && u.Scheme != "" {
 		if (u.Scheme != "http" && u.Scheme != "https") || !ui.SafeToOpen(raw) {
-			ps.errorMsg.Set(settingsText("Blocked unsafe plugin help URL.", "已拦截不安全的插件帮助链接。"))
+			ps.notifyError(settingsText("Blocked unsafe plugin help URL.", "已拦截不安全的插件帮助链接。"))
 			return
 		}
 		if c != nil {
@@ -510,6 +511,7 @@ func (ps *PluginPageState) closePluginPageSheet() {
 }
 
 func (w *SettingsWindow) renderPluginModals(colors func() kubaiColors) {
+	w.renderPluginDialog(colors)
 	w.renderPluginPageSheetDialog(colors)
 	w.renderPermissionDiffDialog(colors)
 }
@@ -530,9 +532,7 @@ func (w *SettingsWindow) renderPluginPageSheetDialog(colors func() kubaiColors) 
 		OnClose:    func() { ps.closePluginPageSheet() },
 		Width:      660,
 		Body: func() {
-			ui.Show(func() bool { return ps.pageSheetErr.Get() != "" }, func() {
-				renderPluginBanner(&renderCtx{colors: colors}, ps.pageSheetErr, true, func() { ps.pageSheetErr.Set("") })
-			})
+			studio.DialogErrorBanner(ps.pageSheetErr.Get, studioColors, "")
 
 			ui.Dynamic(func() {
 				if wv := ps.pageSheetWebView.Get(); wv != nil {
@@ -651,206 +651,235 @@ func (w *SettingsWindow) renderPermissionDiffDialog(colors func() kubaiColors) {
 	})
 }
 
-func (w *SettingsWindow) renderUISlotsOverridesView(rc *renderCtx) {
-	ui.Column().Style(s.Width(s.Fill), s.Gap(22)).Children(func() {
-		// 1. Protected Chrome Info Card
-		ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
-			ui.Box().Style(s.Width(s.Fill), pluginSectionHeaderPad(rc)).Children(func() {
-				renderPluginSectionHeading(rc, settingsText("Protected Chrome", "受保护界面区域 (Protected Chrome)"))
-			})
+func (w *SettingsWindow) renderPluginDeveloperAndSlotsSection(rc *renderCtx) {
+	devItem := SwitchRow(
+		w.deps.Config,
+		config.KeyPluginDeveloperMode,
+		i18n.T("settings.plugin.developerMode"),
+		i18n.T("settings.plugin.developerModeDesc"),
+		"MCP", "Agent", "IPC", "dev",
+	)
 
-			renderPluginCardContainer(rc, "Protected Chrome Card", func() {
-				ui.Column().Style(s.Width(s.Fill), s.Padding(16, 18), s.Gap(12)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(settingsSectionTitleGap)).Children(func() {
+		ui.Box().Style(s.Width(s.Fill), pluginSectionHeaderPad(rc)).Children(func() {
+			renderPluginSectionHeading(rc, settingsText("Developer & System", "开发者与系统"))
+		})
+
+		renderPluginCardContainer(rc, "Developer & System Card", func() {
+			ui.Column().Style(s.Width(s.Fill)).Children(func() {
+				// Row 1: Developer Mode switch
+				ui.Box().Role(ui.RoleNone).Label("Developer Mode Card").Style(s.Width(s.Fill)).Children(func() {
+					cardRC := *rc
+					cardRC.iconColumn = false
+					devItem.Render(&cardRC)
+				})
+
+				ui.Box().Style(s.Width(s.Fill), s.Padding(0, 16)).Children(func() {
+					ui.Divider().Role(ui.RoleNone).Style(s.Dynamic(func() s.Attr {
+						return s.Background(pluginHairlineBg(rc))
+					}))
+				})
+
+				// Row 2: Modified & Conflicting UI Slots
+				ui.Column().Role(ui.RoleNone).Label("UI Slots Overrides Card").Style(s.Width(s.Fill), s.Padding(14, 16), s.Gap(10)).Children(func() {
+					ui.Text(settingsText("Modified & Conflicting UI Slots", "已修改与冲突的 UI 槽位")).Style(
+						s.FontSize(13),
+						s.FontWeight(s.Semibold),
+						s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textPrimary) }),
+					)
+					w.renderUISlotsOverridesBody(rc)
+				})
+
+				ui.Box().Style(s.Width(s.Fill), s.Padding(0, 16)).Children(func() {
+					ui.Divider().Role(ui.RoleNone).Style(s.Dynamic(func() s.Attr {
+						return s.Background(pluginHairlineBg(rc))
+					}))
+				})
+
+				// Row 3: Protected Chrome summary
+				ui.Column().Role(ui.RoleNone).Label("Protected Chrome Card").Style(s.Width(s.Fill), s.Padding(14, 16), s.Gap(8)).Children(func() {
+					ui.Text(settingsText("Protected Chrome", "受保护界面区域")).Style(
+						s.FontSize(13),
+						s.FontWeight(s.Semibold),
+						s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textPrimary) }),
+					)
 					ui.Text(settingsText(
 						"These system UI anchors and pages are permanently protected and cannot be hidden, reordered, or replaced by any plugin.",
 						"以下系统核心界面受永久保护，任何插件均无法隐藏、重排或替换。",
 					)).Style(
-						s.FontSize(12.5),
-						s.LineHeight(1.48),
-						s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
+						s.FontSize(12),
+						s.LineHeight(1.45),
+						s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textMuted) }),
 					)
-					ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Wrap(true)).Children(func() {
 						for _, slotID := range []string{
 							pluginui.SlotProtectedWindowControls,
 							pluginui.SlotProtectedSettingsPlugin,
 							pluginui.SlotProtectedPermissionDialog,
 							pluginui.SlotProtectedPluginDevTool,
 						} {
-							ui.Badge(slotID + " · " + settingsText("Protected", "受保护")).
-								Label("Protected Chrome " + slotID).
-								Style(kubaiCompactBadgeStyle(rc.sc, "brand"))
+							ui.Badge(slotID+" · "+settingsText("Protected", "受保护")).
+								Label("Protected Chrome "+slotID).
+								Style(kubaiCompactBadgeStyle(rc.sc, ""), s.Height(20), s.FontSize(10.5))
 						}
 					})
 				})
 			})
 		})
+	})
+}
 
-		// 2. Modified & Conflicting Slots Card
-		ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
-			ui.Box().Style(s.Width(s.Fill), pluginSectionHeaderPad(rc)).Children(func() {
-				renderPluginSectionHeading(rc, settingsText("Modified & Conflicting UI Slots", "已修改与冲突的 UI 槽位"))
-			})
+func (w *SettingsWindow) renderUISlotsOverridesBody(rc *renderCtx) {
+	ui.Dynamic(func() {
+		if w.slotsRev != nil {
+			_ = w.slotsRev.Get()
+		}
+		if w.deps.PluginSlots == nil {
+			ui.Text(settingsText("UI slot registry is unavailable.", "UI 槽位注册表不可用。")).Style(
+				s.FontSize(12),
+				s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textMuted) }),
+			)
+			return
+		}
 
-			renderPluginCardContainer(rc, "UI Slots Overrides Card", func() {
-				ui.Dynamic(func() {
-					if w.slotsRev != nil {
-						_ = w.slotsRev.Get()
-					}
-					if w.deps.PluginSlots == nil {
-						ui.Box().Style(s.Width(s.Fill), s.Padding(18)).Children(func() {
-							ui.Text(settingsText("UI slot registry is unavailable.", "UI 槽位注册表不可用。")).Style(
-								s.FontSize(12.5),
-								s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
+		snap := w.deps.PluginSlots.Snapshot()
+		mutsBySlot := make(map[string][]pluginui.SlotMutation)
+		slotIDSet := make(map[string]bool)
+		for _, m := range snap.Mutations {
+			mutsBySlot[m.SlotID] = append(mutsBySlot[m.SlotID], m)
+			slotIDSet[m.SlotID] = true
+		}
+		for sid := range snap.Overrides {
+			slotIDSet[sid] = true
+		}
+		for sid := range snap.Conflicts {
+			slotIDSet[sid] = true
+		}
+		slotIDs := make([]string, 0, len(slotIDSet))
+		for sid := range slotIDSet {
+			slotIDs = append(slotIDs, sid)
+		}
+		slices.Sort(slotIDs)
+
+		if len(slotIDs) == 0 {
+			ui.Text(settingsText(
+				"No UI slots have been modified or overridden by plugins yet.",
+				"当前尚无插件修改或覆盖任何 UI 槽位。",
+			)).Style(
+				s.FontSize(12),
+				s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textMuted) }),
+			)
+			return
+		}
+
+		for i, sid := range slotIDs {
+			slotID := sid
+			if i > 0 {
+				ui.Divider().Role(ui.RoleNone).Style(s.Width(s.Fill), s.Dynamic(func() s.Attr {
+					return s.Background(pluginHairlineBg(rc))
+				}))
+			}
+			muts := mutsBySlot[slotID]
+			spec, _ := pluginui.LookupSlotSpec(slotID)
+			conflict, hasConflict := snap.Conflicts[slotID]
+			overrideWinner, hasOverride := snap.Overrides[slotID]
+
+			var replaceContenders []string
+			for _, m := range muts {
+				if m.Kind == pluginui.MutationReplace && !slices.Contains(replaceContenders, m.PluginID) {
+					replaceContenders = append(replaceContenders, m.PluginID)
+				}
+			}
+			isExclusive := spec.Exclusive || len(replaceContenders) > 0 || hasConflict || hasOverride
+
+			activeWinner := ""
+			if hasOverride {
+				activeWinner = overrideWinner
+				if activeWinner == "" {
+					activeWinner = "builtin"
+				}
+			} else if hasConflict {
+				activeWinner = conflict.WinnerPluginID
+			} else if len(replaceContenders) > 0 {
+				activeWinner = replaceContenders[0]
+			}
+
+			ui.Column().
+				Label("Slot Row "+slotID).
+				Style(s.Width(s.Fill), s.Padding(4, 0), s.Gap(8)).
+				Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.Wrap(true)).Children(func() {
+						ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
+							ui.Text(slotID).Style(
+								s.FontSize(13),
+								s.FontWeight(s.Semibold),
+								s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textPrimary) }),
 							)
+							if spec.Window != "" {
+								ui.Badge(spec.Window).Style(kubaiCompactBadgeStyle(rc.sc, ""))
+							}
+							if hasConflict && len(conflict.Contenders) > 1 {
+								ui.Badge(settingsText("Conflict", "冲突")).Style(kubaiCompactBadgeStyle(rc.sc, "warning"))
+							}
+							if hasOverride {
+								ui.Badge(settingsText("Overridden", "已手动指定")).Style(kubaiCompactBadgeStyle(rc.sc, "brand"))
+							}
 						})
-						return
-					}
 
-					snap := w.deps.PluginSlots.Snapshot()
-					mutsBySlot := make(map[string][]pluginui.SlotMutation)
-					slotIDSet := make(map[string]bool)
-					for _, m := range snap.Mutations {
-						mutsBySlot[m.SlotID] = append(mutsBySlot[m.SlotID], m)
-						slotIDSet[m.SlotID] = true
-					}
-					for sid := range snap.Overrides {
-						slotIDSet[sid] = true
-					}
-					for sid := range snap.Conflicts {
-						slotIDSet[sid] = true
-					}
-					slotIDs := make([]string, 0, len(slotIDSet))
-					for sid := range slotIDSet {
-						slotIDs = append(slotIDs, sid)
-					}
-					slices.Sort(slotIDs)
-
-					if len(slotIDs) == 0 {
-						ui.Box().Style(s.Width(s.Fill), s.Padding(18)).Children(func() {
-							ui.Text(settingsText(
-								"No UI slots have been modified or overridden by plugins yet.",
-								"当前尚无插件修改或覆盖任何 UI 槽位。",
-							)).Style(
-								s.FontSize(12.5),
-								s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
-							)
-						})
-						return
-					}
-
-					for i, sid := range slotIDs {
-						slotID := sid
-						if i > 0 {
-							ui.Box().Style(s.Width(s.Fill), s.Padding(0, 18)).Children(func() {
-								ui.Divider().Role(ui.RoleNone).Style(s.Dynamic(func() s.Attr {
-									return s.Background(pluginHairlineBg(rc))
-								}))
-							})
+						if isExclusive {
+							ui.Button(settingsText("Restore Default", "恢复默认")).
+								Label(settingsText("Restore Default "+slotID, "恢复默认 "+slotID)).
+								Style(kubaiCompactSecondaryBtnStyle(rc.sc)).
+								Disabled(func() bool { return !hasOverride }).
+								OnClick(func() {
+									w.deps.PluginSlots.ResetSlotOverride(slotID)
+								})
 						}
-						muts := mutsBySlot[slotID]
-						spec, _ := pluginui.LookupSlotSpec(slotID)
-						conflict, hasConflict := snap.Conflicts[slotID]
-						overrideWinner, hasOverride := snap.Overrides[slotID]
+					})
 
-						var replaceContenders []string
+					// Registered mutations summary
+					ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Wrap(true)).Children(func() {
 						for _, m := range muts {
-							if m.Kind == pluginui.MutationReplace && !slices.Contains(replaceContenders, m.PluginID) {
-								replaceContenders = append(replaceContenders, m.PluginID)
-							}
+							ui.Badge(fmt.Sprintf("%s · %s (%s)", m.PluginID, m.Kind, m.ID)).
+								Style(kubaiCompactBadgeStyle(rc.sc, ""))
 						}
-						isExclusive := spec.Exclusive || len(replaceContenders) > 0 || hasConflict || hasOverride
+					})
 
-						activeWinner := ""
-						if hasOverride {
-							activeWinner = overrideWinner
-							if activeWinner == "" {
-								activeWinner = "builtin"
-							}
-						} else if hasConflict {
-							activeWinner = conflict.WinnerPluginID
-						} else if len(replaceContenders) > 0 {
-							activeWinner = replaceContenders[0]
-						}
+					// Exclusive replace winner switcher
+					if isExclusive {
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
+							ui.Text(settingsText("Active Winner:", "当前生效:")).Style(
+								s.FontSize(12),
+								s.FontWeight(s.Medium),
+								s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
+							)
+							ui.Badge(activeWinner).
+								Label("Active Winner " + slotID).
+								Style(kubaiCompactBadgeStyle(rc.sc, "positive"))
 
-						ui.Column().
-							Label("Slot Row "+slotID).
-							Style(s.Width(s.Fill), s.Padding(16, 18), s.Gap(10)).
-							Children(func() {
-								ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.Wrap(true)).Children(func() {
-									ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
-										ui.Text(slotID).Style(
-											s.FontSize(13.5),
-											s.FontWeight(s.Semibold),
-											s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textPrimary) }),
-										)
-										if spec.Window != "" {
-											ui.Badge(spec.Window).Style(kubaiCompactBadgeStyle(rc.sc, ""))
-										}
-										if hasConflict && len(conflict.Contenders) > 1 {
-											ui.Badge(settingsText("Conflict", "冲突")).Style(kubaiCompactBadgeStyle(rc.sc, "warning"))
-										}
-										if hasOverride {
-											ui.Badge(settingsText("Overridden", "已手动指定")).Style(kubaiCompactBadgeStyle(rc.sc, "brand"))
-										}
-									})
-
-									if isExclusive {
-										ui.Button(settingsText("Restore Default", "恢复默认")).
-											Label(settingsText("Restore Default "+slotID, "恢复默认 "+slotID)).
-											Style(kubaiCompactSecondaryBtnStyle(rc.sc)).
-											Disabled(func() bool { return !hasOverride }).
-											OnClick(func() {
-												w.deps.PluginSlots.ResetSlotOverride(slotID)
-											})
-									}
-								})
-
-								// Registered mutations summary
-								ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Wrap(true)).Children(func() {
-									for _, m := range muts {
-										ui.Badge(fmt.Sprintf("%s · %s (%s)", m.PluginID, m.Kind, m.ID)).
-											Style(kubaiCompactBadgeStyle(rc.sc, ""))
-									}
-								})
-
-								// Exclusive replace winner switcher
-								if isExclusive {
-									ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
-										ui.Text(settingsText("Active Winner:", "当前生效:")).Style(
-											s.FontSize(12),
-											s.FontWeight(s.Medium),
-											s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
-										)
-										ui.Badge(activeWinner).
-											Label("Active Winner " + slotID).
-											Style(kubaiCompactBadgeStyle(rc.sc, "positive"))
-
-										choices := append([]string{"builtin"}, replaceContenders...)
-										for _, ch := range choices {
-											candidate := ch
-											btnText := candidate
-											if candidate == "builtin" {
-												btnText = settingsText("BeePlayer Built-in", "BeePlayer 原生")
-											}
-											isSelected := activeWinner == candidate
-											btn := ui.Button(btnText).
-												Label(fmt.Sprintf("Select Winner %s %s", slotID, candidate)).
-												OnClick(func() {
-													w.deps.PluginSlots.SetUserReplaceWinner(slotID, candidate)
-												})
-											if isSelected {
-												btn.Style(kubaiCompactPrimaryBtnStyle(rc.sc))
-											} else {
-												btn.Style(kubaiCompactSecondaryBtnStyle(rc.sc))
-											}
-										}
-									})
+							choices := append([]string{"builtin"}, replaceContenders...)
+							for _, ch := range choices {
+								candidate := ch
+								btnText := candidate
+								if candidate == "builtin" {
+									btnText = settingsText("BeePlayer Built-in", "BeePlayer 原生")
 								}
-							})
+								isSelected := activeWinner == candidate
+								btn := ui.Button(btnText).
+									Label(fmt.Sprintf("Select Winner %s %s", slotID, candidate)).
+									OnClick(func() {
+										w.deps.PluginSlots.SetUserReplaceWinner(slotID, candidate)
+									})
+								if isSelected {
+									btn.Style(kubaiCompactPrimaryBtnStyle(rc.sc))
+								} else {
+									btn.Style(kubaiCompactSecondaryBtnStyle(rc.sc))
+								}
+							}
+						})
 					}
 				})
-			})
-		})
+		}
 	})
 }
 
@@ -1149,6 +1178,35 @@ func (w *SettingsWindow) compileSchemaItem(plug *plugin.ManagedPlugin, pageID st
 			})
 		}
 
+	case "collection-list":
+		it.Render = func(rc *renderCtx) { w.renderPluginCollectionList(rc, plug, item, loc) }
+
+	case "textarea":
+		defStr, _ := item.Default.(string)
+		it.Render = func(rc *renderCtx) {
+			saved := bindPluginPref(w, rc, plug, item.Key, func() string {
+				v, _ := w.pluginPrefs.Get(plug, item.Key, defStr).(string)
+				return v
+			}, nil)
+			draft := ui.NewSignal(saved.Peek())
+			ui.Watch(saved.Get, func(value, _ string) { draft.Set(value) })
+			renderRowShell(rc, it.Icon, title, item.Description, prefKey, func() {
+				ui.Column().Style(s.MinWidth(0), s.Gap(8), s.Dynamic(func() s.Attr {
+					if rc.isCompact() {
+						return s.Width(s.Fill)
+					}
+					return s.Width(340)
+				})).Children(func() {
+					ui.TextArea(draft).Label(title).Style(kubaiInputStyle(rc.sc), s.Width(s.Fill), s.Height(180))
+					ui.Button(settingsTextFor(loc, "Save", "保存")).
+						Label(settingsTextFor(loc, "Save "+title, "保存 "+title)).
+						Style(kubaiCompactPrimaryBtnStyle(rc.sc)).
+						Disabled(func() bool { return draft.Get() == saved.Get() }).
+						OnClick(func() { saved.Set(draft.Peek()) })
+				})
+			})
+		}
+
 	case "secret":
 		secretKey := "plugin:" + plug.Manifest.Identifier + ":" + item.Key
 		it.Render = func(rc *renderCtx) {
@@ -1235,6 +1293,10 @@ func (w *SettingsWindow) compileSchemaItem(plug *plugin.ManagedPlugin, pageID st
 		}
 
 	case "button":
+		if tool := w.deps.PluginTools[plug.Manifest.Identifier]; tool != nil && item.Action == "manageExecutable" {
+			it.Render = func(rc *renderCtx) { w.renderPluginExecutable(rc, plug, tool, loc, item) }
+			break
+		}
 		btnLabel := item.Placeholder
 		if btnLabel == "" {
 			btnLabel = title

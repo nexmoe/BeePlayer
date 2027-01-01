@@ -6,7 +6,9 @@ Use UTF-8 JSON. Supply name, dotted identifier, version, author.name and a bundl
 
 In v2, entry runs globally if globalEntry is absent. Declare globalEntry for shared providers when entry needs a player. Explicit activationEvents override inference. Use onStartup, onPlayerOpen, onWelcomeOpen, onSettingsOpen, onRoute:/discover/*, onCommand:refresh or onSlot:main.osc.right. Static navigation is visible before activation. Declare each HTTP host in allowedDomains and request network-request.
 
-Localize display strings with $t:key and declare i18n.defaultLocale and i18n.dir in Info.json. Put flat key/value JSON catalogs such as en.json and zh-Hans.json in that directory. Manifest display labels, settings titles, and source fields can use the same keys. Scripts can call beeplayer.i18n.t(key) and beeplayer.i18n.getLocale(). Listen to localeChanged to refresh mounted UI. Keep IDs and option values stable across translations.
+Localize display strings with $t:key and declare i18n.defaultLocale and i18n.dir in Info.json. Put flat key/value JSON catalogs such as en.json and zh-Hans.json in that directory. Manifest display labels, settings titles, and source fields can use the same keys. Scripts can call beeplayer.i18n.t(key) and beeplayer.i18n.getLocale(). Listen to localeChanged to refresh mounted UI. Keep IDs and option values stable across translations. Localized README files can be placed at the plugin root (e.g. README.md, README.zh-Hans.md, README.ja.md, README.ko.md) or inside i18n.dir (e.g. locales/README.zh-Hans.md).
+
+Set icon to a bundle-relative PNG or JPEG, for example assets/icon.png. The app uses it in installed plugins and source cards. The bundled store reads the same Info.json field directly from the package. External catalogs can project the plugin icon by setting icon to a PNG or JPEG data URI. Icons may be at most 512 KiB and 1024 pixels in either dimension.
 
 Set contributes.welcomeNav[].route to a local route and surface.mode to sdui or webview. Supply a local HTML entry for webview. Use a stable contribution id and a before:builtin:… or after:builtin:… anchor. Keep settings keys unique across sections. Store tokens through beeplayer.secrets.
 
@@ -78,8 +80,30 @@ interface SettingsPage {
   id: string;
   title: string;
 }
+interface CollectionListPreset {
+  collection?: string;
+  default?: boolean;
+  id?: string;
+  label?: string;
+  presentation?: string;
+}
+interface CollectionListConfig {
+  addLabel?: string;
+  allowCustom?: boolean;
+  customLabel?: string;
+  idPattern?: string;
+  linkError?: string;
+  linkPattern?: string;
+  linkPlaceholder?: string;
+  maxItems?: number;
+  namePlaceholder?: string;
+  presentations?: string[];
+  presets?: CollectionListPreset[];
+  presetsKey?: string;
+}
 interface SettingsItem {
   action?: string;
+  collectionList?: CollectionListConfig;
   default?: unknown;
   description?: string;
   key?: string;
@@ -90,7 +114,7 @@ interface SettingsItem {
   placeholder?: string;
   step?: number;
   title?: string;
-  type: "toggle" | "select" | "input" | "secret" | "path" | "button" | "color" | "number" | "slider";
+  type: "toggle" | "select" | "input" | "textarea" | "secret" | "path" | "button" | "color" | "number" | "slider" | "collection-list";
 }
 interface SettingsSection {
   id: string;
@@ -106,6 +130,7 @@ interface Manifest {
   allowedDomains?: string[];
   author: Author;
   beeplayerApiVersion: 1 | 2;
+  category?: string;
   contributes?: Contributes;
   dependencies?: Record<string, string>;
   description?: string;
@@ -115,6 +140,7 @@ interface Manifest {
   globalEntry?: string;
   helpPage?: string;
   i18n?: I18n;
+  icon?: string;
   identifier: string;
   minBeePlayerVersion?: string;
   name: string;

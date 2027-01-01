@@ -47,19 +47,20 @@ func TestStorageDesktop(t *testing.T) {
 	mygo.RunOnMain(func() { a.initializeWindows("test", "test") })
 
 	t.Run("welcome ignores old launch preferences", func(t *testing.T) {
-		for _, oldAction := range []config.ActionAfterLaunch{
-			config.ActionAfterLaunchWelcomeWindow,
-			config.ActionAfterLaunchOpenPanel,
-			config.ActionAfterLaunchNone,
-		} {
+		const oldKey config.Key = "actionAfterLaunch"
+		if _, ok := config.LookupKeyMeta(oldKey); ok {
+			t.Fatalf("retired launch preference %q is still registered", oldKey)
+		}
+		// Older preferences saved 0 for Welcome, 1 for the file dialog, and 2 for no action.
+		for _, oldAction := range []int{0, 1, 2} {
 			apptest.Reset()
-			setStoragePreference(t, a.Config, config.KeyActionAfterLaunch, oldAction)
+			setStoragePreference(t, a.Config, oldKey, oldAction)
 			mygo.RunOnMain(a.activate)
 			if wins := apptest.Windows(); len(wins) != 1 || wins[0].Title() != i18n.T("welcome.windowTitle") || !wins[0].IsVisible() {
-				t.Fatalf("stored launch action %s did not show the Welcome Window: %v", oldAction, wins)
+				t.Fatalf("stored launch action %d did not show the Welcome Window: %v", oldAction, wins)
 			}
 			if dialogs := apptest.Dialogs(); len(dialogs) != 0 {
-				t.Fatalf("stored launch action %s opened a dialog: %v", oldAction, dialogs)
+				t.Fatalf("stored launch action %d opened a dialog: %v", oldAction, dialogs)
 			}
 			mygo.RunOnMain(a.WelcomeWindow.Close)
 		}

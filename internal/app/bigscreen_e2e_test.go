@@ -3,15 +3,9 @@ package app
 import (
 	"bytes"
 	"context"
-	"encoding/json"
-	"io"
-	"net/http"
-	"net/http/httptest"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -20,12 +14,10 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/gamepad"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
-	"github.com/nexmoe/BeePlayer/internal/logger"
 	"github.com/nexmoe/BeePlayer/internal/mobilebridge"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/player"
-	"github.com/nexmoe/BeePlayer/internal/tvcontrol"
 	"github.com/nexmoe/BeePlayer/internal/ui/welcome"
 )
 
@@ -397,133 +389,6 @@ func TestBigScreenPlayback(t *testing.T) {
 		wantPaused(true)
 		if expire != nil || a.bigScreen.stopInput != nil {
 			t.Fatal("TV controls or timer survived exit")
-		}
-	})
-}
-
-func TestBigScreenPairing(t *testing.T) {
-	t.Run("user adds sources from the phone without persisting credentials in library settings", func(t *testing.T) {
-		// Given local provider endpoints and a fresh library.
-		a := newV2App(t, t.TempDir())
-		const secret = "phone-credential"
-		mux := http.NewServeMux()
-		mux.HandleFunc("POST /Users/AuthenticateByName", func(w http.ResponseWriter, r *http.Request) {
-			var login struct{ Username, Pw string }
-			if json.NewDecoder(r.Body).Decode(&login) != nil || login.Username != "viewer" || login.Pw != "sign-in" {
-				http.Error(w, "invalid credentials", http.StatusUnauthorized)
-				return
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"User": map[string]string{"Id": "viewer-id"}, "AccessToken": secret})
-		})
-		server := httptest.NewServer(mux)
-		defer server.Close()
-		for _, protocol := range []tvcontrol.SourceProtocol{tvcontrol.SourceSMB, tvcontrol.SourceS3, tvcontrol.SourceWebDAV, tvcontrol.SourcePlex, tvcontrol.SourceEmby, tvcontrol.SourceJellyfin} {
-			src := tvcontrol.MediaSource{Protocol: protocol, URL: server.URL, Username: "viewer", Password: secret, Token: secret, Region: "us-east-1", Bucket: "movies"}
-			switch protocol {
-			case tvcontrol.SourceSMB:
-				src.URL = "smb://127.0.0.1:1/movies/episodes"
-			case tvcontrol.SourceJellyfin:
-				src.Token, src.Password = "", "sign-in"
-			}
-			// When submitting the phone form to the app.
-			checkPluginE2E(t, a.lanPairCallbacks().AddSource(t.Context(), src))
-		}
-		// Then all six sources are registered, with their secrets stored separately.
-		rows, err := a.LibraryDB.ListSources(t.Context())
-		checkPluginE2E(t, err)
-		got := map[string]bool{}
-		for _, row := range rows {
-			if row.Name != "127.0.0.1" {
-				continue
-			}
-			if strings.Contains(row.ConfigJSON, secret) || row.SecretRef == "" {
-				t.Fatalf("unprotected %s credentials", row.Kind)
-			}
-			data, err := a.Secrets.Get(row.SecretRef)
-			if err != nil || !bytes.Contains(data, []byte(secret)) {
-				t.Fatalf("missing %s credential", row.Kind)
-			}
-			if row.Kind == "smb" {
-				cfg, err := sourceSettings(row)
-				if err != nil || cfg.Share != "movies" || cfg.ExportPath != "episodes" || cfg.Port != "1" {
-					t.Fatalf("lost SMB share or path: %+v, %v", cfg, err)
-				}
-			}
-			got[row.Kind] = true
-		}
-		if len(got) != 6 {
-			t.Fatalf("registered protocols: %v", got)
-		}
-	})
-	t.Run("user cannot open local files or store credentials in a source URL via pairing", func(t *testing.T) {
-		// Given a phone paired with an idle player.
-		a := newV2App(t, t.TempDir())
-		cb := a.lanPairCallbacks()
-		// When a link is local or asks the desktop to handle a deep link.
-		for _, raw := range []string{"file:///tmp/movie.mkv", "beeplayer://open?url=file:///tmp/movie", "missing-host"} {
-			if err := cb.Cast(t.Context(), raw); err == nil {
-				t.Fatalf("accepted %s", raw)
-			}
-		}
-		// Then no player opens and credentials cannot enter the source URL.
-		err := cb.AddSource(t.Context(), tvcontrol.MediaSource{Protocol: tvcontrol.SourceWebDAV, URL: "https://viewer:pass@example.org/dav"})
-		if err == nil || a.Players.Active() != nil {
-			t.Fatal("invalid pairing request reached a player or the library")
-		}
-	})
-	t.Run("user casts audio and downloads redacted diagnostics through the QR session", func(t *testing.T) {
-		// Given a paired phone, a local audio stream and the real libmpv backend.
-		a := newV2App(t, t.TempDir())
-		configureV2Player(t, a)
-		log := logger.Default()
-		defer log.SetEnabled(log.Enabled())
-		defer log.SetLevel(log.Level())
-		checkPluginE2E(t, a.Config.Set(config.KeyEnableLogging, true))
-		checkPluginE2E(t, a.Config.Set(config.KeyLogLevel, int(logger.LevelWarning)))
-		a.initializeHistoryWindows("test")
-		w := a.WelcomeWindow
-		info, err := w.OpenLANPairModal()
-		defer w.CloseLANPairModal()
-		if err != nil {
-			t.Skipf("LAN unavailable: %v", err)
-		}
-		u, err := url.Parse(info.URL)
-		checkPluginE2E(t, err)
-		u.Host = "127.0.0.1:" + u.Port()
-		client := &http.Client{Timeout: 10 * time.Second}
-		stream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			http.ServeContent(w, r, "demo.wav", time.Time{}, bytes.NewReader(pluginE2EWave()))
-		}))
-		defer stream.Close()
-		// When the phone adds a source, sends the playback URL and requests the log.
-		post := func(endpoint string, form url.Values) {
-			t.Helper()
-			resp, err := client.PostForm(u.String()+endpoint, form)
-			checkPluginE2E(t, err)
-			defer resp.Body.Close()
-			if resp.StatusCode != http.StatusOK {
-				t.Fatalf("%s: %s", endpoint, resp.Status)
-			}
-		}
-		post("source", url.Values{"protocol": {"webdav"}, "name": {"TV library"}, "url": {stream.URL + "/dav"}})
-		addr := stream.URL + "/demo.wav"
-		post("cast", url.Values{"url": {addr}})
-		// Then libmpv plays that stream and the paired download contains a redacted log.
-		c := a.Players.Active()
-		waitForPlayback(t, c, func(p player.Snapshot) bool { return p.CurrentURL == addr && p.Position > 0 })
-		a.watchTVPlayback()
-		a.handleMobileAudio(mobilebridge.AudioEvent{Reason: "interruptionBegan", Pause: true})
-		waitForPlayback(t, c, func(p player.Snapshot) bool { return p.State == model.StatePaused })
-		a.handleMobileAudio(mobilebridge.AudioEvent{Reason: "interruptionEnded", MayResume: true})
-		waitForPlayback(t, c, func(p player.Snapshot) bool { return p.State == model.StatePlaying })
-		log.Log(logger.General, logger.LevelWarning, "pair-diagnostic token=secret-for-test")
-		resp, err := client.Get(u.String() + "logs")
-		checkPluginE2E(t, err)
-		defer resp.Body.Close()
-		data, err := io.ReadAll(resp.Body)
-		checkPluginE2E(t, err)
-		if resp.StatusCode != http.StatusOK || !bytes.Contains(data, []byte("pair-diagnostic")) || bytes.Contains(data, []byte("secret-for-test")) {
-			t.Fatalf("unexpected log download: %s", resp.Status)
 		}
 	})
 }

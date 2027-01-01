@@ -1,12 +1,19 @@
 package app
 
 import (
+	"time"
+
 	"github.com/egoist/mygo"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/ui/welcome"
 )
+
+// embeddedExitShutdownDelay waits for the mobile card-collapse spring (~360ms)
+// to finish before running libmpv teardown, SQLite resume-position flush, and
+// WelcomeWindow history refresh so the exit animation stays smooth at 120Hz.
+const embeddedExitShutdownDelay = 420 * time.Millisecond
 
 type embeddedPlayerRouteHost struct {
 	app     *Application
@@ -42,9 +49,24 @@ func (h *embeddedPlayerRouteHost) ClosePlayerRoute() {
 	if s == nil {
 		return
 	}
+	s.Main.PrepareExitTransition()
 	s.closePanels()
 	if s.Core != nil {
-		go s.Core.Shutdown()
+		if h.app.Players.Active() == s.Core {
+			h.app.Players.SetActive(nil)
+		}
+		core := s.Core
+		// Freeze the last decoded video frame and silence audio immediately,
+		// then defer mpv teardown + SQLite/history refresh until after the
+		// card-collapse spring finishes so exit stays smooth at 120Hz.
+		core.PauseSilent()
+		if platform.IsSingleWindow() {
+			time.AfterFunc(embeddedExitShutdownDelay, func() {
+				core.Shutdown()
+			})
+		} else {
+			go core.Shutdown()
+		}
 	}
 }
 
@@ -64,13 +86,20 @@ func (a *Application) presentPlayer(s *PlayerSession) {
 		return
 	}
 	if a.WelcomeWindow == nil {
-		s.Main.Show()
+		a.WelcomeWindow = a.newWelcomeWindow(Version)
+	}
+	if a.WelcomeWindow == nil {
 		return
 	}
 	host := &embeddedPlayerRouteHost{app: a, session: s}
 	s.Main.SetEmbeddedHost(
 		func() *mygo.Window { return a.WelcomeWindow.Window() },
 		func() {
+			// Freeze playback & hide glass chrome BEFORE starting the exit spring
+			// so the very first collapse frame runs cleanly at 120Hz.
+			if s.Core != nil {
+				s.Core.PauseSilent()
+			}
 			// A different session may already occupy the single player route.
 			a.WelcomeWindow.DetachPlayer(host)
 			host.ClosePlayerRoute()

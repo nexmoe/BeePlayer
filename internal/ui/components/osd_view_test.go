@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/plugins/glass"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
@@ -564,5 +565,86 @@ func TestOSDRecordingNoticeUpdatesWithLocale(t *testing.T) {
 	}
 	if untracked, owned, static := tt.Untracked(), tt.OwnedWrites(), tt.StaticEffects(); len(untracked)+len(owned)+len(static) != 0 {
 		t.Errorf("OSD diagnostics: untracked %v, owned writes %v, static effects %v", untracked, owned, static)
+	}
+}
+
+func TestOSDViewTopCenterAndCinemaGlassSurface(t *testing.T) {
+	// 1. Platform material selection: iOS controls use Clear interactive Liquid Glass;
+	// non-iOS controls use Regular interactive Liquid Glass; disabled glass falls back to Blur.
+	iosCtrl := ResolveCinemaGlassMaterial(CinemaSurfaceOptions{
+		Kind:           CinemaSurfaceControl,
+		UseLiquidGlass: func() bool { return true },
+		IOS:            func() bool { return true },
+		Interactive:    true,
+	})
+	gIOS, ok := iosCtrl.(glass.Glass)
+	if !ok || gIOS.Style != glass.Clear || !gIOS.Interactive {
+		t.Fatalf("expected iOS control material to be Clear Interactive glass.Glass, got %#v", iosCtrl)
+	}
+
+	deskCtrl := ResolveCinemaGlassMaterial(CinemaSurfaceOptions{
+		Kind:           CinemaSurfaceControl,
+		UseLiquidGlass: func() bool { return true },
+		IOS:            func() bool { return false },
+		Interactive:    true,
+	})
+	gDesk, ok := deskCtrl.(glass.Glass)
+	if !ok || gDesk.Style != glass.Regular || !gDesk.Interactive {
+		t.Fatalf("expected desktop control material to be Regular Interactive glass.Glass, got %#v", deskCtrl)
+	}
+
+	fallback := ResolveCinemaGlassMaterial(CinemaSurfaceOptions{
+		Kind:           CinemaSurfaceHUD,
+		UseLiquidGlass: func() bool { return false },
+		IOS:            func() bool { return true },
+	})
+	if _, ok := fallback.(glass.Blur); !ok {
+		t.Fatalf("expected non-glass fallback to use glass.Blur, got %#v", fallback)
+	}
+
+	// 2. OSDTopCenter horizontally centers the OSD pill inside the container and
+	// CinemaGlassButton renders cleanly with zero reactive diagnostics.
+	msg := ui.NewSignalFunc(model.OSDMessage{Type: model.OSDPause}, nil)
+	clicked := 0
+	tt := ui.NewTester(func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			OSDView(OSDProps{
+				Message:        msg.Get,
+				Visible:        func() bool { return true },
+				Position:       func() OSDPosition { return OSDTopCenter },
+				UseLiquidGlass: func() bool { return true },
+				IOS:            func() bool { return true },
+				TopInset:       func() float32 { return 20 },
+			})
+			CinemaGlassButton(CinemaGlassButtonOptions{
+				Label:          "Glass Play",
+				Icon:           theme.Icon("play"),
+				Width:          44,
+				Height:         44,
+				UseLiquidGlass: func() bool { return true },
+				IOS:            func() bool { return true },
+				OnClick:        func() { clicked++ },
+			})
+		})
+	}, 400, 200)
+	t.Cleanup(tt.Close)
+	tt.Advance(300 * time.Millisecond)
+
+	toastRect, ok := tt.Find("OSD Toast")
+	if !ok {
+		t.Fatal("OSD Toast not found")
+	}
+	if math.Abs(float64((toastRect.X+toastRect.W/2)-200)) > 2.0 {
+		t.Fatalf("OSDTopCenter not horizontally centered at 200: rect=%+v", toastRect)
+	}
+	if err := tt.Click("Glass Play"); err != nil {
+		t.Fatalf("click Glass Play: %v", err)
+	}
+	if clicked != 1 {
+		t.Fatalf("expected Glass Play click count 1, got %d", clicked)
+	}
+
+	if untracked, owned, static := tt.Untracked(), tt.OwnedWrites(), tt.StaticEffects(); len(untracked)+len(owned)+len(static) != 0 {
+		t.Errorf("diagnostics: untracked %v, owned writes %v, static effects %v", untracked, owned, static)
 	}
 }

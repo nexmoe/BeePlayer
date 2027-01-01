@@ -159,3 +159,65 @@ func TestManualSourceSwitch(t *testing.T) {
 		})
 	}
 }
+
+func TestApplySmartRecommendation(t *testing.T) {
+	// A slow origin is the only one ready at startup. Full measurements
+	// arrive during playback, without the user opening a menu.
+	dir := t.TempDir()
+	clip := func(name string) string {
+		return behaviorTestClip(t, filepath.Join(dir, name+".mkv"), "-f", "lavfi", "-i", "color=c="+name+":size=64x36:rate=10:duration=60", "-c:v", "mpeg4")
+	}
+	first, second := clip("blue"), clip("red")
+	m := behaviorTestManager(t)
+	setBehaviorPref(t, m, config.KeyAutoSearchOnlineSub, false)
+	setBehaviorPref(t, m, config.KeyPauseWhenOpen, false)
+	core := m.NewPlayerCoreWithOptions(map[string]string{"config": "no", "vo": "null", "ao": "null", "force-window": "no"})
+	options := []SourceChoice{{"one", "First"}, {"two", "Second"}}
+	ready := make(chan struct{}, 1)
+	var resolve func(context.Context, string) (TrackedMedia, error)
+	media := func(path, label string) TrackedMedia {
+		plan := NewSourceRoutes(SourceStatus{Label: label}, nil).WithChoices(options, "", resolve)
+		plan.WithProbe(func(ctx context.Context, report SourceReport, pick func(string, string)) {
+			pick("two", "Second")
+			select {
+			case ready <- struct{}{}:
+			default:
+			}
+		})
+		return TrackedMedia{URL: path, Routes: plan, Resume: 17}
+	}
+	resolve = func(_ context.Context, id string) (TrackedMedia, error) {
+		if id != "" {
+			return TrackedMedia{}, errors.New("unexpected manual pin")
+		}
+		return media(second, "Second"), nil
+	}
+	if err := core.OpenTrackedMedia(media(first, "First")); err != nil {
+		t.Fatal(err)
+	}
+	waitBehavior(t, core, func(s Snapshot) bool { return s.State == model.StatePlaying && s.Position >= 16.9 && !s.Seeking })
+	select {
+	case <-ready:
+	case <-time.After(3 * time.Second):
+		t.Fatal("player did not start comparison")
+	}
+	if err := core.Pause(); err != nil {
+		t.Fatal(err)
+	}
+	waitBehavior(t, core, func(s Snapshot) bool { return s.State == model.StatePaused && !s.Seeking })
+	// A slow resume can leave mpv waiting on the seek target indefinitely.
+	core.Info.Update(func(s *Snapshot) { s.Seeking = true })
+	before := core.Info.Snapshot()
+	if core.SwitchRecommendedSource(before.SourceRevision+1, options[1]) == nil || core.SwitchRecommendedSource(before.SourceRevision, options[0]) == nil {
+		t.Fatal("stale recommendation accepted")
+	}
+	if err := core.SwitchRecommendedSource(before.SourceRevision, options[1]); err != nil {
+		t.Fatal(err)
+	}
+	waitBehavior(t, core, func(s Snapshot) bool {
+		return s.CurrentURL == second && s.State == model.StatePaused && !s.Seeking && math.Abs(s.Position-before.Position) < .5
+	})
+	if _, pinned, active, busy := core.PlaybackSources(); pinned != "" || active != "Second" || busy {
+		t.Fatal("smart selection lost")
+	}
+}

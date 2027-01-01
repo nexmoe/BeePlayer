@@ -720,3 +720,56 @@ func TestPlaylistScrapedSeriesMetadataAndArtwork(t *testing.T) {
 		t.Fatalf("missing series header label in playlist: %v", tt.Texts())
 	}
 }
+
+func TestPlaylistLocalizedSeasonEpisodeDisplayAndFilter(t *testing.T) {
+	cfg := openTestConfig(t)
+	core := player.NewCore(1, player.CoreDeps{Config: cfg})
+	core.Info.Update(func(sn *player.Snapshot) {
+		sn.State = model.StatePlaying
+		sn.CurrentURL = "beeplayer-vfs:?catalog=1&path=ep-1"
+		sn.Playlist = []model.PlaylistItem{
+			{
+				Filename:  "beeplayer-vfs:?catalog=1&path=ep-1",
+				Title:     "S01E01 · 第01集",
+				Subtitle:  "怪奇物语",
+				IsCurrent: true,
+				IsPlaying: true,
+			},
+			{
+				Filename: "beeplayer-vfs:?catalog=1&path=ep-2",
+				Title:    "S01E02 · Chapter Two",
+				Subtitle: "怪奇物语",
+			},
+		}
+	})
+
+	ctrl := New(core, cfg, nil, beeui.AppActions{})
+	t.Cleanup(ctrl.Close)
+	ctrl.Show(beeui.SidebarPlaylist)
+
+	tt := ui.NewTester(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
+			ui.Box().Label("Video Stage").Style(s.Grow(1), s.Height(s.Fill), s.MinWidth(0))
+			ctrl.RenderTrailing()
+		})
+	}, 960, 620)
+	t.Cleanup(tt.Close)
+	tt.SetLocale(i18n.LangChineseSimplified)
+	t.Cleanup(func() { tt.SetLocale("") })
+	tt.Frame()
+
+	if !tt.HasText("第1季 第1集") || !tt.HasText("第1季 第2集 · Chapter Two") {
+		t.Fatalf("expected localized season/episode titles in playlist, got: %v", tt.Texts())
+	}
+	if tt.HasText("S01E01 · 第01集") {
+		t.Fatalf("unexpected raw duplicate S01E01 · 第01集 in zh-Hans playlist: %v", tt.Texts())
+	}
+
+	items := core.Info.Snapshot().Playlist
+	if got := FilterPlaylistItems(items, "第1季 第2集"); len(got) != 1 || got[0].Index != 1 {
+		t.Fatalf("FilterPlaylistItems(localized) = %+v, want index 1", got)
+	}
+	if got := FilterPlaylistItems(items, "S01E02"); len(got) != 1 || got[0].Index != 1 {
+		t.Fatalf("FilterPlaylistItems(S01E02) = %+v, want index 1", got)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/ui/welcome"
 )
 
@@ -136,4 +137,44 @@ func TestPluginSourceV2MultiInstanceLifecycleSearchAndRestore(t *testing.T) {
 	if delVal != srcB.ID {
 		t.Fatalf("onDelete received %v, want %q", delVal, srcB.ID)
 	}
+}
+
+func TestSourcePluginCardFollowsLiveRegistration(t *testing.T) {
+	const id = "org.example.dynamic-source"
+	dir := t.TempDir()
+	installV2(t, dir, id, false, map[string]any{"permissions": []string{"beeplayer-source"}}, `
+	globalThis.addSource = () => {
+		globalThis.removeSource = beeplayer.vfs.registerProvider({
+			id: "dynamic",
+			name: "Dynamic Source",
+			multiInstance: true,
+			scan: false,
+			configSchema: { fields: [] },
+			list: () => [],
+			stat: path => ({ path }),
+			resolveStream: () => ({})
+		});
+	};
+	`)
+	a := v2App(t, dir, id)
+	w := a.newWelcomeWindow("test")
+	a.WelcomeWindow = w
+	w.SelectNav(welcome.NavSources)
+	view := ui.NewTester(w.View(), 1160, 900)
+	defer view.Close()
+	cardVisible := func() bool {
+		view.Frame()
+		_, ok := view.Find("Plugin Source Provider " + id)
+		return ok
+	}
+	if cardVisible() {
+		t.Fatal("an enabled plugin with no registration showed a source card")
+	}
+	instance := a.Plugins.GlobalInstance(id)
+	_, err := instance.Eval("addSource()")
+	checkPluginE2E(t, err)
+	waitForPlugin(t, "new source registration shown", cardVisible)
+	_, err = instance.Eval("removeSource()")
+	checkPluginE2E(t, err)
+	waitForPlugin(t, "removed source registration hidden", func() bool { return !cardVisible() })
 }

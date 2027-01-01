@@ -36,6 +36,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/review/export"
 	"github.com/nexmoe/BeePlayer/internal/review/lut"
 	"github.com/nexmoe/BeePlayer/internal/review/store"
+	"github.com/nexmoe/BeePlayer/internal/sourceplugin"
 	beeui "github.com/nexmoe/BeePlayer/internal/ui"
 	"github.com/nexmoe/BeePlayer/internal/ui/menu"
 	uireview "github.com/nexmoe/BeePlayer/internal/ui/review"
@@ -58,8 +59,8 @@ func TestBuiltinStudioLifecycle(t *testing.T) {
 	a := v2App(t, profile)
 	plugins := a.Plugins.Plugins()
 	if !slices.ContainsFunc(plugins, func(p *plugin.ManagedPlugin) bool {
-		return p.Manifest.Identifier == plugin.StudioID && p.Builtin && p.Installed &&
-			p.CanToggle() && !p.OnDemand && !p.Enabled && p.State == plugin.StateDisabled
+		return p.Manifest.Identifier == plugin.StudioID && p.Builtin &&
+			p.CanToggle() && !p.Enabled && p.State == plugin.StateDisabled
 	}) {
 		t.Fatal("Studio should be installed and disabled by default")
 	}
@@ -68,6 +69,8 @@ func TestBuiltinStudioLifecycle(t *testing.T) {
 	a.SettingsWindow = a.newSettingsWindow("test", "", &UpdateController{config: a.Config})
 	a.SettingsWindow.SelectPage(settings.PagePlugin)
 	settingsView := ui.NewTester(a.SettingsWindow.View(), 1180, 760)
+	settingsView.Frame()
+	reviewOK(t, settingsView.Click(i18n.T("settings.plugin.tabInstalled")))
 	settingsView.Frame()
 	switchLabel := i18n.Tf("settings.plugin.enableItem", map[string]any{"name": i18n.T("review.mode.studio")})
 	_, hasToggle := settingsView.Find(switchLabel)
@@ -102,7 +105,7 @@ func TestBuiltinStudioLifecycle(t *testing.T) {
 	}
 
 	reviewOK(t, a.Plugins.Enable(plugin.StudioID))
-	a.builtinPluginChanged(plugin.StudioID)
+	a.pluginsChanged()
 	welcomeView.Frame()
 	if _, found := welcomeView.Find("Switch to Studio Mode"); !found {
 		t.Fatal("enabled Studio has no workspace entry")
@@ -123,7 +126,7 @@ func TestBuiltinStudioLifecycle(t *testing.T) {
 	reviewOK(t, reopened.Shutdown())
 
 	reviewOK(t, a.Plugins.Disable(plugin.StudioID))
-	a.builtinPluginChanged(plugin.StudioID)
+	a.pluginsChanged()
 	checkDisabled()
 	if a.Config.ReviewMode() != review.ModeStudio {
 		t.Fatal("disabling the plugin overwrote the saved workspace preference")
@@ -595,7 +598,8 @@ func TestReviewStudio(t *testing.T) {
 			t.Fatal("compare drop", r.LastError.Peek())
 		}
 		modes := []extman.HDRScopeMode{extman.HDRScopeWaveform, extman.HDRScopeVectorscope, extman.HDRScopeFalseColor}
-		a.Plugins.SyncBuiltinPackage(extman.HDRScopes, "1.0.0")
+		_, err := sourceplugin.Store().InstallBundled(t.Context(), extman.HDRScopes, a.Plugins)
+		reviewOK(t, err)
 		actions.OnUpdateScopes(extman.HDRScopesOptions{Tap: extman.ScopeTapPostLUT, FalseColorScale: extman.FalseColorIRE, Layout: extman.ScopeLayoutFullCanvas}, modes)
 		reviewClickMenu(t, a, "toggleScopes")
 		h = r.HUD.Peek()

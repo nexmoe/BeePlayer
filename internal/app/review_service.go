@@ -38,10 +38,11 @@ const ExportJSONReport uireview.ExportFormat = "json_report"
 // ReviewService borrows the app's preferences, providers and FFmpeg controller.
 // Constructing it starts no workers, opens no files and registers no listeners.
 type ReviewService struct {
-	dataDir string
-	cfg     *config.Store
-	vfsReg  *vfs.Registry
-	ff      *ffmpeg.Controller
+	onSyncChange func()
+	dataDir      string
+	cfg          *config.Store
+	vfsReg       *vfs.Registry
+	ff           *ffmpeg.Controller
 
 	mu        sync.Mutex
 	closed    bool
@@ -592,6 +593,9 @@ func (s *ReviewService) update(ctx context.Context, ids []string, fn func(*store
 	defer s.edit.Unlock()
 	if err = fn(db); err != nil {
 		return err
+	}
+	if s.onSyncChange != nil {
+		s.onSyncChange()
 	}
 	if !s.cfg.Bool(config.KeyReviewSidecarAutoSave) {
 		return nil

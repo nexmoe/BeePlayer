@@ -23,7 +23,7 @@ func TestPrepareOpenedPathsNormalizesExpandsAndSplitsSubtitles(t *testing.T) {
 	bonus := filepath.Join(subDir, "01_making_of.mp4")
 	hiddenDir := filepath.Join(dir, ".hidden")
 	hiddenVid := filepath.Join(hiddenDir, "secret.mp4")
-	pluginDir := filepath.Join(dir, "sample.iinaplugin")
+	pluginDir := filepath.Join(dir, "sample.beeplugin")
 	pluginVid := filepath.Join(pluginDir, "demo.mp4")
 	cover := filepath.Join(dir, "poster.jpg")
 	nfo := filepath.Join(dir, "tvshow.nfo")

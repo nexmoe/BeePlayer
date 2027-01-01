@@ -1,18 +1,11 @@
 package settings
 
 import (
-	"archive/zip"
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"image/png"
-	"io"
 	"io/fs"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,28 +19,11 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/extman"
 	"github.com/nexmoe/BeePlayer/internal/library"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
+	"github.com/nexmoe/BeePlayer/internal/sourceplugin"
+	"github.com/nexmoe/BeePlayer/internal/sourceplugin/ytdlp"
 	syncpkg "github.com/nexmoe/BeePlayer/internal/sync"
 	"github.com/nexmoe/BeePlayer/internal/vfs"
 )
-
-func makeTestExtZip(t *testing.T, name, body string) []byte {
-	t.Helper()
-	var buf bytes.Buffer
-	zw := zip.NewWriter(&buf)
-	hdr := &zip.FileHeader{Name: name, Method: zip.Deflate}
-	hdr.SetMode(0700)
-	f, err := zw.CreateHeader(hdr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := io.WriteString(f, body); err != nil {
-		t.Fatal(err)
-	}
-	if err := zw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return buf.Bytes()
-}
 
 func TestV2SettingsControlsSearchAndAlignment(t *testing.T) {
 	const tol float32 = 0.5
@@ -59,7 +35,6 @@ func TestV2SettingsControlsSearchAndAlignment(t *testing.T) {
 
 	// All v0.2 preference keys must be indexed on their dedicated pages with zero duplicates.
 	wantKeys := map[config.Key]string{
-		config.KeyActionAfterLaunch:           PageGeneral,
 		config.KeyLibraryAutoScan:             PageLibrary,
 		config.KeyTmdbMirrorURL:               PageLibrary,
 		config.KeyTmdbImageMirrorURL:          PageLibrary,
@@ -75,9 +50,7 @@ func TestV2SettingsControlsSearchAndAlignment(t *testing.T) {
 		config.KeyDownloadSpeedLimitKB:        PageLibrary,
 		config.KeyDownloadPauseDuringPlayback: PageLibrary,
 		config.KeyDownloadDeleteOnWatched:     PageLibrary,
-		config.KeyCloudSyncEnabled:            PageLibrary,
-		config.KeyCloudSyncSourceID:           PageLibrary,
-		config.KeyCloudSyncPath:               PageLibrary,
+		config.KeyCloudSyncEnabled:            PageGeneral,
 		config.KeyRenderMode:                  PageVideo,
 		config.KeyShowHdrBadge:                PageVideo,
 		config.KeyHdrScopesEnabled:            PageVideo,
@@ -113,26 +86,12 @@ func TestV2SettingsControlsSearchAndAlignment(t *testing.T) {
 	tt.Frame()
 
 	wantContentLeft := settingsSidebarWidth + settingsContentPadX
-	wantTitleX := wantContentLeft + 1 + settingsCardIconInset
 
-	// 1. General page: When BeePlayer launches selector aligns to exact Kubai rails; LibraryAutoScan moved out.
+	// 1. LibraryAutoScan belongs on the Library page.
 	w.SelectPage(PageGeneral)
 	tt.Frame()
 	if tt.HasText("Auto-scan media library sources") {
 		t.Fatal("Auto-scan media library sources should be on Library, not General")
-	}
-	launchText, ok := tt.Find("Row Text When BeePlayer launches")
-	if !ok {
-		t.Fatal("Row Text When BeePlayer launches not found on General")
-	}
-	assertDIPNear(t, "general.afterLaunchText.Left", launchText.X, wantTitleX, 0.01)
-	clickSelectOption(t, tt, "When BeePlayer launches", "Open File Dialog")
-	if got := config.ActionAfterLaunch(cfg.Int(config.KeyActionAfterLaunch)); got != config.ActionAfterLaunchOpenPanel {
-		t.Fatalf("KeyActionAfterLaunch = %v, want ActionAfterLaunchOpenPanel", got)
-	}
-	clickSelectOption(t, tt, "When BeePlayer launches", "None")
-	if got := config.ActionAfterLaunch(cfg.Int(config.KeyActionAfterLaunch)); got != config.ActionAfterLaunchNone {
-		t.Fatalf("KeyActionAfterLaunch = %v, want ActionAfterLaunchNone", got)
 	}
 
 	// 2. Video page: Render Mode, Show HDR Badge, HDR Scopes + nested Analysis Mode,
@@ -456,7 +415,7 @@ func TestV2LibraryPageOverviewTMDBAndArtworkCache(t *testing.T) {
 
 	// Setup an enabled JS scraper plugin to verify active scraper summary row.
 	plugDir := t.TempDir()
-	scraperRoot := filepath.Join(plugDir, "bangumi.iinaplugin")
+	scraperRoot := filepath.Join(plugDir, "bangumi.beeplugin")
 	if err := os.MkdirAll(scraperRoot, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -540,10 +499,16 @@ func TestV2LibraryPageOverviewTMDBAndArtworkCache(t *testing.T) {
 	}
 
 	// 2. Metadata Scraping: TMDB API key strictly stored in SecretsStore (never prefs.json) + active JS scraper plugin readout.
-	if _, ok := scrollUntilVisible(tt, "Save TMDB API Key", 12); !ok {
-		t.Fatal("Save TMDB API Key button not found on Library page")
+	if _, ok := scrollUntilVisible(tt, "TMDB API key", 12); !ok {
+		t.Fatal("TMDB API key row not found on Library page")
 	}
 	if err := tt.Click("TMDB API key"); err != nil {
+		t.Fatalf("open TMDB API key modal: %v", err)
+	}
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+	if err := tt.Click("TMDB API key Input"); err != nil {
 		t.Fatalf("focus TMDB API key input: %v", err)
 	}
 	tt.Type("secret-tmdb-token-123")
@@ -569,14 +534,28 @@ func TestV2LibraryPageOverviewTMDBAndArtworkCache(t *testing.T) {
 	if _, err := secrets.Get(config.TMDBAPIKeySecret); !errors.Is(err, mygo.ErrSecretNotFound) {
 		t.Fatalf("expected ErrSecretNotFound after Clear, got %v", err)
 	}
+	if err := tt.Click("Close"); err != nil {
+		t.Fatalf("close TMDB API key modal: %v", err)
+	}
+	tt.Frame()
 
 	if _, ok := scrollUntilVisible(tt, "TMDB image mirror URL", 10); !ok {
 		t.Fatal("TMDB image mirror URL row not found on Library page")
 	}
 	if err := tt.Click("TMDB image mirror URL"); err != nil {
+		t.Fatalf("open TMDB image mirror URL modal: %v", err)
+	}
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+	if err := tt.Click("TMDB image mirror URL Input"); err != nil {
 		t.Fatalf("focus TMDB image mirror URL input: %v", err)
 	}
 	tt.Type("https://img.mirror.example/t/p")
+	tt.Frame()
+	if err := tt.Click("Save"); err != nil {
+		t.Fatalf("save TMDB image mirror URL: %v", err)
+	}
 	tt.Frame()
 	if got := cfg.String(config.KeyTmdbImageMirrorURL); got != "https://img.mirror.example/t/p" {
 		t.Fatalf("KeyTmdbImageMirrorURL = %q, want https://img.mirror.example/t/p", got)
@@ -730,275 +709,137 @@ func TestV2CloudSyncPageAndNetworkCleanliness(t *testing.T) {
 	tt := ui.NewTester(w.View(), 960, 760)
 	t.Cleanup(tt.Close)
 
-	// Network page keeps LAN proxy bypass and yt-dlp, without TMDB or Cloud Sync.
+	// Network section moved to Advanced (PageNetwork redirects to PageAdvanced), keeping LAN proxy bypass without TMDB or Cloud Sync.
 	w.SelectPage(PageNetwork)
 	tt.Frame()
-	if _, ok := scrollUntilVisible(tt, "Local network direct connection", 14); !ok {
-		t.Fatal("LAN proxy bypass informational row not found on Network page")
+	if got := w.selectedPage.Peek(); got != PageAdvanced {
+		t.Fatalf("SelectPage(PageNetwork) selectedPage = %q, want %q", got, PageAdvanced)
+	}
+	if _, ok := scrollUntilVisible(tt, "Local network direct connection", 24); !ok {
+		t.Fatal("LAN proxy bypass informational row not found on Advanced page")
 	}
 	if tt.HasText("TMDB API key") || tt.HasText("Enable cloud sync") {
-		t.Fatal("Network page should not contain TMDB or Cloud Sync settings")
+		t.Fatal("Advanced page should not contain TMDB or Cloud Sync settings")
 	}
 
-	// Unified Media & Sync page hosts Cloud Sync (and PageSync redirects to it).
+	// Sync v2 lives on General (PageGeneral), and PageSync redirects cleanly to PageGeneral's Cloud Sync section.
 	w.SelectPage(PageSync)
 	tt.Frame()
-	if got := w.selectedPage.Peek(); got != PageLibrary {
-		t.Fatalf("SelectPage(PageSync) selectedPage = %q, want %q", got, PageLibrary)
+	if got := w.selectedPage.Peek(); got != PageGeneral {
+		t.Fatalf("SelectPage(PageSync) selectedPage = %q, want %q", got, PageGeneral)
 	}
-	if _, ok := scrollUntilVisible(tt, "Cloud Sync", 48); !ok {
-		t.Fatal("Cloud Sync section not found on Media & Sync page")
+	if got := w.selectedSec.Peek(); got != sectionID(PageGeneral, "Cloud Sync") {
+		t.Fatalf("SelectPage(PageSync) selectedSec = %q, want %q", got, sectionID(PageGeneral, "Cloud Sync"))
 	}
-	if _, ok := scrollUntilVisible(tt, "What gets synced", 16); !ok {
-		t.Fatal("Cloud Sync scope row not found on Media & Sync page")
+	// Legacy BYOS target source picker and snapshot path must be completely removed.
+	if tt.HasText("Target sync source") || tt.HasText("Snapshot path") {
+		t.Fatal("legacy BYOS source-picker / snapshot-path controls should be removed in Sync v2")
 	}
-	if !tt.HasText("What gets synced") || !tt.HasText("Keychain Local") {
-		t.Fatal("Cloud Sync section missing sync scope privacy row")
+	if _, ok := tt.Find("Cloud Sync Empty Sources Hint"); ok {
+		t.Fatal("legacy Cloud Sync Empty Sources Hint should be removed in Sync v2")
 	}
-	if _, ok := tt.Find("Cloud Sync Empty Sources Hint"); !ok {
-		t.Fatal("expected Cloud Sync Empty Sources Hint when no writable source exists")
-	}
-	// Scroll back slightly so the Cloud Sync source hint Manage Sources button is visible in viewport.
-	if _, ok := scrollUntilVisible(tt, "Cloud Sync Empty Sources Hint", 16); !ok {
-		t.Fatal("Cloud Sync Empty Sources Hint not visible")
-	}
-	hintRect, _ := tt.Find("Cloud Sync Empty Sources Hint")
-	// Click the Manage Sources… button inside the Cloud Sync Empty Sources Hint row.
-	var clickedHintManage bool
-	for _, info := range tt.AccessAll() {
-		if info.Role == ui.RoleButton && info.Name == "Manage Sources…" && info.UnclippedBounds.Y >= hintRect.Y-2 && info.UnclippedBounds.Y <= hintRect.Y+hintRect.H+2 {
-			tt.ClickAt(ui.Point{X: info.UnclippedBounds.X + info.UnclippedBounds.W/2, Y: info.UnclippedBounds.Y + info.UnclippedBounds.H/2})
-			clickedHintManage = true
-			break
+	for _, want := range []string{
+		"Cloud Sync",
+		"iCloud Cloud Sync",
+		"Synced Devices",
+		"Local Encrypted Backup (.beebackup)",
+	} {
+		if _, ok := scrollUntilVisible(tt, want, 48); !ok {
+			t.Fatalf("Sync v2 UI missing %q", want)
 		}
 	}
-	if !clickedHintManage {
-		t.Fatal("Manage Sources… button inside Cloud Sync Empty Sources Hint not found")
+	for _, removed := range []string{
+		"Watch Progress & Favorites",
+		"Media Sources & Scraped Index",
+		"General Settings & Shortcuts",
+		"Plugin Manifest & Review Markers",
+		"Encrypted Credentials Vault",
+		"End-to-End Encryption (E2EE)",
+		"Set Up Encryption",
+	} {
+		if tt.HasText(removed) {
+			t.Fatalf("Sync v2 UI should not render removed control %q", removed)
+		}
 	}
-	if openedSources.Load() != 1 {
-		t.Fatalf("OnOpenWelcomeSources calls = %d, want 1", openedSources.Load())
-	}
-
-	// Register writable source and click Refresh Sync Sources button -> source shows up and hint disappears!
-	if err := reg.Register(localSrc); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.PutSource(t.Context(), library.Source{ID: "nas-local", Name: "Home NAS", Kind: "local", Endpoint: syncRoot, ScanEnabled: true}); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := scrollUntilVisible(tt, "Refresh Sync Sources", 12); !ok {
-		t.Fatal("Refresh Sync Sources button not visible")
-	}
-	if err := tt.Click("Refresh Sync Sources"); err != nil {
-		t.Fatalf("click Refresh Sync Sources: %v", err)
-	}
-	tt.Frame()
-	if _, ok := tt.Find("Cloud Sync Empty Sources Hint"); ok {
-		t.Fatal("expected Cloud Sync Empty Sources Hint to disappear once writable source exists")
-	}
-
-	if _, ok := scrollUntilVisible(tt, "Enable cloud sync", 12); !ok {
-		t.Fatal("Enable cloud sync not visible")
-	}
-	if err := tt.Click("Enable cloud sync"); err != nil {
-		t.Fatalf("click Enable cloud sync: %v", err)
-	}
-	tt.Frame()
-	if !cfg.Bool(config.KeyCloudSyncEnabled) {
-		t.Fatal("expected KeyCloudSyncEnabled=true")
-	}
-
-	clickSelectOption(t, tt, "Target sync source", "Home NAS (LOCAL)")
-	if got := cfg.String(config.KeyCloudSyncSourceID); got != "nas-local" {
-		t.Fatalf("KeyCloudSyncSourceID = %q, want nas-local", got)
-	}
-
-	if _, ok := scrollUntilVisible(tt, "Sync Now", 16); !ok {
-		t.Fatal("Sync Now button not found on Media & Sync page")
-	}
-	if err := tt.Click("Sync Now"); err != nil {
-		t.Fatalf("click Sync Now: %v", err)
-	}
-	tt.Frame()
-	if w.Sync().syncIsErr.Peek() {
-		t.Fatalf("Sync Now reported error: %s", w.Sync().syncStatus.Peek())
-	}
-	if !strings.Contains(w.Sync().syncStatus.Peek(), "Synced at") {
-		t.Fatalf("unexpected sync status: %q", w.Sync().syncStatus.Peek())
+	if got := w.Search("iCloud Cloud Sync"); len(got) == 0 || got[0].PageID != PageGeneral {
+		t.Fatalf("expected Sync v2 search hit on PageGeneral, got %+v", got)
 	}
 
 	assertReactiveClean(t, tt)
 }
 
-func TestV2PluginPageManagedExtensionsLifecycle(t *testing.T) {
-	v1Zip := makeTestExtZip(t, "yt-dlp", "binary-v1")
-	v2Zip := makeTestExtZip(t, "yt-dlp", "binary-v2")
-	hdrZip := makeTestExtZip(t, "hdr-scopes.glsl", "// shader v1")
-
-	var serveV2 atomic.Bool
-	var srvURL string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/catalog.json":
-			ytBytes, ytVer, ytPath := v1Zip, "1.0.0", "/yt-v1.zip"
-			if serveV2.Load() {
-				ytBytes, ytVer, ytPath = v2Zip, "1.1.0", "/yt-v2.zip"
+func TestPlaybackPluginStore(t *testing.T) {
+	for _, item := range []struct {
+		id, name string
+		category int
+	}{
+		{extman.YTDLP, "yt-dlp Resolver", storeCategorySource},
+		{extman.HDRScopes, "HDR Analysis Scopes", storeCategoryPlayback},
+	} {
+		t.Run("user installs and removes "+item.name+" from the official store", func(t *testing.T) {
+			// Given a fresh profile with the normal plugin store and no extension downloader.
+			mgr, err := plugin.NewManager(t.TempDir(), plugin.InstanceOptions{})
+			if err != nil {
+				t.Fatal(err)
 			}
-			cat := extman.Catalog{
-				Extensions: []extman.Descriptor{
-					{
-						ID:       extman.YTDLP,
-						Version:  ytVer,
-						ABI:      1,
-						Platform: "any",
-						Size:     int64(len(ytBytes)),
-						SHA256:   fmt.Sprintf("%x", sha256.Sum256(ytBytes)),
-						URL:      srvURL + ytPath,
-						MinApp:   "0.2.0",
-					},
-					{
-						ID:       extman.HDRScopes,
-						Version:  "1.0.0",
-						ABI:      1,
-						Platform: "any",
-						Size:     int64(len(hdrZip)),
-						SHA256:   fmt.Sprintf("%x", sha256.Sum256(hdrZip)),
-						URL:      srvURL + "/hdr.zip",
-						MinApp:   "0.2.0",
-					},
-				},
+			t.Cleanup(func() { _ = mgr.Close() })
+			cfg, _ := config.OpenStore("")
+			w := New(SettingsDeps{Config: cfg, Plugins: mgr, PluginStore: sourceplugin.Store()})
+			t.Cleanup(w.Close)
+			w.SelectPage(PagePlugin)
+			tt := ui.NewTester(w.View(), 1100, 1100)
+			t.Cleanup(tt.Close)
+			tt.Frame()
+			if tt.HasText("On-Demand Extensions") || tt.HasText("Check Updates") {
+				t.Fatal("the store still offers separate extension management")
 			}
-			_ = json.NewEncoder(w).Encode(cat)
-		case "/yt-v1.zip":
-			_, _ = w.Write(v1Zip)
-		case "/yt-v2.zip":
-			_, _ = w.Write(v2Zip)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer srv.Close()
-	srvURL = srv.URL
-
-	extMgr, err := extman.NewManager(extman.Options{
-		Directory:  t.TempDir(),
-		CatalogURL: srv.URL + "/catalog.json",
-		Client:     srv.Client(),
-	})
-	if err != nil {
-		t.Fatal(err)
+			// When searching the official catalog and installing the matching plugin.
+			w.Plugins().storeCategory.Set(item.category)
+			w.Plugins().storeFilter.Set(1)
+			w.Plugins().storeQuery.Set(item.name)
+			tt.Frame()
+			if _, ok := tt.Find("Store Card " + item.id); !ok {
+				t.Fatalf("missing official plugin %s", item.name)
+			}
+			openInstalledPluginDetails(t, tt, item.name)
+			if err := tt.Click("Install " + item.name); err != nil {
+				t.Fatal(err)
+			}
+			waitForInstalled := func(present bool) {
+				t.Helper()
+				deadline := time.Now().Add(3 * time.Second)
+				for time.Now().Before(deadline) {
+					tt.Frame()
+					if (mgr.Plugin(item.id) != nil) == present && !w.Plugins().installingIDs.Peek()[item.id] {
+						return
+					}
+				}
+				t.Fatalf("expected installed=%t for %s, page shows %v", present, item.id, tt.Texts())
+			}
+			waitForInstalled(true)
+			w.ClosePluginDialog()
+			w.Plugins().storeCategory.Set(storeTabInstalled)
+			tt.Frame()
+			if _, ok := tt.Find("Installed Card " + item.id); !ok {
+				t.Fatalf("missing installed card %s on Installed tab, texts=%v", item.id, tt.Texts())
+			}
+			// Then the standard installed card offers reload and uninstall, and removal restores Install.
+			openInstalledPluginDetails(t, tt, "Installed Card "+item.id)
+			if _, ok := tt.Find("Reload " + item.name); !ok {
+				t.Fatal("missing standard plugin actions")
+			}
+			if err := tt.Click("Uninstall " + item.name); err != nil {
+				t.Fatal(err)
+			}
+			waitForInstalled(false)
+			w.Plugins().storeCategory.Set(item.category)
+			tt.Frame()
+			if _, ok := tt.Find("Store Card " + item.id); !ok || mgr.Plugin(item.id) != nil {
+				t.Fatal("uninstalled plugin did not return to the catalog")
+			}
+			assertReactiveClean(t, tt)
+		})
 	}
-
-	mgr, err := plugin.NewManager(t.TempDir(), plugin.InstanceOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = mgr.Close() })
-	var extChanges atomic.Int32
-	cfg, _ := config.OpenStore("")
-	w := New(SettingsDeps{
-		Config:              cfg,
-		ExtMan:              extMgr,
-		Plugins:             mgr,
-		OnExtensionsChanged: func() { extChanges.Add(1) },
-	})
-	w.SelectPage(PagePlugin)
-
-	tt := ui.NewTester(w.View(), 940, 760)
-	t.Cleanup(tt.Close)
-	tt.Frame()
-
-	for _, want := range []string{"On-Demand Extensions", "Install from .zip…", "yt-dlp Resolver", "HDR Analysis Scopes"} {
-		if !tt.HasText(want) {
-			t.Fatalf("plugin store missing %q", want)
-		}
-	}
-	first, firstOK := tt.Find("Store Card " + extman.YTDLP)
-	second, secondOK := tt.Find("Store Card " + extman.HDRScopes)
-	if !firstOK || !secondOK || first.Y != second.Y || first.X == second.X {
-		t.Fatalf("extensions should be peers in the store grid: %+v, %+v", first, second)
-	}
-
-	// Check Updates -> Install yt-dlp v1.0.0 via UI button.
-	if _, ok := scrollUntilVisible(tt, "Check Updates", 16); !ok {
-		t.Fatal("Check Updates button not found on Plugins page")
-	}
-	if err := tt.Click("Check Updates"); err != nil {
-		t.Fatalf("click Check Updates: %v", err)
-	}
-	tt.Frame()
-
-	if _, ok := scrollUntilVisible(tt, "Install yt-dlp Resolver", 16); !ok {
-		t.Fatal("Install yt-dlp Resolver button not found on Plugins page")
-	}
-	if err := tt.Click("Install yt-dlp Resolver"); err != nil {
-		t.Fatalf("click Install yt-dlp Resolver: %v", err)
-	}
-	tt.Frame()
-
-	inst, err := extMgr.Installed(extman.YTDLP)
-	if err != nil || inst.Descriptor.Version != "1.0.0" {
-		t.Fatalf("expected yt-dlp v1.0.0 installed, got %+v err=%v", inst, err)
-	}
-
-	// Publish v1.1.0 -> Check Updates -> Update button appears and upgrades to v1.1.0.
-	serveV2.Store(true)
-	if _, ok := scrollUntilVisible(tt, "Check Updates", 16); !ok {
-		t.Fatal("Check Updates button not found for v2")
-	}
-	if err := tt.Click("Check Updates"); err != nil {
-		t.Fatalf("click Check Updates for v2: %v", err)
-	}
-	tt.Frame()
-	if _, ok := scrollUntilVisible(tt, "Update yt-dlp Resolver", 16); !ok {
-		t.Fatal("Update yt-dlp Resolver button not found")
-	}
-	if err := tt.Click("Update yt-dlp Resolver"); err != nil {
-		t.Fatalf("click Update yt-dlp Resolver: %v", err)
-	}
-	tt.Frame()
-	inst, err = extMgr.Installed(extman.YTDLP)
-	if err != nil || inst.Descriptor.Version != "1.1.0" {
-		t.Fatalf("expected yt-dlp v1.1.0 after update, got %+v err=%v", inst, err)
-	}
-
-	// Offline .zip import for HDR Scopes matches catalog descriptor and installs cleanly.
-	zipPath := filepath.Join(t.TempDir(), "hdr-scopes.zip")
-	if err := os.WriteFile(zipPath, hdrZip, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := w.Plugins().ImportExtensionZip(context.Background(), zipPath); err != nil {
-		t.Fatalf("ImportExtensionZip: %v", err)
-	}
-	tt.Frame()
-	if _, err := extMgr.Installed(extman.HDRScopes); err != nil {
-		t.Fatalf("expected HDR Scopes installed via .zip import, err=%v", err)
-	}
-
-	var installedPlugin *plugin.ManagedPlugin
-	for _, p := range mgr.Plugins() {
-		if p.Manifest.Identifier == extman.YTDLP {
-			installedPlugin = p
-		}
-	}
-	if installedPlugin == nil || !installedPlugin.Builtin || !installedPlugin.Enabled {
-		t.Fatal("installed extension is missing from plugin manager")
-	}
-	if err := mgr.Disable(extman.YTDLP); err != nil || mgr.BuiltinEnabled(extman.YTDLP) {
-		t.Fatalf("disable managed extension: %v", err)
-	}
-	if err := w.Plugins().Uninstall(installedPlugin); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := extMgr.Installed(extman.YTDLP); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("expected yt-dlp removed, err=%v", err)
-	}
-
-	if extChanges.Load() < 3 {
-		t.Fatalf("expected OnExtensionsChanged invoked for install/update/import/remove, got %d", extChanges.Load())
-	}
-
-	assertReactiveClean(t, tt)
 }
 
 func TestV2LibraryTMDBKeyTest(t *testing.T) {
@@ -1032,8 +873,17 @@ func TestV2LibraryTMDBKeyTest(t *testing.T) {
 	t.Cleanup(tt.Close)
 	tt.Frame()
 
-	if _, ok := scrollUntilVisible(tt, "Test", 12); !ok {
-		t.Fatal("Test button not found on Library page")
+	if _, ok := scrollUntilVisible(tt, "TMDB API key", 12); !ok {
+		t.Fatal("TMDB API key row not found on Library page")
+	}
+	if err := tt.Click("TMDB API key"); err != nil {
+		t.Fatalf("open TMDB API key modal: %v", err)
+	}
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+	if _, ok := tt.Find("Test"); !ok {
+		t.Fatal("Test button not found in TMDB API key modal")
 	}
 
 	// 1. Clicking "Test" with an empty key shows empty-key warning without calling OnTestTMDBKey.
@@ -1054,7 +904,7 @@ func TestV2LibraryTMDBKeyTest(t *testing.T) {
 	// 2. Clicking "Test" with a typed key invokes OnTestTMDBKey with typed key + mirror URL and shows green success status.
 	testRes = library.TMDBTestResult{AuthKind: "v4", Latency: 42 * time.Millisecond}
 	testErr = nil
-	if err := tt.Click("TMDB API key"); err != nil {
+	if err := tt.Click("TMDB API key Input"); err != nil {
 		t.Fatalf("focus TMDB API key input: %v", err)
 	}
 	tt.Type("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.sig")
@@ -1190,65 +1040,63 @@ func TestMergedMediaAndSyncPageRedirectsAndSearch(t *testing.T) {
 	t.Cleanup(tt.Close)
 	tt.Frame()
 
-	// 1. Sidebar has ONE combined "Media & Sync" entry and NO orphan "Media & Sync" group header or separate Library/Downloads/Cloud Sync items.
+	// 1. Sidebar has ONE "Library" entry (no "Media & Sync" or separate Downloads/Cloud Sync items).
 	if _, ok := tt.Find("Sidebar Group Label Media & Sync"); ok {
 		t.Fatal("orphan Media & Sync sidebar group header should not exist")
 	}
-	var foundMerged, foundSeparate bool
+	var foundLibrary, foundUnexpected bool
 	for _, info := range tt.AccessAll() {
 		if info.Role == ui.RoleButton && info.UnclippedBounds.X < 224 {
 			switch info.Name {
-			case "Media & Sync":
-				foundMerged = true
-			case "Library", "Downloads", "Cloud Sync":
-				foundSeparate = true
+			case "Library":
+				foundLibrary = true
+			case "Media & Sync", "Downloads", "Cloud Sync":
+				foundUnexpected = true
 			}
 		}
 	}
-	if !foundMerged {
-		t.Fatal("expected merged Media & Sync button in sidebar")
+	if !foundLibrary {
+		t.Fatal("expected Library button in sidebar")
 	}
-	if foundSeparate {
-		t.Fatal("did not expect separate Library, Downloads, or Cloud Sync buttons in sidebar")
+	if foundUnexpected {
+		t.Fatal("did not expect Media & Sync, Downloads, or Cloud Sync buttons in sidebar")
 	}
 
-	// 2. Navigate to Media & Sync -> renders Library, Offline Downloads, and Cloud Sync together on one scroll page.
+	// 2. Navigate to Library -> renders Library and Offline Downloads (Cloud Sync moved to General).
 	w.SelectPage(PageLibrary)
 	tt.Frame()
 	for _, want := range []string{
 		"Scanning & Sources",
 		"Metadata Scraping",
 		"Offline Downloads",
-		"Cloud Sync",
 	} {
 		if !tt.HasText(want) {
-			t.Fatalf("unified Media & Sync page missing section %q", want)
+			t.Fatalf("Library page missing section %q", want)
 		}
 	}
+	if tt.HasText("Cloud Sync") {
+		t.Fatal("Library page should not contain Cloud Sync (relocated to General)")
+	}
 	if tt.HasText("Artwork & Poster Cache") {
-		t.Fatal("Media & Sync page should not contain Artwork & Poster Cache (relocated to Storage)")
+		t.Fatal("Library page should not contain Artwork & Poster Cache (relocated to Storage)")
 	}
 
 	// Verify hidden status banners do NOT create phantom double gaps between adjacent sections.
 	metaCard, okMeta := tt.Find("Settings Card " + sectionID(PageLibrary, "Metadata Scraping") + " 2")
 	dlCard, okDL := tt.Find("Settings Card " + sectionID(PageLibrary, "Offline Downloads") + " 0")
-	dlCard2, okDL2 := tt.Find("Settings Card " + sectionID(PageLibrary, "Offline Downloads") + " 1")
-	syncCard, okSync := tt.Find("Settings Card " + sectionID(PageLibrary, "Cloud Sync") + " 0")
-	if !okMeta || !okDL || !okDL2 || !okSync {
-		t.Fatalf("missing expected cards on Media & Sync page (meta=%v dl0=%v dl1=%v sync=%v)", okMeta, okDL, okDL2, okSync)
+	_, okDL2 := tt.Find("Settings Card " + sectionID(PageLibrary, "Offline Downloads") + " 1")
+	if !okMeta || !okDL || !okDL2 {
+		t.Fatalf("missing expected cards on Library page (meta=%v dl0=%v dl1=%v)", okMeta, okDL, okDL2)
 	}
-	// Normal section gap is 20 DIP + ~14-18 DIP section title + 10 DIP title-to-card gap (~46 DIP total).
-	// A phantom empty Frameless section would inflate this by an extra +20 DIP (~66+ DIP).
+	// Normal section gap is settingsSectionGap (32 DIP) + ~14-18 DIP section title + settingsSectionTitleGap (12 DIP) (~60 DIP total).
+	// A phantom empty Frameless section would inflate this by an extra +32 DIP (~92+ DIP).
+	maxNormalGap := settingsSectionGap + settingsSectionTitleGap + 28
 	metaToDL := dlCard.Y - (metaCard.Y + metaCard.H)
-	dlToSync := syncCard.Y - (dlCard2.Y + dlCard2.H)
-	if metaToDL > 56 {
-		t.Errorf("gap from Metadata Scraping card to Offline Downloads card = %.1f DIP, want <= 56 DIP (no phantom banner gap)", metaToDL)
-	}
-	if dlToSync > 56 {
-		t.Errorf("gap from Offline Downloads card to Cloud Sync card = %.1f DIP, want <= 56 DIP (no phantom banner gap)", dlToSync)
+	if metaToDL > maxNormalGap {
+		t.Errorf("gap from Metadata Scraping card to Offline Downloads card = %.1f DIP, want <= %.1f DIP (no phantom banner gap)", metaToDL, maxNormalGap)
 	}
 
-	// 3. Backwards-compatible SelectPage redirects target the matching section on PageLibrary.
+	// 3. Backwards-compatible SelectPage redirects target Library and General cleanly.
 	w.SelectPage(PageGeneral)
 	w.SelectPage(PageDownloads)
 	tt.Frame()
@@ -1259,46 +1107,95 @@ func TestMergedMediaAndSyncPageRedirectsAndSearch(t *testing.T) {
 		t.Fatalf("SelectPage(PageDownloads) selectedSec = %q, want %q", got, sectionID(PageLibrary, "Offline Downloads"))
 	}
 
-	w.SelectPage(PageGeneral)
+	w.SelectPage(PageLibrary)
 	w.SelectPage(PageSync)
 	tt.Frame()
-	if got := w.selectedPage.Peek(); got != PageLibrary {
-		t.Fatalf("SelectPage(PageSync) selectedPage = %q, want %q", got, PageLibrary)
+	if got := w.selectedPage.Peek(); got != PageGeneral {
+		t.Fatalf("SelectPage(PageSync) selectedPage = %q, want %q", got, PageGeneral)
 	}
-	if got := w.selectedSec.Peek(); got != sectionID(PageLibrary, "Cloud Sync") {
-		t.Fatalf("SelectPage(PageSync) selectedSec = %q, want %q", got, sectionID(PageLibrary, "Cloud Sync"))
+	if got := w.selectedSec.Peek(); got != sectionID(PageGeneral, "Cloud Sync") {
+		t.Fatalf("SelectPage(PageSync) selectedSec = %q, want %q", got, sectionID(PageGeneral, "Cloud Sync"))
 	}
 
-	w.SelectPage(PageGeneral)
+	w.SelectPage(PageLibrary)
 	w.SelectPage("cloud-sync")
 	tt.Frame()
-	if got := w.selectedPage.Peek(); got != PageLibrary {
-		t.Fatalf("SelectPage(\"cloud-sync\") selectedPage = %q, want %q", got, PageLibrary)
+	if got := w.selectedPage.Peek(); got != PageGeneral {
+		t.Fatalf("SelectPage(\"cloud-sync\") selectedPage = %q, want %q", got, PageGeneral)
 	}
-	if got := w.selectedSec.Peek(); got != sectionID(PageLibrary, "Cloud Sync") {
-		t.Fatalf("SelectPage(\"cloud-sync\") selectedSec = %q, want %q", got, sectionID(PageLibrary, "Cloud Sync"))
+	if got := w.selectedSec.Peek(); got != sectionID(PageGeneral, "Cloud Sync") {
+		t.Fatalf("SelectPage(\"cloud-sync\") selectedSec = %q, want %q", got, sectionID(PageGeneral, "Cloud Sync"))
 	}
 
-	// 4. Global search routes library, download, and cloud sync hits cleanly to PageLibrary ("Media & Sync").
+	// 4. Global search routes library/download hits to PageLibrary ("Library") and sync hits to PageGeneral ("General").
 	for _, tc := range []struct {
-		query string
-		label string
+		query    string
+		label    string
+		wantPage string
 	}{
-		{"download directory", "Download directory — Media & Sync"},
-		{"enable cloud sync", "Enable cloud sync — Media & Sync"},
-		{"auto-scan media library", "Auto-scan media library sources — Media & Sync"},
+		{"download directory", "Download directory — Library", PageLibrary},
+		{"auto-scan media library", "Auto-scan media library sources — Library", PageLibrary},
+		{"icloud cloud sync", "iCloud Cloud Sync — General", PageGeneral},
+		{"beebackup", "Local Encrypted Backup (.beebackup) — General", PageGeneral},
 	} {
-		w.SelectPage(PageGeneral)
+		w.SelectPage(PageVideo)
 		w.searchQuery.Set(tc.query)
 		tt.Frame()
 		if err := tt.Click(tc.label); err != nil {
 			t.Fatalf("click search result %q: %v", tc.label, err)
 		}
 		tt.Frame()
-		if got := w.selectedPage.Peek(); got != PageLibrary {
-			t.Fatalf("search %q landed on page=%q, want %q", tc.query, got, PageLibrary)
+		if got := w.selectedPage.Peek(); got != tc.wantPage {
+			t.Fatalf("search %q landed on page=%q, want %q", tc.query, got, tc.wantPage)
 		}
 	}
 
 	assertReactiveClean(t, tt)
+}
+
+func TestResolverPluginPage(t *testing.T) {
+	t.Run("user manages the resolver only from its installed plugin page", func(t *testing.T) {
+		// Given a fresh profile, Network contains no resolver controls.
+		dir := t.TempDir()
+		t.Setenv("PATH", dir)
+		mgr, err := plugin.NewManager(filepath.Join(dir, "plugins"), plugin.InstanceOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = mgr.Close() })
+		cfg, _ := config.OpenStore("")
+		tool := ytdlp.New(mgr, dir, sourceplugin.Store())
+		w := New(SettingsDeps{Config: cfg, Plugins: mgr, PluginStore: sourceplugin.Store(), PluginTools: map[string]plugin.ExecutableTool{extman.YTDLP: tool}, OnPluginSettingChanged: mgr.SetSetting})
+		t.Cleanup(w.Close)
+		w.SelectPage(PageNetwork)
+		tt := ui.NewTester(w.View(), 1100, 1100)
+		t.Cleanup(tt.Close)
+		tt.Frame()
+		if tt.HasText("yt-dlp") || w.schemaPageID(extman.YTDLP) != "" {
+			t.Fatal("resolver controls visible before installation")
+		}
+		// When the user installs and opens the package's settings.
+		if _, err := sourceplugin.Store().InstallBundled(t.Context(), extman.YTDLP, mgr); err != nil {
+			t.Fatal(err)
+		}
+		tool.Refresh()
+		w.Plugins().RefreshInstalled()
+		w.SelectPage(w.schemaPageID(extman.YTDLP))
+		tt.Frame()
+		for _, label := range []string{"Download yt-dlp", "Custom yt-dlp search path", "Extra yt-dlp options"} {
+			if !tt.HasText(label) {
+				t.Fatalf("missing %s, got %v", label, tt.Texts())
+			}
+		}
+		// Then disabling the plugin also removes its settings page.
+		if err := mgr.Disable(extman.YTDLP); err != nil {
+			t.Fatal(err)
+		}
+		tool.Refresh()
+		w.Plugins().RefreshInstalled()
+		tt.Frame()
+		if w.schemaPageID(extman.YTDLP) != "" {
+			t.Fatal("disabled resolver kept its page")
+		}
+	})
 }

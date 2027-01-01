@@ -71,7 +71,7 @@ func TestMovieSourceSizes(t *testing.T) {
 		checkPluginE2E(t, tt.Click(i18n.T("welcome.detail.version")))
 		if !awaitPluginCondition(3*time.Second, func() bool {
 			tt.Frame()
-			return tt.HasExactText("≈2.0 MiB") && tt.HasExactText("≈4.0 MiB") && tt.HasExactText("5.0 MiB") && tt.HasExactText("—")
+			return tt.HasExactText("≈2.0 MiB") && tt.HasExactText("≈4.0 MiB") && tt.HasExactText("5.0 MiB") && tt.HasExactText(i18n.T("playbackSource.unavailable"))
 		}) {
 			t.Fatalf("source sizes missing: %v", tt.Texts())
 		}
@@ -103,8 +103,15 @@ func TestMovieSourceSizes(t *testing.T) {
 		w.Refresh()
 		tt.Frame()
 		tt.Frame()
-		if !tt.HasExactText(i18n.T("enum.seekOption.auto")) || !tt.HasText("≈2.0 MiB") {
+		if !tt.HasExactText(i18n.T("playbackSource.smart")) || !tt.HasText("≈2.0 MiB") || tt.HasText("file:") {
 			t.Fatalf("selection after catalog refresh: %v", tt.Texts())
+		}
+		var played string
+		w.OnOpenURL = func(raw string) { played = raw }
+		checkPluginE2E(t, tt.Click(i18n.T("welcome.detail.play")))
+		detail, ok := lib.GetDetail(cards[0].ID)
+		if !ok || played == "" || played != detail.PlayURL {
+			t.Fatalf("removed route did not return to automatic playback: %q", played)
 		}
 	})
 }

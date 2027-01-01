@@ -217,8 +217,7 @@ func (w *WelcomeWindow) renderAboutView(_ context.Context, colors func() studio.
 			s.Width(s.Fill),
 			s.Gap(14),
 			s.Dynamic(func() s.Attr {
-				px := currentPagePadX()
-				return s.Padding(PagePadTop, px, PagePadBottom, px)
+				return s.Padding(PagePadTop, effectivePagePadRight(), PagePadBottom+nativeDockScrollBottomInset(), effectivePagePadLeft())
 			}),
 		).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {

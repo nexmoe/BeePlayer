@@ -31,7 +31,10 @@ func TestDesktopMCP(t *testing.T) {
 		const id = "org.example.catalog"
 		dir := t.TempDir()
 		original := installV2(t, dir, id, false, map[string]any{"permissions": []string{"beeplayer-source", "network-request"}, "allowedDomains": []string{"example.org"}}, `globalThis.original = "installed"`)
-		checkout := installV2(t, t.TempDir(), id, false, map[string]any{"permissions": []string{"beeplayer-source", "network-request"}, "allowedDomains": []string{"example.org"}}, `beeplayer.vfs.registerProvider({id:"tv",name:"TV",scan:false,scrape:false,multiInstance:true,
+		checkout := installV2(t, t.TempDir(), id, false, map[string]any{
+			"permissions": []string{"beeplayer-source", "network-request"}, "allowedDomains": []string{"example.org"},
+			"activationEvents": []string{"onSource:" + id},
+		}, `beeplayer.vfs.registerProvider({id:"tv",name:"TV",scan:false,scrape:false,multiInstance:true,
  library:{categories:[{id:"live",label:"Channels"}],filters:[{id:"group",label:"Group"}]},
  getMetadata:()=>({genres:["Daily"],runtimeSec:123}),
  search:q=>[{name:q,path:"station",mediaKind:"video",live:true}],

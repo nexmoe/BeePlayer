@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/nexmoe/BeePlayer/internal/ai"
@@ -110,13 +111,7 @@ func (h *pluginHostsV2) ApproveTool(ctx context.Context, id, name string, input 
 }
 
 func (h *pluginHostsV2) ExtMan(_ context.Context, c plugin.HostCall) (plugin.HostResult, error) {
-	// Expose only operations implemented by the extension manager. No shell
-	// command or executable path is ever accepted from the plugin.
-	m, e := h.a.extensionManager()
-	if e != nil {
-		return result(nil, e)
-	}
-	installed, e := m.Installed(str(arg(c, 0)))
+	desc, e := h.a.extensionDescriptor(str(arg(c, 0)))
 	method := str(arg(c, 1))
 	if method == "isInstalled" {
 		return result(e == nil, nil)
@@ -126,9 +121,9 @@ func (h *pluginHostsV2) ExtMan(_ context.Context, c plugin.HostCall) (plugin.Hos
 	}
 	switch method {
 	case "", "installed", "info", "getInfo":
-		return result(installed.Descriptor, nil)
+		return result(desc, nil)
 	case "version", "getVersion":
-		return result(installed.Descriptor.Version, nil)
+		return result(desc.Version, nil)
 	}
 	return result(nil, fmt.Errorf("unsupported extension method %q", method))
 }
@@ -354,7 +349,8 @@ func buildPluginVFSProvider(sourceID, name string, fields map[string]string, met
 			return nil, fs.ErrInvalid
 		}
 		if method == "resolveStream" {
-			if site, _ := ctx.Value(playbackSourceKey{}).(string); site != "" {
+			site, _ := ctx.Value(playbackSourceKey{}).(string)
+			if site = cmp.Or(vfs.DownloadRoute(ctx), site); site != "" {
 				if active.library.PlaybackSourceFilter == "" {
 					return nil, fs.ErrInvalid
 				}
@@ -408,6 +404,13 @@ func buildPluginVFSProvider(sourceID, name string, fields map[string]string, met
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
+			}
+			// Only forward a known cause. The callback's message may contain
+			// upstream URLs, credentials or a response body.
+			for _, cause := range []error{context.DeadlineExceeded, vfs.ErrCatalogNetwork, fs.ErrNotExist, fs.ErrClosed, fs.ErrInvalid} {
+				if errors.Is(err, cause) {
+					return cause
+				}
 			}
 			return errors.New("catalog provider request failed")
 		}
@@ -538,11 +541,19 @@ func (h *pluginHostsV2) VFS(ctx context.Context, c plugin.HostCall) (plugin.Host
 			schema = arg(c, 1)
 		}
 	}
+	refreshSourceChoices := func() {
+		h.onUI(func() {
+			if w := h.a.WelcomeWindow; w != nil {
+				w.RefreshPluginLayout()
+			}
+		})
+	}
 	var offs []func()
 	release := func() {
 		for _, off := range offs {
 			off()
 		}
+		refreshSourceChoices()
 	}
 	if schema != nil {
 		s := welcome.PluginSourceSchema{Label: cmp.Or(str(spec["name"]), key)}
@@ -557,6 +568,7 @@ func (h *pluginHostsV2) VFS(ctx context.Context, c plugin.HostCall) (plugin.Host
 		offs = append(offs, h.register(&pluginBinding{kind: "sourceSchema", key: key, call: c, data: s}, nil))
 	}
 	if c.Method == "vfs.registerConfigSchema" {
+		refreshSourceChoices()
 		return plugin.HostResult{Release: release}, nil
 	}
 	if c.Instance != "global" {
@@ -651,6 +663,7 @@ func (h *pluginHostsV2) VFS(ctx context.Context, c plugin.HostCall) (plugin.Host
 		}
 		_ = p.Close()
 	}))
+	refreshSourceChoices()
 	return plugin.HostResult{Release: release}, nil
 }
 
@@ -686,6 +699,11 @@ func (a *Application) pluginSecretFieldKeys(pluginID, key string) map[string]boo
 
 func (a *Application) configurePluginSource(ctx context.Context, id string, cfg welcome.SourceConfig) (library.Source, error) {
 	if _, err := a.sourceBinding(cfg); errors.Is(err, fs.ErrNotExist) {
+		if id == "" {
+			if p := a.sourcePlugin(cfg.PluginID); p == nil || !p.Enabled {
+				return library.Source{}, errors.New(i18n.T("welcome.sources.pluginUnavailable"))
+			}
+		}
 		if _, err := a.prepareSourcePlugin(ctx, cfg.PluginID); err != nil {
 			return library.Source{}, err
 		}
@@ -902,7 +920,9 @@ func (a *Application) deletePluginSource(ctx context.Context, row library.Source
 	a.media.catalog.invalidate(row.ID)
 	if meta, e := a.sourceBinding(cfg); e == nil {
 		if onDel := meta.call.Callbacks["0.onDelete"]; onDel != nil {
-			_, _ = onDel(ctx, map[string]any{"sourceId": row.ID})
+			hookCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			_, _ = onDel(hookCtx, map[string]any{"sourceId": row.ID})
+			cancel()
 		}
 		if !meta.multiInstance {
 			meta.singleton.Store(nil)

@@ -18,7 +18,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
 
-// FilterWindow implements IINA's FilterWindowController, reusable for both
+// FilterWindow edits presets and active filters for both
 // Video Filters (config.VideoFilters) and Audio Filters (config.AudioFilters).
 type FilterWindow struct {
 	kind  config.FilterKind
@@ -192,6 +192,8 @@ func (w *FilterWindow) Show() *mygo.Window {
 		win.Focus()
 		return win
 	}
+	w.mu.Unlock()
+
 	win := mygo.NewWindow(mygo.WindowOptions{
 		Title:     w.Title(),
 		Width:     640,
@@ -201,6 +203,7 @@ func (w *FilterWindow) Show() *mygo.Window {
 		StateKey:  "beeplayer.filter." + string(w.kind),
 		Content:   ui.View(w.View),
 	})
+	w.mu.Lock()
 	w.win = win
 	w.mu.Unlock()
 

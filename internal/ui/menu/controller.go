@@ -21,7 +21,7 @@ import (
 	bui "github.com/nexmoe/BeePlayer/internal/ui"
 )
 
-// Standard IINA aspect ratio and crop presets.
+// Standard aspect ratio and crop presets.
 var (
 	StandardAspects = []string{"4:3", "5:4", "16:9", "16:10", "1:1", "3:2", "2.35:1", "2.39:1"}
 	StandardRotates = []int{0, 90, 180, 270}
@@ -65,7 +65,7 @@ type MenuDeps struct {
 }
 
 // MenuController builds and dynamically refreshes BeePlayer's native application,
-// context, and Dock menus with 1:1 IINA hierarchy parity.
+// context, and Dock menus.
 type MenuController struct {
 	deps MenuDeps
 
@@ -87,7 +87,7 @@ func New(deps MenuDeps) *MenuController {
 	}
 	mc := &MenuController{deps: deps}
 	if deps.PluginMenus != nil {
-		deps.PluginMenus.SetOnChange(mc.Refresh)
+		deps.PluginMenus.SetOnChange(mc.scheduleRefresh)
 	}
 	return mc
 }
@@ -116,6 +116,16 @@ func (mc *MenuController) Refresh() {
 	}
 }
 
+// Plugin lifecycle operations can hold their activation lock while changing
+// menus. Post the refresh so the worker never waits for the UI thread.
+func (mc *MenuController) scheduleRefresh() {
+	if mygo.App.IsReady() {
+		mygo.App.WhenReady(mc.Refresh)
+		return
+	}
+	mc.Refresh()
+}
+
 // BindLifecycle subscribes to active player changes, state snapshots, and menu-affecting
 // preferences so menus stay synchronized automatically. Call the returned function to unsubscribe.
 func (mc *MenuController) BindLifecycle() func() {
@@ -128,13 +138,7 @@ func (mc *MenuController) BindLifecycle() func() {
 	var watchedCore *player.Core
 
 	if mc.deps.PluginUI != nil {
-		cleanups = append(cleanups, mc.deps.PluginUI.Subscribe(func() {
-			if mygo.App.IsReady() {
-				mygo.App.WhenReady(mc.Refresh)
-			} else {
-				mc.Refresh()
-			}
-		}))
+		cleanups = append(cleanups, mc.deps.PluginUI.Subscribe(mc.scheduleRefresh))
 	}
 
 	if mc.deps.History != nil {
@@ -255,7 +259,7 @@ func (mc *MenuController) snapshotFor(core *player.Core) (player.Snapshot, bool)
 	return core.Info.Snapshot(), true
 }
 
-// BuildAppMenu builds the complete IINA menu hierarchy (App, File, Playback, Video,
+// BuildAppMenu builds the application menu hierarchy (App, File, Playback, Video,
 // Audio, Subtitles, Plugin, Window, Help) enriched with PluginUI menu.app.* / menu.plugin slots.
 func (mc *MenuController) BuildAppMenu() *mygo.Menu {
 	core := mc.activeCore()
@@ -429,6 +433,13 @@ func (mc *MenuController) BuildContextMenu(core *player.Core) *mygo.Menu {
 		},
 	)
 	items = mc.appendPluginSlotItems(items, pluginui.SlotMainContextMenu, mc.menuEvalContext(snap, hasCore))
+	items = append(items, &mygo.MenuItem{
+		ID:    "ctx.about",
+		Label: i18n.T("settings.about.title"),
+		Click: func(*mygo.MenuItem, *mygo.Window) {
+			mc.openSettings("about")
+		},
+	})
 	return mygo.NewMenu(items)
 }
 

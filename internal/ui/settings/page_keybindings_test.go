@@ -324,8 +324,8 @@ func TestSettingsKeybindRedesignLayoutAndBehavior(t *testing.T) {
 		t.Fatalf("click Display raw mpv values: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("#@iina open-file") {
-		t.Fatalf("expected raw mpv command '#@iina open-file' when raw mode is ON, texts=%v", tt.Texts())
+	if !tt.HasText("#@beeplayer open-file") {
+		t.Fatalf("expected raw mpv command '#@beeplayer open-file' when raw mode is ON, texts=%v", tt.Texts())
 	}
 	if runtime.GOOS == "darwin" && !tt.HasText("Meta+o") {
 		t.Fatalf("expected raw key token 'Meta+o' alongside keycaps when raw mode is ON")

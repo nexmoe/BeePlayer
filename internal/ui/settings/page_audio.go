@@ -76,19 +76,19 @@ func (w *SettingsWindow) buildPageAudio() *Page {
 				Items: []*Item{
 					SwitchRow(cfg, config.KeyEnableInitialVolume,
 						i18n.T("settings.audio.setInitialVol"),
-						i18n.T("settings.audio.setInitialVolDesc"),
+						"",
 						"volume", "initial",
-					).WithIcon("volume").WithNested(
+					).WithIcon("volume").WithNestedWhen(cfg, config.KeyEnableInitialVolume,
 						IntRow(cfg, config.KeyInitialVolume,
 							i18n.T("settings.audio.initialVol"),
-							i18n.T("settings.audio.initialVolDesc"),
+							"",
 							0, 1000, "%",
 							"volume", "initial",
 						),
 					),
 					IntRow(cfg, config.KeyMaxVolume,
 						i18n.T("settings.audio.maxVol"),
-						i18n.T("settings.audio.maxVolDesc"),
+						"",
 						100, 1000, "%",
 						"volume", "boost", "max", "1000",
 					).WithIcon("speaker"),
@@ -100,15 +100,11 @@ func (w *SettingsWindow) buildPageAudio() *Page {
 				Items: []*Item{
 					IntRow(cfg, config.KeyAudioThreads,
 						i18n.T("settings.audio.threads"),
-						i18n.T("settings.audio.threadsDesc"),
+						"",
 						0, 16, "",
 						"threads", "audio",
 					).WithIcon("cpu"),
-					InlineRow(i18n.T("settings.audio.device"),
-						i18n.T("settings.audio.deviceDesc"),
-						func(rc *renderCtx) { w.renderAudioDeviceSelector(rc) },
-						"audio device", "output", "speakers", "headphones",
-					).WithIcon("music"),
+					w.audioDeviceRow(),
 					ExpandableSection(i18n.T("settings.audio.spdif"), i18n.T("settings.audio.spdifDesc"), false, []*Item{
 						SwitchRow(cfg, config.KeySpdifAC3, "AC3 (Dolby Digital)", "", "spdif", "ac3"),
 						SwitchRow(cfg, config.KeySpdifDTS, "DTS", "", "spdif", "dts"),
@@ -167,10 +163,11 @@ func (w *SettingsWindow) buildPageAudio() *Page {
 						},
 						"gapless", "audio",
 					),
-					StringRow(cfg, config.KeyAudioLanguage,
+					TextModalRow(cfg, config.KeyAudioLanguage,
 						i18n.T("settings.audio.preferredLang"),
-						i18n.T("settings.audio.preferredLangDesc"),
+						"",
 						"eng,jpn,zho",
+						i18n.T("common.default"),
 						"language", "audio track",
 					).WithIcon("languages"),
 				},
@@ -194,47 +191,9 @@ func audioDelayRow(cfg *config.Store) *Item {
 			func(v float64) { _ = cfg.Set(config.KeyAudioDelay, clampRoundDelay(v)) },
 		)
 
-		ui.Column().Style(
-			s.Width(s.Fill),
-			s.Padding(12, settingsCardPadX),
-			s.Gap(10),
-			s.Dynamic(func() s.Attr {
-				sc := rc.sc()
-				if rc.isHighlighted(title, config.KeyAudioDelay) {
-					return s.Background(sc.brand.Alpha(0.12))
-				}
-				return s.Attr{}
-			}),
-		).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(settingsCardIconGap)).Children(func() {
-				if it.Icon != "" || rc.iconColumn {
-					renderCardIconSlot(rc, it.Icon, title)
-				}
-				ui.Column().Role(ui.RoleNone).Label("Row Text " + title).Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-					ui.Text(title).Style(s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
-						fs := float32(13)
-						if rc.isBigScreen() {
-							fs = SettingsTVMetrics(true, 0, 0).TitleFontSize
-						}
-						return s.Of(s.FontSize(fs), s.TextColor(rc.sc().textPrimary))
-					}))
-					ui.Text(desc).Style(s.LineHeight(1.4), s.Dynamic(func() s.Attr {
-						fs := float32(11.5)
-						if rc.isBigScreen() {
-							fs = SettingsTVMetrics(true, 0, 0).DescFontSize
-						}
-						return s.Of(s.FontSize(fs), s.TextColor(rc.sc().textSecondary))
-					}))
-				})
-			})
-
-			bodyPadLeft := float32(0)
-			if !rc.isCompact() && (it.Icon != "" || rc.iconColumn) {
-				bodyPadLeft = settingsCardIconBoxSize + settingsCardIconGap
-			}
+		renderSettingsBlock(rc, it, func(rc *renderCtx) {
 			rowStyle := []s.Attr{
 				s.Width(s.Fill),
-				s.Padding(0, 0, 0, bodyPadLeft),
 				s.Align(s.Center),
 				s.Gap(8),
 			}
@@ -394,48 +353,10 @@ func audioEqualizerRow(cfg *config.Store) *Item {
 			})
 		}
 
-		ui.Column().Style(
-			s.Width(s.Fill),
-			s.Padding(12, settingsCardPadX),
-			s.Gap(12),
-			s.Dynamic(func() s.Attr {
-				sc := rc.sc()
-				if rc.isHighlighted(title, config.KeyAudioEQPreset) {
-					return s.Background(sc.brand.Alpha(0.12))
-				}
-				return s.Attr{}
-			}),
-		).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(settingsCardIconGap)).Children(func() {
-				if it.Icon != "" || rc.iconColumn {
-					renderCardIconSlot(rc, it.Icon, title)
-				}
-				ui.Column().Role(ui.RoleNone).Label("Row Text " + title).Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-					ui.Text(title).Style(s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
-						fs := float32(13)
-						if rc.isBigScreen() {
-							fs = SettingsTVMetrics(true, 0, 0).TitleFontSize
-						}
-						return s.Of(s.FontSize(fs), s.TextColor(rc.sc().textPrimary))
-					}))
-					ui.Text(desc).Style(s.LineHeight(1.4), s.Dynamic(func() s.Attr {
-						fs := float32(11.5)
-						if rc.isBigScreen() {
-							fs = SettingsTVMetrics(true, 0, 0).DescFontSize
-						}
-						return s.Of(s.FontSize(fs), s.TextColor(rc.sc().textSecondary))
-					}))
-				})
-			})
-
-			bodyPadLeft := float32(0)
-			if !rc.isCompact() && (it.Icon != "" || rc.iconColumn) {
-				bodyPadLeft = settingsCardIconBoxSize + settingsCardIconGap
-			}
+		renderSettingsBlock(rc, it, func(rc *renderCtx) {
 
 			ui.Column().Style(
 				s.Width(s.Fill),
-				s.Padding(0, 0, 0, bodyPadLeft),
 				s.Gap(10),
 			).Children(func() {
 				// Top bar: Preset selector + Reset button
@@ -622,67 +543,73 @@ func audioEqualizerRow(cfg *config.Store) *Item {
 	return it
 }
 
-func (w *SettingsWindow) renderAudioDeviceSelector(rc *renderCtx) {
-	cfg := w.deps.Config
-	devSig := bindPref(cfg, config.KeyAudioDevice,
-		func() string {
-			v := cfg.String(config.KeyAudioDevice)
-			if v == "" {
-				return "auto"
+func (w *SettingsWindow) audioDeviceRow() *Item {
+	title := i18n.T("settings.audio.device")
+	it := &Item{
+		Title:    title,
+		Icon:     "music",
+		Keywords: []string{"audio device", "output", "speakers", "headphones"},
+		PrefKey:  config.KeyAudioDevice,
+	}
+	it.Render = func(rc *renderCtx) {
+		cfg := w.deps.Config
+		devSig := bindPref(cfg, config.KeyAudioDevice,
+			func() string {
+				v := cfg.String(config.KeyAudioDevice)
+				if v == "" {
+					return "auto"
+				}
+				return v
+			},
+			func(v string) { _ = cfg.Set(config.KeyAudioDevice, v) },
+		)
+
+		values := []string{"auto"}
+		labels := map[string]string{"auto": i18n.T("menu.audio.autoselectDevice")}
+		if w.deps.Players != nil {
+			if active := w.deps.Players.Active(); active != nil {
+				for _, dev := range active.Info.Snapshot().AudioDevices {
+					if dev.Name == "" || dev.Name == "auto" {
+						continue
+					}
+					values = append(values, dev.Name)
+					desc := dev.Desc
+					if desc == "" {
+						desc = dev.Name
+					}
+					labels[dev.Name] = desc
+				}
+			}
+		}
+		cur := devSig.Peek()
+		if cur != "" {
+			if _, exists := labels[cur]; !exists {
+				values = append(values, cur)
+				desc := cfg.String(config.KeyAudioDeviceDesc)
+				if desc == "" {
+					desc = cur
+				}
+				labels[cur] = desc
+			}
+		}
+
+		renderSelectOrDrawerRow(rc, it.Icon, title, "", config.KeyAudioDevice, devSig, values, func(v string) string {
+			if lbl, ok := labels[v]; ok {
+				return lbl
 			}
 			return v
-		},
-		func(v string) { _ = cfg.Set(config.KeyAudioDevice, v) },
-	)
+		}, 176, 240)
 
-	values := []string{"auto"}
-	labels := map[string]string{"auto": i18n.T("menu.audio.autoselectDevice")}
-	if w.deps.Players != nil {
-		if active := w.deps.Players.Active(); active != nil {
-			for _, dev := range active.Info.Snapshot().AudioDevices {
-				if dev.Name == "" || dev.Name == "auto" {
-					continue
-				}
-				values = append(values, dev.Name)
-				desc := dev.Desc
-				if desc == "" {
-					desc = dev.Name
-				}
-				labels[dev.Name] = desc
+		devDescInit := false
+		ui.Watch(devSig.Get, func(v, _ string) {
+			if !devDescInit {
+				devDescInit = true
+				return
 			}
-		}
-	}
-	cur := devSig.Peek()
-	if cur != "" {
-		if _, exists := labels[cur]; !exists {
-			values = append(values, cur)
-			desc := cfg.String(config.KeyAudioDeviceDesc)
-			if desc == "" {
-				desc = cur
+			if lbl, ok := labels[v]; ok {
+				_ = cfg.Set(config.KeyAudioDeviceDesc, lbl)
 			}
-			labels[cur] = desc
-		}
+		})
 	}
-
-	sel := settingsSelectNamed(rc, devSig, values, func(v string) string {
-		if lbl, ok := labels[v]; ok {
-			return lbl
-		}
-		return v
-	}).Label(i18n.T("settings.audio.device"))
-	if rc.isCompact() {
-		sel.Style(s.Width(s.Fill), s.MinWidth(0))
-	} else {
-		sel.Style(s.MinWidth(176), s.MaxWidth(240))
-	}
-	devDescInit := false
-	ui.Watch(devSig.Get, func(v, _ string) {
-		if !devDescInit {
-			devDescInit = true
-			return
-		}
-		if lbl, ok := labels[v]; ok {
-			_ = cfg.Set(config.KeyAudioDeviceDesc, lbl)
-		}
-	})
+	return it
 }

@@ -6,6 +6,7 @@ import (
 
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/player"
+	"github.com/nexmoe/BeePlayer/internal/ui/components"
 )
 
 type timelinePreviewRequest struct {
@@ -13,6 +14,7 @@ type timelinePreviewRequest struct {
 	bucket     float64
 	cancel     context.CancelFunc
 	thumbnail  *model.Thumbnail
+	status     components.ThumbnailPreviewStatus
 }
 
 func (w *MainWindow) cancelTimelinePreview() {
@@ -22,41 +24,87 @@ func (w *MainWindow) cancelTimelinePreview() {
 	}
 }
 
-func (w *MainWindow) timelineThumbnail(snap player.Snapshot, sec float64) *model.Thumbnail {
-	if w.core == nil {
-		return nil
+func (w *MainWindow) updateTimelinePreview(state *components.ThumbnailPeekState, snap player.Snapshot) {
+	state.VideoWidth, state.VideoHeight = snap.VideoDisplaySize()
+	state.Thumbnail, state.Status = w.timelineThumbnail(snap, state.TimeSec)
+}
+
+func (w *MainWindow) refreshTimelinePreview(previous, snap player.Snapshot) {
+	if previous.PlaybackGeneration != snap.PlaybackGeneration || previous.CurrentURL != snap.CurrentURL ||
+		(snap.State != model.StatePlaying && snap.State != model.StatePaused) {
+		w.clearThumbnailPeek()
+		return
+	}
+	before := w.peekStateSig.Peek()
+	if !before.Visible {
+		return
+	}
+	next := before
+	if previous.ThumbnailCount != snap.ThumbnailCount || previous.ThumbnailsProgress != snap.ThumbnailsProgress ||
+		previous.ThumbnailsFailed != snap.ThumbnailsFailed || previous.FileFormat != snap.FileFormat ||
+		previous.IsAudioOnly != snap.IsAudioOnly || previous.Live != snap.Live || previous.CanSeek() != snap.CanSeek() {
+		w.updateTimelinePreview(&next, snap)
+	} else {
+		next.VideoWidth, next.VideoHeight = snap.VideoDisplaySize()
+	}
+	if next != before {
+		w.peekStateSig.Set(next)
+	}
+}
+
+func (w *MainWindow) timelineThumbnail(snap player.Snapshot, sec float64) (*model.Thumbnail, components.ThumbnailPreviewStatus) {
+	if w.core == nil || snap.Live || !snap.CanSeek() || snap.IsAudioOnly == model.MediaIsAudio {
+		w.cancelTimelinePreview()
+		return nil, components.ThumbnailPreviewHidden
 	}
 	if thumb := w.core.Info.ThumbnailAt(sec); thumb != nil {
 		w.cancelTimelinePreview()
-		return thumb
+		return thumb, components.ThumbnailPreviewReady
 	}
-	if !snap.IsNetworkResource || snap.Live || !snap.CanSeek() {
-		return nil
+	if snap.IsNetworkResource {
+		if pending := w.requestTimelinePreview(snap, sec); pending != nil {
+			return pending.thumbnail, pending.status
+		}
 	}
+	if snap.ThumbnailsProgress < 1 {
+		return nil, components.ThumbnailPreviewLoading
+	}
+	if snap.ThumbnailsFailed {
+		return nil, components.ThumbnailPreviewFailed
+	}
+	return nil, components.ThumbnailPreviewUnavailable
+}
+
+func (w *MainWindow) requestTimelinePreview(snap player.Snapshot, sec float64) *timelinePreviewRequest {
 	// Pointer movement inside one time range shares the same preview request.
 	bucket := math.Floor(sec / 2)
 	if pending := w.timelinePreview; pending != nil && pending.generation == snap.PlaybackGeneration && pending.bucket == bucket {
-		return pending.thumbnail
+		return pending
 	}
 	w.cancelTimelinePreview()
 	ctx, cancel := context.WithCancel(context.Background())
-	pending := &timelinePreviewRequest{generation: snap.PlaybackGeneration, bucket: bucket, cancel: cancel}
+	pending := &timelinePreviewRequest{
+		generation: snap.PlaybackGeneration, bucket: bucket, cancel: cancel,
+		status: components.ThumbnailPreviewLoading,
+	}
 	w.timelinePreview = pending
 	if !w.core.RequestTimelineThumbnail(ctx, pending.generation, sec, func(thumb *model.Thumbnail) {
-		if thumb == nil {
-			return
-		}
 		w.PostToView(func() {
 			state := w.peekStateSig.Peek()
 			if w.timelinePreview != pending || !state.Visible || w.snapSig.Peek().PlaybackGeneration != pending.generation {
 				return
 			}
 			pending.thumbnail = thumb
-			state.Thumbnail = thumb
+			pending.status = components.ThumbnailPreviewReady
+			if thumb == nil {
+				pending.status = components.ThumbnailPreviewFailed
+			}
+			state.Thumbnail, state.Status = pending.thumbnail, pending.status
 			w.peekStateSig.Set(state)
 		})
 	}) {
-		cancel()
+		w.cancelTimelinePreview()
+		return nil
 	}
-	return nil
+	return pending
 }

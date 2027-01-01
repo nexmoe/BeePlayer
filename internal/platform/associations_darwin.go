@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
@@ -14,9 +15,8 @@ import (
 
 const (
 	lsregister = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
-	// kLSRolesAll matches Finder, open(1), and System Settings when resolving or
-	// updating default file handlers. Using kLSRolesViewer leaves LSHandlerRoleAll
-	// pointing at the previous application (such as QuickTime Player or IINA).
+	// Legacy Launch Services needs all roles when changing the handler.
+	// On newer macOS the effective Finder choice comes from NSWorkspace.
 	allRoles = ^uint32(0)
 )
 
@@ -91,10 +91,6 @@ func (platformExtras) QueryDefaultExtensions(exts []string) map[string]bool {
 	return result
 }
 
-func (ls launchServices) isDefault(ext string, bundleID objc.ID) bool {
-	return isDarwinDefaultExtension(ls, ext, nsStringToGo(bundleID))
-}
-
 func isDarwinDefaultExtension(ls darwinLaunchServices, ext, bundleID string) bool {
 	if bundleID == "" {
 		return false
@@ -144,8 +140,12 @@ func applyDarwinDefaultHandlers(exts []string, bundleID string, ls darwinLaunchS
 			errs = append(errs, fmt.Errorf("cannot set default handler for .%s: macOS has no declared content type (%s)", ext, uti))
 			continue
 		}
-		if status := ls.setDefaultHandler(uti, allRoles, bundleID); status != 0 {
-			errs = append(errs, fmt.Errorf("set default handler for .%s: Launch Services status %d", ext, status))
+		if err := ls.setDefaultHandler(uti, allRoles, bundleID); err != nil {
+			// Don't queue more system dialogs after a refusal or failure.
+			return fmt.Errorf("set default handler for .%s: %w", ext, err)
+		}
+		if !strings.EqualFold(ls.defaultHandler(uti, allRoles), bundleID) {
+			return ErrAssociationCancelled
 		}
 	}
 	return errors.Join(errs...)
@@ -160,7 +160,7 @@ type darwinLaunchServices interface {
 	contentTypeForExt(ext string) string
 	isDynamicType(uti string) bool
 	defaultHandler(uti string, role uint32) string
-	setDefaultHandler(uti string, role uint32, bundleID string) int32
+	setDefaultHandler(uti string, role uint32, bundleID string) error
 }
 
 type launchServices struct {
@@ -220,6 +220,22 @@ func (ls launchServices) defaultHandler(uti string, role uint32) string {
 	if uti == "" {
 		return ""
 	}
+	// Finder can use a different app than the legacy all-roles record.
+	// Resolve the app the user would actually get by double-clicking.
+	if workspace := defaultAppWorkspace(); workspace != 0 {
+		if contentType := darwinContentType(uti); contentType != 0 {
+			url := workspace.Send(objc.RegisterName("URLForApplicationToOpenContentType:"), contentType)
+			if url == 0 {
+				return ""
+			}
+			bundle := objc.ID(objc.GetClass("NSBundle")).Send(objc.RegisterName("bundleWithURL:"), url)
+			return nsStringToGo(bundle.Send(objc.RegisterName("bundleIdentifier")))
+		}
+	}
+	return ls.legacyDefaultHandler(uti, role)
+}
+
+func (ls launchServices) legacyDefaultHandler(uti string, role uint32) string {
 	handler := ls.copyDefault(nsStringFromGo(uti), role)
 	if handler == 0 {
 		return ""
@@ -228,8 +244,61 @@ func (ls launchServices) defaultHandler(uti string, role uint32) string {
 	return nsStringToGo(handler)
 }
 
-func (ls launchServices) setDefaultHandler(uti string, role uint32, bundleID string) int32 {
-	return ls.setDefault(nsStringFromGo(uti), role, nsStringFromGo(bundleID))
+var defaultAppWorkspace = sync.OnceValue(func() objc.ID {
+	if _, err := purego.Dlopen("/System/Library/Frameworks/AppKit.framework/AppKit", purego.RTLD_NOW|purego.RTLD_LOCAL); err != nil {
+		return 0
+	}
+	workspace := objc.ID(objc.GetClass("NSWorkspace")).Send(objc.RegisterName("sharedWorkspace"))
+	responds := objc.RegisterName("respondsToSelector:")
+	if !objc.Send[bool](workspace, responds, objc.RegisterName("URLForApplicationToOpenContentType:")) ||
+		!objc.Send[bool](workspace, responds, objc.RegisterName("setDefaultApplicationAtURL:toOpenContentType:completionHandler:")) {
+		return 0
+	}
+	return workspace
+})
+
+func darwinContentType(uti string) objc.ID {
+	return objc.ID(objc.GetClass("UTType")).Send(objc.RegisterName("typeWithIdentifier:"), nsStringFromGo(uti))
+}
+
+func (ls launchServices) setDefaultHandler(uti string, role uint32, bundleID string) error {
+	// NSWorkspace completes after consent. The legacy call can return before
+	// the user answers, so only use it on systems without the macOS 12 API.
+	workspace := defaultAppWorkspace()
+	if workspace == 0 {
+		switch status := ls.setDefault(nsStringFromGo(uti), role, nsStringFromGo(bundleID)); status {
+		case 0:
+			return nil
+		case -128: // userCanceledErr
+			return ErrAssociationCancelled
+		default:
+			return fmt.Errorf("Launch Services status %d", status)
+		}
+	}
+	bundle := objc.ID(objc.GetClass("NSBundle")).Send(objc.RegisterName("mainBundle"))
+	appURL := bundle.Send(objc.RegisterName("bundleURL"))
+	contentType := darwinContentType(uti)
+	if appURL == 0 || contentType == 0 {
+		return ErrUnsupported
+	}
+	// Both Home and Settings run association changes on a worker, leaving
+	// the main run loop available to present and complete the system sheet.
+	done := make(chan error, 1)
+	completion := objc.NewBlock(func(_ objc.Block, failure objc.ID) {
+		if failure == 0 {
+			done <- nil
+			return
+		}
+		switch objc.Send[int64](failure, objc.RegisterName("code")) {
+		case -128, 3072: // userCanceledErr, NSUserCancelledError
+			done <- ErrAssociationCancelled
+		default:
+			done <- errors.New(nsStringToGo(failure.Send(objc.RegisterName("localizedDescription"))))
+		}
+	})
+	defer completion.Release()
+	workspace.Send(objc.RegisterName("setDefaultApplicationAtURL:toOpenContentType:completionHandler:"), appURL, contentType, completion)
+	return <-done
 }
 
 func nsStringFromGo(s string) objc.ID {
