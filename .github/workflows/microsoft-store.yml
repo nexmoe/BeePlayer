@@ -1,0 +1,214 @@
+name: Microsoft Store MSIX
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version without leading v (defaults to internal/buildversion/VERSION)"
+        required: false
+        type: string
+      identity_name:
+        description: "Partner Center Package/Identity/Name"
+        required: false
+        default: "Nexmoe.BeePlayer"
+        type: string
+      publisher:
+        description: "Partner Center Package/Identity/Publisher"
+        required: false
+        default: "CN=D23BB833-5C9D-4C6D-80C1-B479A01E5645"
+        type: string
+      publisher_display_name:
+        description: "Partner Center Publisher Display Name"
+        required: false
+        default: "Nexmoe"
+        type: string
+      upload_media_sources_to_release:
+        description: "Also upload beeplayer-windows-amd64-media-sources.tar.gz to the matching GitHub Release"
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: msstore-msix-${{ inputs.version || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  GOPROXY: https://goproxy.cn,direct
+  CGO_ENABLED: "0"
+
+jobs:
+  build-msix:
+    name: Build Windows x64 LGPL Media & Store MSIX
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Resolve version and commit
+        id: meta
+        shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          $ver = if ($env:INPUT_VERSION -and $env:INPUT_VERSION.Trim()) {
+            $env:INPUT_VERSION.Trim() -replace "^v", ""
+          } else {
+            (Get-Content -Raw "internal/buildversion/VERSION").Trim()
+          }
+          $tag = "v$ver"
+          $commit = (git rev-parse HEAD).Trim()
+          $date = (git show -s --format=%cs $commit).Trim()
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "commit=$commit" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "date=$date" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Set up MSYS2 CLANG64 toolchain
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANG64
+          path-type: inherit
+          update: false
+          install: >-
+            mingw-w64-clang-x86_64-toolchain
+            mingw-w64-clang-x86_64-cmake
+            mingw-w64-clang-x86_64-ninja
+            mingw-w64-clang-x86_64-meson
+            mingw-w64-clang-x86_64-nasm
+            mingw-w64-clang-x86_64-python-jinja
+            make
+            diffutils
+            patch
+            tar
+            xz
+            gzip
+            curl
+
+      - name: Cache Windows LGPL media libraries and sources
+        id: win-media
+        uses: actions/cache@v4
+        with:
+          path: |
+            deps/windows-amd64
+            ${{ runner.temp }}/beeplayer-windows-media-sources
+          key: win-media-amd64-clang64-${{ hashFiles('scripts/build_lgpl_windows.sh', 'scripts/download_libs.go', 'scripts/medialicense/verify.go') }}
+
+      - name: Build Windows LGPL media libraries
+        if: steps.win-media.outputs.cache-hit != 'true'
+        shell: msys2 {0}
+        env:
+          BEEPLAYER_LGPL_CACHE: ${{ runner.temp }}/beeplayer-windows-media-sources
+        run: |
+          bash scripts/build_lgpl_windows.sh
+
+      - name: Verify Windows LGPL media and package corresponding sources
+        shell: msys2 {0}
+        env:
+          BEEPLAYER_LGPL_CACHE: ${{ runner.temp }}/beeplayer-windows-media-sources
+        run: |
+          set -euo pipefail
+          go run ./scripts/download_libs.go --os=windows --arch=amd64 --out=deps --verify-lgpl
+          sources="$(cygpath -u "$RUNNER_TEMP")/beeplayer-windows-media-source-package"
+          cache="$(cygpath -u "$BEEPLAYER_LGPL_CACHE")"
+          rm -rf "$sources"
+          mkdir -p "$sources/archives" "$sources/scripts"
+          while IFS=$'\t' read -r name digest _url; do
+            [[ "$name" == Component ]] && continue
+            archive="$cache/$name.tar"
+            printf '%s  %s\n' "$digest" "$archive" | sha256sum -c -
+            cp "$archive" "$sources/archives/"
+          done < deps/windows-amd64/MediaNotices/SOURCES.tsv
+          cp -R deps/windows-amd64/MediaNotices "$sources/"
+          cp scripts/{build_lgpl_windows.sh,download_libs.go} "$sources/scripts/"
+          cp -R scripts/medialicense "$sources/scripts/"
+          cp LICENSE THIRD_PARTY_LICENSES.md go.mod go.sum "$sources/"
+          mkdir -p "$sources/internal/ui/settings/kubaicompat"
+          cp internal/ui/settings/kubaicompat/go.mod "$sources/internal/ui/settings/kubaicompat/"
+          tar -czf "$(cygpath -u "$RUNNER_TEMP")/beeplayer-windows-amd64-media-sources.tar.gz" -C "$sources" .
+
+      - name: Build pinned MyGo CLI and BeePlayer Windows x64 (Store mode)
+        shell: pwsh
+        env:
+          BEEPLAYER_VERSION: ${{ steps.meta.outputs.version }}
+          BUILD_COMMIT: ${{ steps.meta.outputs.commit }}
+          BUILD_DATE: ${{ steps.meta.outputs.date }}
+          PLATFORM: windows/amd64
+        run: |
+          $mygoVersion = (go list -m -f '{{.Version}}' github.com/egoist/mygo).Trim()
+          $mygoBin = Join-Path $env:RUNNER_TEMP "mygo-bin"
+          $env:GOBIN = $mygoBin
+          go install "github.com/egoist/mygo/cmd/mygo@$mygoVersion"
+          $env:PATH = "$mygoBin;$env:PATH"
+
+          # Store builds intentionally omit self-updater keys: updates are delivered by Microsoft Store.
+          Remove-Item Env:BEEPLAYER_UPDATE_PUBLIC_KEY -ErrorAction SilentlyContinue
+          Remove-Item Env:BEEPLAYER_UPDATE_PQ_PUBLIC_KEY -ErrorAction SilentlyContinue
+          $env:BEEPLAYER_WINDOWS_MEDIA_DIR = (Resolve-Path "deps/windows-amd64").Path
+          $env:GOFLAGS = "-mod=readonly -trimpath"
+          $env:MYGO_LDFLAGS = "-s -w -X main.Version=$env:BEEPLAYER_VERSION -X main.Commit=$env:BUILD_COMMIT -X main.BuildDate=$env:BUILD_DATE"
+
+          $outDir = Join-Path $env:RUNNER_TEMP "beeplayer-store-build"
+          & "$mygoBin\mygo.exe" build -platform windows/amd64 -version $env:BEEPLAYER_VERSION -skip-installer -o $outDir
+          if ($LASTEXITCODE -ne 0) { throw "mygo build failed" }
+
+          $dist = Join-Path $outDir "windows-amd64"
+          $cliExe = Join-Path $env:RUNNER_TEMP "beeplayer-cli.exe"
+          $pluginExe = Join-Path $env:RUNNER_TEMP "beeplayer-plugin.exe"
+          go build -trimpath -ldflags "-s -w -X main.version=$env:BEEPLAYER_VERSION" -o $cliExe ./cmd/beeplayer-cli
+          go build -trimpath -ldflags "-s -w -X github.com/nexmoe/BeePlayer/internal/plugincmd.Version=$env:BEEPLAYER_VERSION" -o $pluginExe ./cmd/beeplayer-plugin
+
+          # Smoke-test the built CLI & bundled DLLs directly on Windows.
+          $cliOut = & $cliExe --version
+          Write-Host "CLI version check: $cliOut"
+          if ($cliOut -ne "beeplayer-cli $env:BEEPLAYER_VERSION") {
+            throw "Unexpected beeplayer-cli version: $cliOut"
+          }
+
+          New-Item -ItemType Directory -Path "store-package" -Force | Out-Null
+          $msixPath = "store-package/beeplayer-$env:BEEPLAYER_VERSION-store-x64.msix"
+          & pwsh -NoProfile -File scripts/build_msix.ps1 `
+            -Version $env:BEEPLAYER_VERSION `
+            -DistDir $dist `
+            -OutputPath $msixPath `
+            -IdentityName "${{ inputs.identity_name }}" `
+            -Publisher "${{ inputs.publisher }}" `
+            -PublisherDisplayName "${{ inputs.publisher_display_name }}" `
+            -MediaDir (Resolve-Path "deps/windows-amd64").Path `
+            -CliExe $cliExe `
+            -PluginExe $pluginExe
+
+          Copy-Item (Join-Path $env:RUNNER_TEMP "beeplayer-windows-amd64-media-sources.tar.gz") "store-package/" -Force
+          $sums = Get-ChildItem "store-package" -File | Sort-Object Name | ForEach-Object {
+            $hash = (Get-FileHash -Algorithm SHA256 -Path $_.FullName).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          }
+          $sums | Set-Content -Path "store-package/SHA256SUMS-store.txt" -Encoding ascii
+          Get-ChildItem "store-package" | Format-Table Name, Length
+
+      - name: Upload Microsoft Store MSIX artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: microsoft-store-package
+          path: store-package/
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
+      - name: Optionally attach Windows LGPL media sources to GitHub Release
+        if: inputs.upload_media_sources_to_release == true
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          gh release upload $env:TAG "store-package/beeplayer-windows-amd64-media-sources.tar.gz" --clobber
