@@ -174,7 +174,7 @@ build_meson libplacebo -Ddemos=false -Dopengl=disabled -Dvulkan=disabled -Dd3d11
 
 build_meson mpv -Dgpl=false -Dlibmpv=true -Dcplayer=false -Drubberband=disabled \
     -Dgl=enabled -Dgl-win32=enabled -Dgl-dxinterop=enabled -Dgl-dxinterop-d3d9=enabled \
-    -Dd3d11=disabled -Ddirect3d=enabled -Dd3d-hwaccel=enabled -Dd3d9-hwaccel=enabled \
+    -Dd3d11=disabled -Ddirect3d=disabled -Dd3d-hwaccel=enabled -Dd3d9-hwaccel=enabled \
     -Dwasapi=enabled -Dwin32-threads=enabled -Dzlib=enabled -Dlibavdevice=enabled \
     -Diconv=disabled -Dbuild-date=false
 
