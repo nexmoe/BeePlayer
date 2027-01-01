@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BeePlayer TV</title>
+<style>
+:root{color-scheme:dark;font:16px/1.5 system-ui,sans-serif;background:#121111;color:#f8f5ee}
+*{box-sizing:border-box}
+body{margin:0}
+main{width:min(100%,38rem);margin:auto;padding:2rem 1rem 3rem}
+h1{font-size:2rem;line-height:1.1;margin:.2rem 0 1.5rem;letter-spacing:-.04em}
+h2{margin:0 0 .7rem;font-size:1.2rem}
+section{padding:1.15rem;margin:.8rem 0;background:#1c1a1a;border:1px solid #393331;border-radius:1rem}
+form,.fields{display:grid;gap:.7rem}
+label{display:grid;gap:.25rem;font-size:.9rem;color:#e7ddd2}
+input,select,button,.button{width:100%;min-width:0;padding:.68rem .8rem;border-radius:.6rem;font:inherit}
+input,select{background:#141313;color:#fff;border:1px solid #56504a}
+button,.button{display:block;border:0;background:#f6c478;color:#21180e;font-weight:700;text-align:center;text-decoration:none;cursor:pointer}
+.button{background:#322a24;color:#ffda9c}
+details{padding:.25rem 0}
+details .fields{margin-top:.65rem}
+summary{cursor:pointer;color:#f6c478}
+.status{padding:.7rem .9rem;border-inline-start:3px solid #f6c478;background:#2e261d;border-radius:.3rem}
+:focus-visible{outline:2px solid #ffda9c;outline-offset:3px}
+</style>
+</head>
+<body>
+<main>
+  <h1>BeePlayer TV</h1>
+  {{if .Message}}<p class="status" role="status">{{.Message}}</p>{{end}}
+  <section>
+    <h2>Play on TV</h2>
+    <form action="cast" method="post">
+      <label>Playback URL<input type="url" name="url" placeholder="https://…" required></label>
+      <button type="submit">Send to TV</button>
+    </form>
+  </section>
+  <section>
+    <h2>Add a media source</h2>
+    <form action="source" method="post" autocomplete="off">
+      <label>Protocol<select name="protocol">
+        <option value="smb">SMB</option><option value="webdav">WebDAV</option><option value="s3">S3</option>
+        <option value="emby">Emby</option><option value="jellyfin">Jellyfin</option><option value="plex">Plex</option>
+      </select></label>
+      <label>Name<input name="name"></label>
+      <label>Source URL<input type="url" name="url" placeholder="smb://host/share" required></label>
+      <details>
+        <summary>Credentials and S3 options</summary>
+        <div class="fields">
+          <label>Username or S3 access key ID<input name="username" autocapitalize="none"></label>
+          <label>Password or S3 secret key<input type="password" name="password"></label>
+          <label>API or session token<input type="password" name="token"></label>
+          <label>S3 bucket<input name="bucket" autocapitalize="none"></label>
+          <label>S3 region<input name="region" autocapitalize="none"></label>
+        </div>
+      </details>
+      <button type="submit">Add source</button>
+    </form>
+  </section>
+  <section>
+    <h2>Diagnostics</h2>
+    <a class="button" href="logs" download>Download logs</a>
+  </section>
+</main>
+</body>
+</html>

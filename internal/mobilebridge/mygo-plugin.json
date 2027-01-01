@@ -1,0 +1,19 @@
+{
+  "mobile": {
+    "id": "beeplayer",
+    "ios": {
+      "sources": ["ios/*.swift"],
+      "class": "BeePlayerBridgePlugin",
+      "frameworks": ["AVFoundation", "MediaPlayer", "Metal", "QuartzCore", "UniformTypeIdentifiers"]
+    },
+    "android": {
+      "sources": ["android/*.kt"],
+      "class": "BeePlayerBridgePlugin",
+      "permissions": ["MODIFY_AUDIO_SETTINGS"],
+      "dependencies": ["androidx.documentfile:documentfile:1.0.1"],
+      "application": [
+        "<activity android:name=\"dev.mygo.BeePlayerPiPActivity\" android:exported=\"false\" android:supportsPictureInPicture=\"true\" android:configChanges=\"screenSize|smallestScreenSize|screenLayout|orientation\" />"
+      ]
+    }
+  }
+}
