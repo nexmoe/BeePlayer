@@ -208,6 +208,9 @@ func (a *Application) runWithDiagnostics(initial ipc.OpenRequest, started time.T
 			logger.Field{Key: "init_ms", Value: initMS}, logger.Field{Key: "ready_ms", Value: time.Since(started).Milliseconds()},
 			logger.Field{Key: "version", Value: version}, logger.Field{Key: "commit", Value: Commit})
 		a.initializeWindowsWithUpdater(version, Commit, updates)
+		if platform.IsMobile() {
+			a.restoreMobileSession(mygo.App.RestoredState())
+		}
 		if !platform.IsMobile() {
 			a.IPC, startErr = ipc.Listen("", func(ctx context.Context, req ipc.OpenRequest, input io.Reader) (ipc.Session, error) {
 				var stream *inputStream

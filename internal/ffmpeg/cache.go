@@ -235,6 +235,14 @@ func (c *ThumbnailCache) SizeBytes() (int64, error) {
 	return size, err
 }
 
+// ClearMemoryCache releases previews without removing their disk entries.
+func (c *ThumbnailCache) ClearMemoryCache() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	clear(c.memory)
+	c.memorySize = 0
+}
+
 func (c *ThumbnailCache) Clear() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -462,10 +470,10 @@ func selectCacheFrame(frames []thumbnailFrame, targetSec float64) thumbnailFrame
 }
 
 const (
-	thumbCodecRawRGB24       byte = 0x01
-	thumbCodecLZ4DeltaRGB24  byte = 0x02
-	thumbCodecRawRGBA32      byte = 0x03
-	thumbCodecLZ4RGBA32      byte = 0x04
+	thumbCodecRawRGB24      byte = 0x01
+	thumbCodecLZ4DeltaRGB24 byte = 0x02
+	thumbCodecRawRGBA32     byte = 0x03
+	thumbCodecLZ4RGBA32     byte = 0x04
 )
 
 type thumbScratch struct {

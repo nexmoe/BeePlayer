@@ -183,6 +183,18 @@ func (c *ArtworkCache) SizeBytes() (int64, error) {
 	return total, nil
 }
 
+// ClearMemoryCache releases encoded poster bytes and preserves offline artwork.
+func (c *ArtworkCache) ClearMemoryCache() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for c.memory.Len() > 0 {
+		c.dropMemory(c.memory.Back().Value.(*artworkEntry))
+	}
+}
+
 // Clear removes all cached original and preview artwork files while keeping the cache directories intact.
 func (c *ArtworkCache) Clear() error {
 	if c == nil {

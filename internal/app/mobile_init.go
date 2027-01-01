@@ -32,13 +32,15 @@ func mobileAppDataDir() (string, error) {
 
 func (a *Application) bindMobileLifecycle() func() {
 	mygo.SystemBars.SetStyle(mygo.BarStyleLight)
+	// KeepState is a convenience wrapper around this same single callback.
+	// Encode a bounded snapshot instead of serializing the whole Application.
+	mygo.App.OnSaveState(a.saveMobileSession)
 	offMem := mygo.App.OnMemoryWarning(func() {
 		logger.Default().Logf(logger.General, logger.LevelWarning, "mobile memory warning received; pruning transient caches")
-		if a.ThumbnailCache != nil {
-			_ = a.ThumbnailCache.Clear()
-		}
+		a.pruneMobileCaches()
 	})
 	return func() {
+		mygo.App.OnSaveState(nil)
 		if offMem != nil {
 			offMem()
 		}

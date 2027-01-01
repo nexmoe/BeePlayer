@@ -1,6 +1,7 @@
 package extman
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"path/filepath"
@@ -8,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/nexmoe/BeePlayer/internal/platform"
 )
 
 const (
@@ -86,6 +89,9 @@ type DecoderRegistry struct {
 func NewDecoderRegistry() *DecoderRegistry { return &DecoderRegistry{} }
 
 func (r *DecoderRegistry) Register(d DecoderDescriptor) error {
+	if platform.IsMobile() {
+		return fmt.Errorf("decoder extensions: %w", errors.ErrUnsupported)
+	}
 	if err := d.Validate(); err != nil {
 		return err
 	}

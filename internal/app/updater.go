@@ -20,6 +20,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/logger"
 	"github.com/nexmoe/BeePlayer/internal/netutil"
+	"github.com/nexmoe/BeePlayer/internal/platform"
 )
 
 const (
@@ -32,8 +33,9 @@ var updateIcon []byte
 
 // UpdateController connects BeePlayer preferences and commands to MyGo's updater.
 type UpdateController struct {
-	config  *config.Store
-	version string
+	disabled bool
+	config   *config.Store
+	version  string
 
 	mu            sync.Mutex
 	lastChecks    bool
@@ -44,7 +46,14 @@ type UpdateController struct {
 }
 
 func (a *Application) configureUpdater(version string) *UpdateController {
-	controller := &UpdateController{config: a.Config, version: version}
+	return a.configureUpdaterForPlatform(version, platform.IsMobile())
+}
+
+func (a *Application) configureUpdaterForPlatform(version string, mobile bool) *UpdateController {
+	controller := &UpdateController{config: a.Config, version: version, disabled: mobile}
+	if mobile {
+		return controller
+	}
 	mygo.Use(updater.New(updaterOptions(a.Config)))
 	a.updatePrefOff = controller.bindPreferences()
 	mygo.App.WhenReady(func() {
@@ -93,6 +102,9 @@ func (u *UpdateController) refreshHTTPClient() {
 // CheckForUpdates opens MyGo's native updater when this installation supports it.
 // Other installations can inspect the release on GitHub without installing it.
 func (u *UpdateController) CheckForUpdates() {
+	if u.disabled || platform.IsMobile() {
+		return
+	}
 	if mygo.Updater.Enabled() {
 		updater.CheckForUpdates()
 		return
@@ -133,6 +145,9 @@ func (u *UpdateController) CheckForUpdates() {
 
 // CheckLatestGitHubRelease returns metadata for the latest stable GitHub release.
 func (u *UpdateController) CheckLatestGitHubRelease(ctx context.Context) (*GitHubRelease, error) {
+	if u.disabled || platform.IsMobile() {
+		return nil, errors.ErrUnsupported
+	}
 	client := u.client.Load()
 	if client == nil {
 		client = netutil.NewClient(0)

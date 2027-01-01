@@ -241,3 +241,31 @@ func TestArtworkCacheFetchDedupPreviewAndLRU(t *testing.T) {
 		t.Fatalf("preview should survive original eviction, requests: %d, %v", requests.Load(), err)
 	}
 }
+
+func TestArtworkMemoryPressure(t *testing.T) {
+	t.Run("user keeps offline cover art after a memory warning", func(t *testing.T) {
+		// Given a poster fetched from an HTTP server that subsequently goes offline.
+		var picture bytes.Buffer
+		if err := png.Encode(&picture, image.NewRGBA(image.Rect(0, 0, 8, 8))); err != nil {
+			t.Fatal(err)
+		}
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write(picture.Bytes()) }))
+		defer server.Close()
+		cache, err := OpenArtworkCache(ArtworkOptions{Directory: t.TempDir(), Client: server.Client()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = cache.Get(t.Context(), server.URL, ArtworkOriginal); err != nil {
+			t.Fatal(err)
+		}
+		server.Close()
+		// When memory is purged, then offline posters are still available from disk.
+		cache.ClearMemoryCache()
+		if cache.memoryBytes != 0 || len(cache.memByRef) != 0 {
+			t.Fatal("retained poster bytes")
+		}
+		if data, e := cache.Get(t.Context(), server.URL, ArtworkOriginal); e != nil || !bytes.Equal(data, picture.Bytes()) {
+			t.Fatalf("offline cover: %v", e)
+		}
+	})
+}

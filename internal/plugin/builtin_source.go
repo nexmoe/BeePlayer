@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 
 	"github.com/nexmoe/BeePlayer/internal/extman"
+	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/vfs"
 )
 
@@ -216,6 +217,9 @@ func (m *Manager) setBuiltinPreferenceLocked(p *ManagedPlugin, state builtinPref
 }
 
 func builtinExtensionManifests() []Manifest {
+	if platform.IsMobile() {
+		return nil
+	}
 	return []Manifest{
 		{Identifier: extman.YTDLP, Name: "$t:settings.plugin.ext.ytdlp.name", Description: "$t:settings.plugin.ext.ytdlp.desc", Author: Author{Name: "BeePlayer"}},
 		{Identifier: extman.HDRScopes, Name: "$t:settings.plugin.ext.hdrScopes.name", Description: "$t:settings.plugin.ext.hdrScopes.desc", Author: Author{Name: "BeePlayer"}},

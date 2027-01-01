@@ -20,6 +20,7 @@
 /deps/.lgpl-build.*/
 /deps/lib/
 /deps/bin/
+/deps/android-*/
 /deps/darwin-*/
 /deps/windows-*/
 /deps/linux-*/

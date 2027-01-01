@@ -21,6 +21,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/ai/jsjson"
 	"github.com/nexmoe/BeePlayer/internal/harness/mcp"
 	"github.com/nexmoe/BeePlayer/internal/harness/sysproxy"
+	"github.com/nexmoe/BeePlayer/internal/platform"
 )
 
 type Host struct {
@@ -46,6 +47,11 @@ var builtins = []definition{
 	{"cli-gemini", "Gemini CLI", "gemini", "gemini", "@google/gemini-cli", []string{"--experimental-acp"}},
 	{"cli-agy", "Antigravity CLI", "agy", "agy-acp", "agy-acp", nil},
 	{"cli-dsh", "DeepSeek CLI", "dsh", "dsh", "@deepseek-ai/dsh", []string{"--profile", "acp"}},
+}
+
+// An explicit host is also used when inspecting a target configuration.
+func (h Host) mobile() bool {
+	return platform.IsMobile() || h.GOOS == "ios" || h.GOOS == "android"
 }
 
 func (h Host) defaults() Host {
@@ -174,6 +180,9 @@ func (h Host) probe(ctx context.Context, bin string, args ...string) (string, er
 
 func DiscoverCLIs(ctx context.Context) []CLI { return Host{}.DiscoverCLIs(ctx) }
 func (h Host) DiscoverCLIs(ctx context.Context) []CLI {
+	if h.mobile() {
+		return nil
+	}
 	h = h.defaults()
 	var found []CLI
 	for _, d := range builtins {
@@ -346,6 +355,9 @@ func ProbeModels(ctx context.Context, cliID string) ([]ModelInfo, error) {
 // ProbeModels uses a disposable ACP session. A local Codex catalog is
 // sufficient without downloading an adapter or starting a logged-in agent.
 func (h Host) ProbeModels(ctx context.Context, cliID string) ([]ModelInfo, error) {
+	if h.mobile() {
+		return nil, errors.ErrUnsupported
+	}
 	h = h.defaults()
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -384,6 +396,9 @@ func (h Host) ProbeModels(ctx context.Context, cliID string) ([]ModelInfo, error
 // WithAdapter pins an explicit executable without invoking a shell. Reuse
 // the usual CLI-specific arguments, sandbox, environment and legacy checks.
 func (h Host) WithAdapter(cliID, command string) (Host, error) {
+	if h.mobile() {
+		return h, errors.ErrUnsupported
+	}
 	if command == "" {
 		return h, nil
 	}

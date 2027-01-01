@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nexmoe/BeePlayer/internal/netutil"
+	"github.com/nexmoe/BeePlayer/internal/platform"
 )
 
 const defaultProcessIdleTimeout = 10 * time.Minute
@@ -52,6 +53,9 @@ type ProcessLease struct {
 }
 
 func NewProcessRunner(opts ProcessOptions) (*ProcessRunner, error) {
+	if platform.IsMobile() {
+		return nil, errors.ErrUnsupported
+	}
 	if !filepath.IsAbs(opts.Executable) {
 		return nil, fs.ErrInvalid
 	}
@@ -67,6 +71,9 @@ func NewProcessRunner(opts ProcessOptions) (*ProcessRunner, error) {
 }
 
 func (r *ProcessRunner) Acquire(ctx context.Context) (*ProcessLease, error) {
+	if platform.IsMobile() {
+		return nil, errors.ErrUnsupported
+	}
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err

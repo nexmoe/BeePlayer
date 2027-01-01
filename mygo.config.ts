@@ -259,6 +259,9 @@ export default {
   android: {
     minSdk: 26,
     abis: ["arm64"],
+    tvBanner: "assets/brand/tv-banner.png",
+    adaptiveIcon: { foreground: "assets/brand/logo.png", background: "#0B0C10" },
+    // The Leanback module supplies the LAN policy for MyGo’s generated XML reference.
     cleartextLocalhost: true,
     receiveSharedText: true,
     disableNavigationBarContrast: true,

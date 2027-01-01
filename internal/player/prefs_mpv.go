@@ -350,6 +350,9 @@ func (p *playerMPVPreferences) userOptions() (map[string]string, error) {
 	options := make(map[string]string, len(pairs))
 	for _, pair := range pairs {
 		if len(pair) >= 2 && pair[0] != "" {
+			if platform.IsMobile() && pair[0] == "ytdl" {
+				continue
+			}
 			options[pair[0]] = pair[1]
 		}
 	}

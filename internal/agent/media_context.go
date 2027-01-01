@@ -21,6 +21,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/ffmpeg"
 	"github.com/nexmoe/BeePlayer/internal/library"
 	"github.com/nexmoe/BeePlayer/internal/model"
+	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/subtitle"
 )
@@ -459,6 +460,9 @@ func (m *PlayerMediaContext) ExportClip(ctx context.Context, startSec, endSec fl
 }
 
 func clipFFmpegBinary(override string) (string, error) {
+	if platform.IsMobile() {
+		return "", errors.ErrUnsupported
+	}
 	if override != "" {
 		return override, nil
 	}

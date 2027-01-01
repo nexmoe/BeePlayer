@@ -143,6 +143,9 @@ type Launch struct {
 }
 
 func (h Host) ResolveLaunch(ctx context.Context, cliID string) (Launch, error) {
+	if h.mobile() {
+		return Launch{}, errors.ErrUnsupported
+	}
 	h = h.defaults()
 	if e := ctx.Err(); e != nil {
 		return Launch{}, e

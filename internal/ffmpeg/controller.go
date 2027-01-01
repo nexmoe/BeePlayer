@@ -43,11 +43,12 @@ var (
 )
 
 // Controller decodes local media. Its zero value discovers the tools on demand.
-// Local headers and supported posters use in-process readers. Other operations
-// use the CLI, so no libav structure layout crosses the Go ABI.
+// Desktop prefers local header readers and the CLI. Mobile uses libav directly.
 type Controller struct {
 	// FFmpeg and FFprobe optionally override executable discovery.
 	FFmpeg, FFprobe string
+	// InProcess forces libav even when desktop tools or native readers exist.
+	InProcess bool
 }
 
 func NewController() *Controller { return &Controller{} }
@@ -239,7 +240,7 @@ type probeResult struct {
 }
 
 func (c *Controller) localProbe(ctx context.Context, path string) (probeResult, error) {
-	if c.FFprobe == "" && filepath.IsAbs(path) {
+	if !c.InProcess && c.FFprobe == "" && filepath.IsAbs(path) {
 		if p, _, err := probeNative(ctx, path, false); !errors.Is(err, errNativeFallback) {
 			return p, err
 		}
@@ -248,6 +249,14 @@ func (c *Controller) localProbe(ctx context.Context, path string) (probeResult, 
 }
 
 func (c *Controller) probe(ctx context.Context, path string) (probeResult, error) {
+	if c.useLibAV("ffprobe", c.FFprobe) {
+		in, err := openAV(ctx, path)
+		if err != nil {
+			return probeResult{}, err
+		}
+		defer in.close()
+		return in.probe(), ctx.Err()
+	}
 	args := []string{"-v", "error", "-show_format", "-show_streams", "-of", "json"}
 	args = append(args, thumbnailInputOptions(path)...)
 	output, err := runTool(ctx, c.FFprobe, "ffprobe", 16<<20, nil, append(args, "-i", path)...)
@@ -457,6 +466,9 @@ func (c *Controller) ReadArtwork(ctx context.Context, filePath string) ([]byte, 
 	if err != nil {
 		return nil, "", err
 	}
+	if c.InProcess {
+		return avArtwork(ctx, path)
+	}
 	if c.FFprobe == "" && c.FFmpeg == "" {
 		_, data, err := probeNative(ctx, path, true)
 		if err == nil {
@@ -468,6 +480,9 @@ func (c *Controller) ReadArtwork(ctx context.Context, filePath string) ([]byte, 
 		if !errors.Is(err, errNativeFallback) {
 			return nil, "", err
 		}
+	}
+	if c.useLibAV("ffmpeg", c.FFmpeg) {
+		return avArtwork(ctx, path)
 	}
 	p, err := c.probe(ctx, path)
 	if err != nil {
@@ -567,6 +582,9 @@ func (c *Controller) StreamThumbnails(ctx context.Context, filePath string, widt
 	path, err := thumbnailInput(filePath)
 	if err != nil {
 		return batch, err
+	}
+	if c.useLibAV("ffmpeg", c.FFmpeg) {
+		return avFrames(ctx, path, width, count, 0, onProgress)
 	}
 	p, err := c.localProbe(ctx, path)
 	if err != nil {
@@ -844,6 +862,13 @@ func (c *Controller) ExtractStreamThumbnail(ctx context.Context, raw string, wid
 	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return model.Thumbnail{}, errors.New("thumbnail input must be an HTTP stream")
 	}
+	if c.useLibAV("ffmpeg", c.FFmpeg) {
+		frame, err := avPoster(ctx, raw, width, atSec)
+		if err != nil {
+			return model.Thumbnail{}, err
+		}
+		return frame.decode(ctx, width)
+	}
 	p, err := c.probe(ctx, raw)
 	if err != nil {
 		return model.Thumbnail{}, err
@@ -880,6 +905,12 @@ func (c *Controller) posterFrame(ctx context.Context, filePath string, width int
 	if math.IsNaN(atSec) || math.IsInf(atSec, 0) || atSec < 0 {
 		atSec = 0
 	}
+	// Preserve the macOS native poster fast path even on machines without
+	// command line tools. Other native decoders can probe and decode in one pass.
+	useAV := c.useLibAV("ffmpeg", c.FFmpeg)
+	if useAV && (c.InProcess || runtime.GOOS != "darwin") {
+		return avPoster(ctx, path, width, atSec)
+	}
 	p, err := c.localProbe(ctx, path)
 	if err != nil {
 		return thumbnailFrame{}, err
@@ -898,6 +929,9 @@ func (c *Controller) posterFrame(ctx context.Context, filePath string, width int
 		if frame, e := nativePoster(ctx, path, width, seek, pixels); !errors.Is(e, errNativeFallback) {
 			return frame, e
 		}
+	}
+	if useAV {
+		return avPoster(ctx, path, width, atSec)
 	}
 	data, err := c.extractPosterJPEG(ctx, path, width, atSec, video)
 	seekUsed := atSec
@@ -1009,6 +1043,9 @@ func (c *Controller) ExtractSubtitleWebVTT(ctx context.Context, mediaPath, strea
 	inputPath, err := thumbnailInput(mediaPath)
 	if err != nil {
 		return nil, err
+	}
+	if c.useLibAV("ffmpeg", c.FFmpeg) {
+		return avWebVTT(ctx, inputPath, streamSelector)
 	}
 	args := []string{"-hide_banner", "-loglevel", "error", "-nostdin"}
 	args = append(args, thumbnailInputOptions(inputPath)...)
@@ -1138,6 +1175,9 @@ func (b *limitedOutput) Write(p []byte) (int, error) {
 func runTool(ctx context.Context, override, name string, limit int, log *string, args ...string) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if runtime.GOOS == "ios" || runtime.GOOS == "android" {
+		return nil, fmt.Errorf("%s subprocess is unavailable on %s", name, runtime.GOOS)
 	}
 	if override == "" {
 		var err error

@@ -2,6 +2,7 @@ package platform
 
 import (
 	"runtime"
+	"sync"
 	"sync/atomic"
 )
 
@@ -38,6 +39,58 @@ func IsMobile() bool {
 	return runtime.GOOS == "ios" || runtime.GOOS == "android"
 }
 
+var bigScreen struct {
+	on, tv atomic.Bool
+	sync.Mutex
+	next     uint64
+	watchers map[uint64]func()
+}
+
+// SetBigScreenMode changes the user preference independently of TV detection.
+func SetBigScreenMode(on bool) {
+	bigScreen.Lock()
+	if bigScreen.on.Swap(on) == on {
+		bigScreen.Unlock()
+		return
+	}
+	callbacks := make([]func(), 0, len(bigScreen.watchers))
+	for _, fn := range bigScreen.watchers {
+		callbacks = append(callbacks, fn)
+	}
+	bigScreen.Unlock()
+	for _, fn := range callbacks {
+		fn()
+	}
+}
+
+func IsBigScreen() bool { return bigScreen.on.Load() }
+
+// WatchBigScreen subscribes to preference changes. Callbacks run on the
+// caller's goroutine, outside the lock, and can unsubscribe themselves.
+func WatchBigScreen(fn func()) func() {
+	if fn == nil {
+		return func() {}
+	}
+	bigScreen.Lock()
+	if bigScreen.watchers == nil {
+		bigScreen.watchers = make(map[uint64]func())
+	}
+	bigScreen.next++
+	id := bigScreen.next
+	bigScreen.watchers[id] = fn
+	bigScreen.Unlock()
+	return func() {
+		bigScreen.Lock()
+		delete(bigScreen.watchers, id)
+		bigScreen.Unlock()
+	}
+}
+
+// SetTVDeviceDetected records the Android Leanback capability reported by the host.
+func SetTVDeviceDetected(on bool) { bigScreen.tv.Store(on) }
+
+func IsTVOrBigScreen() bool { return IsBigScreen() || bigScreen.tv.Load() }
+
 // IsSingleWindow reports whether the app must host Browse, Settings, Player,
 // MiniPlayer, and auxiliary modals as routes inside a single root window
 // rather than spawning desktop OS windows.
@@ -48,7 +101,7 @@ func IsSingleWindow() bool {
 	case 2:
 		return false
 	default:
-		return IsMobile()
+		return IsMobile() || IsTVOrBigScreen()
 	}
 }
 
@@ -62,7 +115,14 @@ func SetSingleWindowOverride(mode int32) func() {
 
 // DeviceForm returns the active form factor from GOOS and viewport metrics.
 func DeviceForm(viewportW, viewportH float32) FormFactor {
-	if !IsMobile() {
+	return deviceForm(viewportW, viewportH, IsMobile())
+}
+
+func deviceForm(viewportW, viewportH float32, mobile bool) FormFactor {
+	if IsTVOrBigScreen() {
+		return FormTV
+	}
+	if !mobile {
 		return FormDesktop
 	}
 	if viewportW <= 0 || viewportH <= 0 {
@@ -82,8 +142,12 @@ func DeviceForm(viewportW, viewportH float32) FormFactor {
 // foldable devices like iPhone Duo first-class ergonomics in every fold state
 // while also letting narrow/short viewports on desktop test identically.
 func ClassifyPosture(viewportW, viewportH float32) ViewportPosture {
+	return classifyPosture(viewportW, viewportH, IsMobile())
+}
+
+func classifyPosture(viewportW, viewportH float32, mobile bool) ViewportPosture {
 	if viewportW <= 0 || viewportH <= 0 {
-		if IsMobile() {
+		if mobile {
 			return PosturePhoneStandard
 		}
 		return PostureDesktop
@@ -99,10 +163,10 @@ func ClassifyPosture(viewportW, viewportH float32) ViewportPosture {
 	}
 	// Foldable unfolded landscape inner screen: wide (840..1040 DIP) and short (580..730 DIP),
 	// e.g. iPhone Duo 951×669 DIP.
-	if viewportW >= 840 && viewportW <= 1040 && viewportH >= 580 && viewportH <= 730 && IsMobile() {
+	if viewportW >= 840 && viewportW <= 1040 && viewportH >= 580 && viewportH <= 730 && mobile {
 		return PostureFoldableUnfolded
 	}
-	if !IsMobile() {
+	if !mobile {
 		return PostureDesktop
 	}
 	if viewportW > viewportH && viewportH <= 500 {

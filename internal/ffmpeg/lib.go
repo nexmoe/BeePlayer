@@ -20,6 +20,13 @@ type LibraryVersions struct {
 // ProbeLibraryVersions discovers the available FFmpeg libraries and calls only
 // their scalar version functions. The results describe libraries independently.
 func ProbeLibraryVersions() (LibraryVersions, error) {
+	if runtime.GOOS == "ios" || runtime.GOOS == "android" {
+		api, err := loadLibAV()
+		if err != nil {
+			return LibraryVersions{}, err
+		}
+		return api.versions, nil
+	}
 	var versions LibraryVersions
 	var errs []error
 	dirs := append(mediaDirs(), "")

@@ -82,3 +82,32 @@ func TestBlockCacheReadAheadAndAdaptiveBlockSizes(t *testing.T) {
 		t.Fatalf("%q %v", got, err)
 	}
 }
+
+func TestGatewayMemoryPressure(t *testing.T) {
+	t.Run("user continues streaming while cached and pending blocks are purged", func(t *testing.T) {
+		// Given one cached block and one outstanding read.
+		g := &Gateway{cache: newBlockCache(1024)}
+		c, ctx := g.cache, t.Context()
+		first, second := blockKey{"stream", 0}, blockKey{"stream", 1}
+		initial, err := c.get(ctx, ctx, first, func() ([]byte, error) { return []byte("old"), nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		release := make(chan struct{})
+		pending, _ := c.start(ctx, second, func() ([]byte, error) { <-release; return []byte("pending"), nil }, false)
+		// When memory is reclaimed before the second read completes.
+		g.ClearMemoryCache()
+		close(release)
+		data, err := pending.await(ctx, ctx)
+		// Then readers retain their original data and subsequent requests fetch fresh bytes.
+		if err != nil || string(initial) != "old" || string(data) != "pending" {
+			t.Fatal("active reader interrupted", err)
+		}
+		for _, key := range []blockKey{first, second} {
+			b, err := c.get(ctx, ctx, key, func() ([]byte, error) { return []byte("new"), nil })
+			if err != nil || string(b) != "new" {
+				t.Fatalf("stale %q %v", b, err)
+			}
+		}
+	})
+}

@@ -17,6 +17,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/mpv"
+	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/render"
 )
 
@@ -163,6 +164,7 @@ func (c *Core) Start() error {
 			return
 		}
 		maps.Copy(options, c.deps.PreInitOptions)
+		applyMobileOptions(options, optional, platform.IsMobile())
 		applySubtitleFontProviders(options)
 		if err := c.MPV.SetPreInitOptionsWithOptional(options, optional); err != nil {
 			c.startErr = err
@@ -192,6 +194,15 @@ func (c *Core) Start() error {
 	})
 	return c.startErr
 }
+
+// Some LGPL builds omit Lua entirely and do not recognize ytdl.
+func applyMobileOptions(options, optional map[string]string, mobile bool) {
+	if mobile {
+		delete(options, "ytdl")
+		optional["ytdl"] = "no"
+	}
+}
+
 func mpvFlag(on bool) string {
 	if on {
 		return "yes"

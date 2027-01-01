@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nexmoe/BeePlayer/internal/platform"
 )
 
 var ErrChecksum = errors.New("extension SHA-256 verification failed")
@@ -65,6 +67,10 @@ func NewManager(opts Options) (*Manager, error) {
 	if opts.StallTimeout <= 0 {
 		opts.StallTimeout = 15 * time.Second
 	}
+	m := &Manager{opts: opts}
+	if m.mobile() {
+		return m, nil
+	}
 	if opts.Directory == "" || !parseVersion(opts.AppVersion).valid || opts.ABI < 1 {
 		return nil, fs.ErrInvalid
 	}
@@ -75,8 +81,8 @@ func NewManager(opts Options) (*Manager, error) {
 	if err = os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
-	opts.Directory = dir
-	m := &Manager{opts: opts, client: extensionClient(opts.Client)}
+	m.opts.Directory = dir
+	m.client = extensionClient(opts.Client)
 	if err = m.SetPlaybackActive(false); err != nil {
 		return nil, err
 	}
@@ -94,6 +100,9 @@ func (m *Manager) ABI() int { return m.opts.ABI }
 
 // Remove uninstalls an extension and deletes its staged and active package directories.
 func (m *Manager) Remove(id string) error {
+	if m.mobile() {
+		return errors.ErrUnsupported
+	}
 	if !validID(id) {
 		return fs.ErrInvalid
 	}
@@ -107,6 +116,9 @@ func (m *Manager) Remove(id string) error {
 // MatchArchiveDescriptor finds the compatible published catalog descriptor whose size
 // and SHA-256 match filename.
 func (m *Manager) MatchArchiveDescriptor(catalog Catalog, filename string) (Descriptor, error) {
+	if m.mobile() {
+		return Descriptor{}, errors.ErrUnsupported
+	}
 	f, err := os.Open(filename)
 	if err != nil {
 		return Descriptor{}, err
@@ -142,7 +154,15 @@ func (m *Manager) MatchArchiveDescriptor(catalog Catalog, filename string) (Desc
 	return best, nil
 }
 
+func (m *Manager) mobile() bool {
+	osName, _, _ := strings.Cut(m.opts.Platform, "-")
+	return platform.IsMobile() || osName == "ios" || osName == "android"
+}
+
 func (m *Manager) Catalog(ctx context.Context) (Catalog, error) {
+	if m.mobile() {
+		return Catalog{}, nil
+	}
 	return FetchCatalog(ctx, m.opts.CatalogURL, m.opts.Client)
 }
 
@@ -174,6 +194,9 @@ func (m *Manager) CheckUpdates(ctx context.Context) ([]Descriptor, error) {
 }
 
 func (m *Manager) compatible(d Descriptor) error {
+	if m.mobile() {
+		return errors.ErrUnsupported
+	}
 	if err := d.validate(); err != nil {
 		return err
 	}
@@ -230,6 +253,9 @@ func (m *Manager) writeState(id string, state installState) error {
 }
 
 func (m *Manager) Installed(id string) (Installed, error) {
+	if m.mobile() {
+		return Installed{}, fs.ErrNotExist
+	}
 	if !validID(id) {
 		return Installed{}, fs.ErrInvalid
 	}
@@ -257,6 +283,9 @@ func (m *Manager) Installed(id string) (Installed, error) {
 }
 
 func (m *Manager) SetPlaybackActive(active bool) error {
+	if m.mobile() {
+		return nil
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.playing = active

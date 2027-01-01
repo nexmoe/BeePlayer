@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/nexmoe/BeePlayer/internal/netutil"
+	"github.com/nexmoe/BeePlayer/internal/platform"
 )
 
 const YTDLPPluginID = "io.iina.ytdl"
@@ -54,7 +55,11 @@ type YTDLPManager struct {
 }
 
 func ShouldUseBuiltinYTDL(prefEnabled, hasYTDLPlugin bool) bool {
-	return prefEnabled && !hasYTDLPlugin
+	return builtinYTDL(prefEnabled, hasYTDLPlugin, platform.IsMobile())
+}
+
+func builtinYTDL(prefEnabled, hasYTDLPlugin, mobile bool) bool {
+	return !mobile && prefEnabled && !hasYTDLPlugin
 }
 
 // SetManagedExecutable selects the currently active extension package.
@@ -63,6 +68,9 @@ func (m *YTDLPManager) SetManagedExecutable(path string) {
 }
 
 func (m *YTDLPManager) ResolveManaged() string {
+	if platform.IsMobile() {
+		return ""
+	}
 	if path := m.managedExecutable.Load(); path != nil {
 		return executablePath(*path)
 	}
@@ -71,6 +79,9 @@ func (m *YTDLPManager) ResolveManaged() string {
 
 // Resolve finds an executable without running it or contacting the network.
 func (m *YTDLPManager) Resolve() string {
+	if platform.IsMobile() {
+		return ""
+	}
 	name := ytdlpName(runtime.GOOS)
 	for _, raw := range filepath.SplitList(m.SearchPath) {
 		candidate := strings.TrimSpace(raw)
@@ -144,6 +155,9 @@ func (m *YTDLPManager) StatusContext(ctx context.Context) YTDLPStatus {
 
 // EnsureInstalled resolves an existing executable or downloads one on demand.
 func (m *YTDLPManager) EnsureInstalled(ctx context.Context, onProgress DownloadProgress) (string, error) {
+	if platform.IsMobile() {
+		return "", errors.ErrUnsupported
+	}
 	if m.ManagedByPlugin {
 		return "", ErrYTDLPManagedByPlugin
 	}
@@ -161,6 +175,9 @@ func (m *YTDLPManager) EnsureInstalled(ctx context.Context, onProgress DownloadP
 // DownloadLatest installs the current release into destDir (or DataDir if
 // omitted). The previous binary remains usable until the replacement is ready.
 func (m *YTDLPManager) DownloadLatest(ctx context.Context, destDir string, onProgress DownloadProgress) (string, error) {
+	if platform.IsMobile() {
+		return "", errors.ErrUnsupported
+	}
 	if m.ManagedByPlugin {
 		return "", ErrYTDLPManagedByPlugin
 	}

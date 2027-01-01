@@ -351,3 +351,25 @@ func TestConfiguredThumbnailCacheFollowsTemporaryStorage(t *testing.T) {
 		t.Fatalf("old folder did not retain its preview: hit=%v err=%v", ok, err)
 	}
 }
+
+func TestThumbnailMemoryPressure(t *testing.T) {
+	t.Run("user keeps disk previews after memory pressure", func(t *testing.T) {
+		// Given a cached preview.
+		c, err := NewThumbnailCache(t.TempDir(), 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := CacheKey{"movie", 16}
+		if err := c.Store(key, []model.Thumbnail{{Width: 16, Height: 8, RGBA: make([]byte, 16*8*4)}}); err != nil {
+			t.Fatal(err)
+		}
+		// When the app releases memory, then disk-backed data still decodes.
+		c.ClearMemoryCache()
+		if c.memorySize != 0 {
+			t.Fatal("retained previews")
+		}
+		if v, ok, e := c.Lookup(key); !ok || e != nil || len(v) != 1 || v[0].Height != 8 {
+			t.Fatalf("disk lookup %v %v", ok, e)
+		}
+	})
+}

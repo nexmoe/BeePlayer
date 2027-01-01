@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/MoeForge/moejs"
+	"github.com/nexmoe/BeePlayer/internal/platform"
 )
 
 func (i *PluginInstance) resolvedPath(virtual string) (string, error) {
@@ -57,6 +58,10 @@ func (o *execOutput) Write(p []byte) (int, error) {
 }
 
 func (i *PluginInstance) utilsAPI() map[string]any {
+	return i.utilsForPlatform(platform.IsMobile())
+}
+
+func (i *PluginInstance) utilsForPlatform(mobile bool) map[string]any {
 	bind := func(fn func([]moejs.Value) (any, error)) moejs.NativeFunc {
 		return func(_ *moejs.Realm, _ moejs.Value, a []moejs.Value) (moejs.Value, error) {
 			v, e := fn(a)
@@ -97,7 +102,7 @@ func (i *PluginInstance) utilsAPI() map[string]any {
 			_, e := i.resolvedPath(name)
 			return e == nil, nil
 		}
-		if strings.ContainsAny(name, `/\`) {
+		if mobile || strings.ContainsAny(name, `/\`) {
 			return false, nil
 		}
 		_, e := exec.LookPath(name)
@@ -223,6 +228,9 @@ func (i *PluginInstance) utilsAPI() map[string]any {
 		return p, nil
 	})
 	api["exec"] = moejs.NativeFunc(func(_ *moejs.Realm, _ moejs.Value, a []moejs.Value) (moejs.Value, error) {
+		if mobile {
+			return moejs.Undefined(), errors.New("iina.utils.exec is unavailable on mobile")
+		}
 		if i.opts.Manifest.BeePlayerAPIVersion == BeePlayerAPIVersionV2 {
 			if err := i.checkPermission(PermissionExec); err != nil {
 				return moejs.Undefined(), err

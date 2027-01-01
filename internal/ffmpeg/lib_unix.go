@@ -12,7 +12,7 @@ import (
 )
 
 func libraryNames(name string, majors []int) []string {
-	if runtime.GOOS == "darwin" {
+	if runtime.GOOS == "darwin" || runtime.GOOS == "ios" {
 		names := []string{"lib" + name + ".dylib"}
 		for _, major := range majors {
 			names = append(names, fmt.Sprintf("lib%s.%d.dylib", name, major))

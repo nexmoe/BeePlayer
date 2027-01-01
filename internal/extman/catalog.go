@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/nexmoe/BeePlayer/internal/netutil"
+	"github.com/nexmoe/BeePlayer/internal/platform"
 )
 
 const DefaultCatalogURL = "https://github.com/nexmoe/BeePlayer/releases/latest/download/catalog.json"
@@ -128,6 +129,9 @@ func parseCatalog(data []byte) (Catalog, error) {
 }
 
 func BuiltinCatalog() Catalog {
+	if platform.IsMobile() {
+		return Catalog{}
+	}
 	catalog, err := parseCatalog(snapshot)
 	if err != nil {
 		panic(err)
@@ -181,6 +185,9 @@ func fetch(ctx context.Context, client *http.Client, raw string, headers http.He
 // FetchCatalog returns the embedded snapshot and a diagnostic when the
 // release catalog is unavailable or invalid.
 func FetchCatalog(ctx context.Context, raw string, client *http.Client) (Catalog, error) {
+	if platform.IsMobile() {
+		return Catalog{}, nil
+	}
 	if raw == "" {
 		raw = DefaultCatalogURL
 	}

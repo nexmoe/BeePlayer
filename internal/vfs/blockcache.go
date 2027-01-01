@@ -34,6 +34,7 @@ type blockLoad struct {
 type blockCache struct {
 	mu          sync.Mutex
 	limit, used int
+	generation  uint64
 	lru         list.List
 	blocks      map[blockKey]*list.Element
 	streamKeys  map[string]map[int64]struct{}
@@ -91,6 +92,7 @@ func (c *blockCache) startLocked(ctx context.Context, key blockKey, load func() 
 			return nil, nil
 		}
 	}
+	generation := c.generation
 	pending := &blockLoad{done: make(chan struct{})}
 	c.loads[key] = pending
 	go func() {
@@ -102,7 +104,7 @@ func (c *blockCache) startLocked(ctx context.Context, key blockKey, load func() 
 		}
 		delete(c.loads, key)
 		pending.data, pending.err = data, err
-		if err == nil && len(data) <= c.limit && ctx.Err() == nil {
+		if generation == c.generation && err == nil && len(data) <= c.limit && ctx.Err() == nil {
 			c.blocks[key] = c.lru.PushFront(cachedBlock{key, data})
 			keys := c.streamKeys[key.stream]
 			if keys == nil {
@@ -155,6 +157,22 @@ func (c *blockCache) remove(el *list.Element) {
 	}
 	c.used -= len(block.bytes)
 	c.lru.Remove(el)
+}
+
+// ClearMemoryCache drops buffered blocks without interrupting active streams.
+// Outstanding reads still satisfy their callers but cannot refill the cache.
+func (g *Gateway) ClearMemoryCache() {
+	c := g.cache
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.generation++
+	c.used = 0
+	c.lru.Init()
+	clear(c.blocks)
+	clear(c.streamKeys)
 }
 
 func (c *blockCache) forget(stream string) {

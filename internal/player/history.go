@@ -319,3 +319,20 @@ func historyTime(value any) (time.Duration, bool) {
 	}
 	return time.Duration(seconds * float64(time.Second)), true
 }
+
+// BackgroundCheckpoint captures the loaded media without copying artwork or
+// polling mpv. Library items have a separate progress sink and may have
+// short-lived playback URLs, so only their stable library record is updated.
+func (c *Core) BackgroundCheckpoint() model.HistoryEntry {
+	h := &c.history
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed || h.live || h.entry.URL == "" {
+		return model.HistoryEntry{}
+	}
+	if h.tracked != nil {
+		h.save(nil, h.watched, false)
+		return model.HistoryEntry{}
+	}
+	return h.entry
+}
