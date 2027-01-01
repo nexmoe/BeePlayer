@@ -450,7 +450,7 @@ func TestCancelActiveTurn(t *testing.T) {
 	// Given a live proxy tool with an in-flight request
 	h, exe := fakeHost(t, "gemini")
 	started, finished := make(chan struct{}), make(chan struct{})
-	m := NewManager(Options{Host: h, CLIBin: exe, Tools: func(string) []acp.Tool {
+	m := NewManager(Options{Host: h, CLIBin: exe, CancelGrace: 100 * time.Millisecond, Tools: func(string) []acp.Tool {
 		return []acp.Tool{{Name: "read_transcript", Execute: func(_ any, o ai.ToolExecutionOptions) (any, error) {
 			close(started)
 			<-o.Ctx.Done()

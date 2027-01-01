@@ -217,6 +217,14 @@ func (m *Manager) ReadResource(ctx context.Context, server, uri string) ([]Resou
 	return r.Contents, err
 }
 
+type requireApprovalKey struct{}
+
+// WithRequiredApproval lets a conversation require a decision even for tools
+// marked Auto, without modifying the shared server or relaxing a Deny policy.
+func WithRequiredApproval(ctx context.Context) context.Context {
+	return context.WithValue(ctx, requireApprovalKey{}, true)
+}
+
 func (m *Manager) CallTool(ctx context.Context, server, name string, args any) (ToolResult, error) {
 	c, s, err := m.lookup(server)
 	if err != nil {
@@ -229,7 +237,7 @@ func (m *Manager) CallTool(ctx context.Context, server, name string, args any) (
 	if s.Tools[i].ApprovalMode == Deny {
 		return ToolResult{}, errors.New("MCP tool denied by policy")
 	}
-	if s.Tools[i].ApprovalMode != Auto {
+	if s.Tools[i].ApprovalMode != Auto || ctx.Value(requireApprovalKey{}) == true {
 		if m.Approve == nil {
 			return ToolResult{}, errors.New("MCP approval required")
 		}

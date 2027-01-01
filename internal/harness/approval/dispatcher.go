@@ -26,12 +26,15 @@ type GrantStore interface {
 	PutToolGrant(ctx context.Context, grant harness.ToolGrant) error
 }
 
-// Dispatcher tracks concurrent tool approvals. Set OnPending before starting
-// requests. The callback should return promptly and may call Decide.
+// Dispatcher tracks concurrent tool approvals. Set callbacks before starting
+// requests. OnPending should return promptly and may call Decide.
 type Dispatcher struct {
 	grants    GrantStore
 	pending   pendingRequests[harness.ApprovalRequest, harness.ApprovalDecision]
 	OnPending func(harness.ApprovalRequest)
+	// OnWaiting starts a reminder only if a manual decision is still needed.
+	// Its cleanup runs on every exit, including cancellation and grant errors.
+	OnWaiting func(requestID string) func()
 }
 
 // NewDispatcher constructs a dispatcher with an optional persistent grant store.
@@ -68,12 +71,19 @@ func (d *Dispatcher) Request(ctx context.Context, req harness.ApprovalRequest) (
 	if err != nil {
 		return harness.ApprovalDecision{}, err
 	}
+	ctx, cancel := context.WithTimeout(ctx, 24*time.Hour)
+	defer cancel()
 	entry, err := d.pending.add(ctx, req.ID, req.ThreadID, req)
 	if err != nil {
 		return harness.ApprovalDecision{}, err
 	}
 	if d.OnPending != nil {
 		d.OnPending(copySnapshot(req))
+	}
+	if d.OnWaiting != nil && ctx.Err() == nil && d.pending.find(req.ID) == entry {
+		if stop := d.OnWaiting(req.ID); stop != nil {
+			defer stop()
+		}
 	}
 	return d.pending.wait(entry)
 }
@@ -119,6 +129,13 @@ func (d *Dispatcher) Decide(reqID string, decision harness.ApprovalDecision) err
 // lists every request.
 func (d *Dispatcher) Pending(threadID string) []harness.ApprovalRequest {
 	return d.pending.list(threadID)
+}
+
+// PendingCount avoids copying tool inputs just to render a badge.
+func (d *Dispatcher) PendingCount() int {
+	d.pending.mu.Lock()
+	defer d.pending.mu.Unlock()
+	return len(d.pending.items)
 }
 
 // CancelThread unblocks requests still waiting for a decision in the thread.

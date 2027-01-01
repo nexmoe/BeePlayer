@@ -20,6 +20,7 @@ import (
 
 	"github.com/nexmoe/BeePlayer/internal/harness"
 	"github.com/nexmoe/BeePlayer/internal/harness/approval"
+	"github.com/nexmoe/BeePlayer/internal/plugincmd"
 )
 
 type videoFixture struct {
@@ -114,6 +115,10 @@ func complete(t *testing.T, s *Service, req SendRequest, interact func(harness.E
 
 type action struct{ name, args string }
 
+func discoverTool(name string) action {
+	return action{"ToolSearch", stringify(object{"query": name})}
+}
+
 func respond(w http.ResponseWriter, i int, a action) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	send := func(v any) { fmt.Fprintf(w, "data: %s\n\n", stringify(v)) }
@@ -137,7 +142,14 @@ func script(t *testing.T, s *Service, actions []action, inspect func(int, string
 	t.Helper()
 	var step atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		b, _ := io.ReadAll(r.Body)
+		b, err := io.ReadAll(r.Body)
+		if err != nil && r.Context().Err() != nil {
+			return
+		}
+		if bytes.Contains(b, []byte("titles for chat conversations")) || bytes.Contains(b, []byte("skill extraction analyst")) {
+			respond(w, 0, action{})
+			return
+		}
 		i := int(step.Add(1)) - 1
 		if r.URL.Path != "/responses" || !json.Valid(b) {
 			t.Error("invalid Responses request")
@@ -153,6 +165,75 @@ func script(t *testing.T, s *Service, actions []action, inspect func(int, string
 	}))
 	t.Cleanup(srv.Close)
 	noError(t, s.SaveProvider(t.Context(), harness.ProviderConfig{ID: "local", Kind: harness.ProviderBYOK, ModelID: "gpt-5", PresetID: "openai", Enabled: true, BaseURL: srv.URL}, "local-test-fixture-key"))
+}
+
+func TestAgentDesktopToolDiscovery(t *testing.T) {
+	for _, tc := range []struct {
+		scenario, query string
+		want            []string
+	}{
+		{"user finds clip export in Chinese without a separate ranking request", "导出片段", []string{"player_clip"}},
+		{"user discovers subtitle search and loading together", "select:player_subtitle_search, player_subtitle_apply, player_subtitle_search", []string{"player_subtitle_search", "player_subtitle_apply"}},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			// Given the complete desktop catalog and a direct model connection.
+			s := agentFor(t, Config{})
+			connectDesktopCatalog(t, s)
+			th, err := s.CreateThread(t.Context(), "beeplayer:home", "Tools")
+			noError(t, err)
+			const prefix = "mcp__beeplayer_builtin__"
+			script(t, s, []action{discoverTool(tc.query)}, func(step int, body string) {
+				if strings.Contains(body, "You are a tool search assistant") {
+					t.Error("sent a separate ranking request for an unambiguous search")
+					return
+				}
+				var request struct {
+					Tools []struct{ Name, Description string }
+				}
+				if err := json.Unmarshal([]byte(body), &request); err != nil {
+					t.Error(err)
+					return
+				}
+				offered := map[string]string{}
+				for _, tool := range request.Tools {
+					offered[tool.Name] = tool.Description
+				}
+				if step == 0 {
+					index := offered["ToolSearch"]
+					if !strings.Contains(index, "player_clip") || !strings.Contains(index, "player_subtitle_search") || strings.Count(index, prefix) > 1 {
+						t.Errorf("expected a compact searchable desktop index, got %d bytes", len(index))
+					}
+				}
+				for _, name := range tc.want {
+					if _, ok := offered[prefix+name]; ok != (step > 0) {
+						t.Errorf("unexpected availability of %s on step %d", name, step)
+					}
+				}
+			})
+			// When the agent asks for the tools it needs in one search.
+			run := complete(t, s, SendRequest{ThreadID: th.ID, Text: "Find media tools"}, nil)
+			msg, err := s.Store.GetMessage(t.Context(), run.MessageID)
+			noError(t, err)
+			// Then the conversation keeps just the requested tools, in order.
+			for _, part := range msg.Parts {
+				if part.Type != harness.PartToolResult || part.ToolName != "ToolSearch" {
+					continue
+				}
+				var hits []struct{ Name string }
+				noError(t, json.Unmarshal([]byte(stringify(part.Output)), &hits))
+				if len(hits) != len(tc.want) {
+					t.Fatalf("unexpected search results %v", hits)
+				}
+				for i, name := range tc.want {
+					if hits[i].Name != prefix+name {
+						t.Fatalf("unexpected result %q for %q", hits[i].Name, name)
+					}
+				}
+				return
+			}
+			t.Fatal("missing discovery result")
+		})
+	}
 }
 
 type interruptedVideo struct{ videoFixture }
@@ -186,7 +267,7 @@ func TestVideoAgent(t *testing.T) {
 	t.Run("user reads subtitles, controls playback and approves a clip", func(t *testing.T) {
 		// Given a window with two tracks and a long previous answer
 		ctx := t.Context()
-		s := agentFor(t, Config{})
+		s := agentFor(t, Config{CallPlaybackMCP: plugincmd.CallScopedPlaybackMCP})
 		th, err := s.CreateThread(ctx, "video", "")
 		noError(t, err)
 		v := &videoFixture{}
@@ -194,9 +275,11 @@ func TestVideoAgent(t *testing.T) {
 		defer unbind()
 		actions := []action{
 			{"get_video_info", "{}"}, {"list_transcripts", "{}"}, {"select_transcript", `{"id":"fr"}`},
-			{"read_transcript", `{"limit":1}`}, {"search_transcript", `{"query":"COURS [a-z]"}`}, {"get_chapters", "{}"},
-			{"seek_player", `{"seconds":12}`}, {"select_video", `{"index":1}`}, {"capture_frames", `{"timestamps":[5,10]}`},
-			{"create_clip", `{"startSec":2,"endSec":8,"title":"Proof"}`},
+			{"read_transcript", `{"limit":1}`}, {"search_transcript", `{"query":"COURS [a-z]"}`},
+			discoverTool("get_chapters"), {"get_chapters", "{}"},
+			{"seek_player", `{"seconds":12}`}, discoverTool("select_video"), {"select_video", `{"index":1}`},
+			discoverTool("capture_frames"), {"capture_frames", `{"timestamps":[5,10]}`},
+			discoverTool("create_clip"), {"create_clip", `{"startSec":2,"endSec":8,"title":"Proof"}`},
 			{"write_notes", `{"notes":"watch section 2"}`}, {"read_notes", "{}"}, {"rename_conversation", `{"title":"My lesson"}`},
 			{"Skill", `{"name":"overview"}`}, {"Skill", `{"name":"translate"}`},
 			{"AskUserQuestion", `{"questions":[{"id":"q","question":"Ready?","options":[{"label":"Yes","value":"yes"}]}]}`},
@@ -210,8 +293,32 @@ func TestVideoAgent(t *testing.T) {
 			if i == 0 && (!strings.Contains(b, "available_skills") || !strings.Contains(b, "beeplayer://seek") || !strings.Contains(b, "中文") || !strings.Contains(b, "cleared-tool-output")) {
 				t.Errorf("incomplete video prompt: %.500s", b)
 			}
-			if i == 9 && (!strings.Contains(b, "input_image") || !strings.Contains(b, "data:image/png;base64,")) {
+			if i < len(actions) && actions[i].name == "create_clip" && (!strings.Contains(b, "input_image") || !strings.Contains(b, "data:image/png;base64,")) {
 				t.Error("vision tool result missing from next step")
+			}
+			var request struct{ Tools []struct{ Name string } }
+			if err := json.Unmarshal([]byte(b), &request); err != nil {
+				t.Error(err)
+				return
+			}
+			offered := map[string]bool{}
+			for _, tool := range request.Tools {
+				offered[tool.Name] = true
+			}
+			if i == 0 {
+				for _, name := range []string{"get_video_info", "get_player_state", "seek_player", "control_playback", "list_transcripts", "select_transcript", "read_transcript", "search_transcript", "ToolSearch"} {
+					if !offered[name] {
+						t.Errorf("first request missing %s", name)
+					}
+				}
+				for _, name := range []string{"control_player_av", "control_player_window", "control_player_playlist", "select_video", "control_player_tracks", "control_player_capture", "get_chapters", "find_online_subtitles", "apply_online_subtitle", "capture_frames", "create_clip"} {
+					if offered[name] {
+						t.Errorf("first request already offered %s", name)
+					}
+				}
+			}
+			if i == 6 && (!offered["get_chapters"] || offered["select_video"]) {
+				t.Error("chapter discovery should only load the requested tool")
 			}
 		})
 		size := 30000
@@ -337,7 +444,8 @@ func TestVideoChatImages(t *testing.T) {
 		defer srv.Close()
 		ctx := t.Context()
 		noError(t, s.SaveProvider(ctx, harness.ProviderConfig{ID: "chat", Enabled: true, PresetID: "openai-chat", BaseURL: srv.URL, ModelID: "gpt-4o"}, "fixture-vision"))
-		th, err := s.CreateThread(ctx, "video", "")
+		// Keep the independent title request out of this two-step vision exchange.
+		th, err := s.CreateThread(ctx, "video", "Frame inspection")
 		noError(t, err)
 		// When a user sends a request through a per-window media adapter
 		run := complete(t, s, SendRequest{ThreadID: th.ID, Text: "Inspect the frame", MediaContext: &videoFixture{}}, nil)

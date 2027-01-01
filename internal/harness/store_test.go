@@ -45,6 +45,62 @@ func freeChat(t *testing.T, store *Store, title string) Thread {
 	return must(t, func() (Thread, error) { return store.CreateFreeChat(t.Context(), "video", title) })
 }
 
+func TestStoreChatTitleMigration(t *testing.T) {
+	// Given the localized placeholders saved by older builds, one custom chat
+	// and a skill thread with a matching label.
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "agent.db")
+	old := must(t, func() (*Store, error) { return OpenStore(ctx, path) })
+	skill := must(t, func() (Thread, error) { return old.GetOrCreateThread(ctx, "video", "overview") })
+	check(t, old.RenameThread(ctx, skill.ID, "新对话"))
+	want := map[string]string{skill.ID: "新对话"}
+	for _, placeholder := range []string{"New chat", "新对话", "新しいチャット", "새 채팅", "My title"} {
+		th := freeChat(t, old, placeholder)
+		check(t, old.PutMessage(ctx, Message{ThreadID: th.ID, ID: th.ID + "-1", Role: "user", Text: "  今晚\n  看什么？  "}))
+		check(t, old.PutMessage(ctx, Message{ThreadID: th.ID, ID: th.ID + "-2", Role: "user", Text: "下一部"}))
+		want[th.ID] = "今晚 看什么？"
+		if placeholder == "My title" {
+			want[th.ID] = placeholder
+		}
+	}
+	empty := freeChat(t, old, "新对话")
+	want[empty.ID] = ""
+	before, err := old.ListHistory(ctx)
+	check(t, err)
+	_, err = old.db.Execute(ctx, "ALTER TABLE agent_threads DROP COLUMN permission_mode")
+	check(t, err)
+	for _, column := range []string{"origin_page", "origin_title", "origin_target"} {
+		_, err = old.db.Execute(ctx, "ALTER TABLE agent_threads DROP COLUMN "+column)
+		check(t, err)
+	}
+	_, err = old.db.Execute(ctx, "PRAGMA user_version=1")
+	check(t, err)
+	check(t, old.Close())
+
+	// When the database is upgraded, only the placeholder titles are repaired.
+	db := must(t, func() (*Store, error) { return OpenStore(ctx, path) })
+	after, err := db.ListHistory(ctx)
+	check(t, err)
+	if len(after) != len(before) {
+		t.Fatalf("lost history: %d -> %d", len(before), len(after))
+	}
+	for i, th := range after {
+		if th.ID != before[i].ID || !th.UpdatedAt.Equal(before[i].UpdatedAt) || th.Title != want[th.ID] {
+			t.Fatalf("unexpected history change: %+v -> %+v", before[i], th)
+		}
+	}
+
+	// Then choosing the same text deliberately on a later build survives a restart.
+	check(t, db.RenameThread(ctx, before[1].ID, "新对话"))
+	check(t, db.Close())
+	reopened := storeForTest(t, path)
+	saved, err := reopened.GetThread(ctx, before[1].ID)
+	check(t, err)
+	if saved.Title != "新对话" {
+		t.Fatalf("new custom name was overwritten: %q", saved.Title)
+	}
+}
+
 func TestStoreBranchesAndHistory(t *testing.T) {
 	ctx := t.Context()
 	store := storeForTest(t, ":memory:")
@@ -146,7 +202,8 @@ func TestStoreRestartAndCRUD(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "agent.db")
 	store := storeForTest(t, path)
-	thread := freeChat(t, store, "persisted")
+	origin := ThreadOrigin{Page: "detail", Title: "The River", Target: "the-river-id"}
+	thread := must(t, func() (Thread, error) { return store.CreateFreeChat(ctx, "video", "persisted", origin) })
 	check(t, store.PutMessage(ctx, Message{
 		ID: "message", ThreadID: thread.ID, RunID: "run", Role: "assistant", Text: "answer", Thinking: "notes", ThinkingMs: 27,
 		Parts: []Part{{Type: PartText, Text: "answer"}}, ImageIDs: []string{"artifact"},
@@ -177,6 +234,10 @@ func TestStoreRestartAndCRUD(t *testing.T) {
 	check(t, store.Close())
 
 	store = storeForTest(t, path)
+	history := must(t, func() ([]ThreadSummary, error) { return store.ListHistory(ctx) })
+	if len(history) != 1 || history[0].Origin != origin {
+		t.Fatalf("conversation origin after reopening: %+v", history)
+	}
 	loaded := must(t, func() (Thread, error) { return store.GetThread(ctx, thread.ID) })
 	m := must(t, func() (Message, error) { return store.GetMessage(ctx, "message") })
 	if loaded.LeafID != "message" || len(loaded.Messages) != 1 || m.ThinkingMs != 27 || m.UIResponse.Values["chosen"] != true ||

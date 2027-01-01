@@ -152,14 +152,14 @@ func TestVendorStatusNotifications(t *testing.T) {
 	}
 	quiet := []string{"_auth/status_update", "auth/status_update", "quota/status_update", "custom/status_update", "_another"}
 	for _, method := range quiet {
-		conn.process(jsjson.Obj("jsonrpc", "2.0", "method", method))
+		conn.process(jsjson.Obj("jsonrpc", "2.0", "method", method), 64)
 	}
 	if !slices.Equal(delivered, quiet) || len(logged) != 0 {
 		t.Fatalf("notifications delivered = %q, logs = %q", delivered, logged)
 	}
-	conn.process(jsjson.Obj("jsonrpc", "2.0", "method", "unknown/notification"))
-	conn.process(jsjson.Obj("jsonrpc", "2.0", "method", "_broken"))
-	if len(logged) != 2 || !strings.Contains(logged[0], "-32601") || !strings.Contains(logged[1], "malformed payload") {
+	conn.process(jsjson.Obj("jsonrpc", "2.0", "method", "unknown/notification"), 64)
+	conn.process(jsjson.Obj("jsonrpc", "2.0", "method", "_broken"), 64)
+	if len(logged) != 2 || !strings.Contains(logged[0], "-32601") || !strings.Contains(logged[1], "_broken") || strings.Contains(logged[1], "malformed payload") {
 		t.Fatalf("unexpected notification logs: %q", logged)
 	}
 	if _, err := conn.callRequest("_auth/status_update", nil); err == nil || err.Code != -32601 {

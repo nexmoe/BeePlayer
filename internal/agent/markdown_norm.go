@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/egoist/mygo/ui/markdown/parser"
+	"github.com/nexmoe/BeePlayer/internal/agent/markdownparser"
 )
 
 var (

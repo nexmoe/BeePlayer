@@ -28,6 +28,7 @@ type toolCallInfo struct {
 	index          int
 	name           string
 	inputAvailable bool
+	settled        bool
 }
 
 // streamState is the model's stream conversion state (resetStreamState).
@@ -39,6 +40,10 @@ type streamState struct {
 	currentThinkID  string
 	toolOrder       []string
 	toolCalls       map[string]*toolCallInfo
+	currentToolIDs  map[string]string
+	currentParent   string
+	toolParents     map[string]string
+	dupCounter      int
 	// clientToolAbort is set while a doStream prompt runs; resolving it ends
 	// the stream on a client tool.
 	clientToolAbort func()
@@ -53,6 +58,10 @@ func (s *streamState) reset() {
 	s.currentTextID = ""
 	s.currentThinkID = ""
 	s.toolOrder = nil
+	s.currentToolIDs = nil
+	s.currentParent = ""
+	s.toolParents = nil
+	s.dupCounter = 0
 	s.toolCalls = map[string]*toolCallInfo{}
 	s.clientToolAbort = nil
 	s.contextUsed = 0
@@ -65,6 +74,60 @@ func (s *streamState) addTool(id string, info *toolCallInfo) {
 	info.index = len(s.toolOrder)
 	s.toolCalls[id] = info
 	s.toolOrder = append(s.toolOrder, id)
+}
+
+// Alma acpsession/fullstream.go distinguishes a second tool-input-start
+// from another result for the first call. Resolve the wire ID before the
+// SDK turns notifications into provider-executed tools. Scope it to this turn.
+func (s *streamState) toolID(raw string, start bool) string {
+	id, known := s.currentToolIDs[raw]
+	if !known {
+		id = raw
+	}
+	if prev := s.toolCalls[id]; prev != nil && (!known || start && prev.settled) {
+		for s.toolCalls[id] != nil {
+			s.dupCounter++
+			id = fmt.Sprintf("%s_dup_%d", raw, s.dupCounter)
+		}
+	}
+	if s.currentToolIDs == nil {
+		s.currentToolIDs = make(map[string]string)
+	}
+	s.currentToolIDs[raw] = id
+	return id
+}
+
+// Alma acpsession/updates.go and fullstream.go. A child's parent can
+// arrive with a later update. Keep it on the resolved invocation, and
+// never reuse the parent when the provider recycles a tool ID.
+func (s *streamState) parentOf(update *jsjson.Object) string {
+	parent := update.GetString("parentToolCallId")
+	if meta, _ := mustGet(update, "_meta").(*jsjson.Object); meta != nil && parent == "" {
+		parent = meta.GetString("parentToolCallId")
+		if claude, _ := mustGet(meta, "claudeCode").(*jsjson.Object); claude != nil && parent == "" {
+			parent = claude.GetString("parentToolUseId")
+		}
+	}
+	if parent != "" && s.currentToolIDs[parent] != "" {
+		return s.currentToolIDs[parent]
+	}
+	return parent
+}
+
+func (s *streamState) rememberParent(id string, update *jsjson.Object) {
+	if parent := s.parentOf(update); parent != "" && parent != id {
+		if s.toolParents == nil {
+			s.toolParents = map[string]string{}
+		}
+		s.toolParents[id] = parent
+	}
+}
+
+func parentMetadata(parent string) provider.ProviderMetadata {
+	if parent == "" {
+		return nil
+	}
+	return provider.ProviderMetadata{"acp": jsjson.Obj("parentToolCallId", parent)}
 }
 
 // emptyUsage is the provider's usage: every count undefined.
@@ -196,6 +259,7 @@ func withContextUsed(u *provider.Usage, used int) *provider.Usage {
 	noCache := max(0, used-read-write)
 	total := noCache + read + write
 	c := *u
+	c.Spent = u
 	c.InputTokens = provider.InputTokens{Total: &total, NoCache: &noCache, CacheRead: &read, CacheWrite: &write}
 	return &c
 }
@@ -216,12 +280,13 @@ func stopReasonToFinish(response *jsjson.Object) provider.FinishReason {
 	return provider.FinishReason{Unified: provider.FinishOther, Raw: raw}
 }
 
-func dynamicToolCall(toolCallID, toolName string, args any) provider.StreamPart {
+func (s *streamState) dynamicToolCall(toolCallID, toolName string, args any) provider.StreamPart {
 	return provider.StreamPart{
-		Type:       provider.StreamToolCall,
-		ToolCallID: toolCallID,
-		ToolName:   AgentDynamicToolName,
-		Input:      jsjson.MarshalString(jsjson.Obj("toolCallId", toolCallID, "toolName", toolName, "args", args)),
+		Type:             provider.StreamToolCall,
+		ProviderMetadata: parentMetadata(s.toolParents[toolCallID]),
+		ToolCallID:       toolCallID,
+		ToolName:         AgentDynamicToolName,
+		Input:            jsjson.MarshalString(jsjson.Obj("toolCallId", toolCallID, "toolName", toolName, "args", args)),
 	}
 }
 
@@ -366,7 +431,7 @@ func (s *streamState) flushPendingToolCalls(e emitter) {
 		info := s.toolCalls[id]
 		if !info.inputAvailable {
 			info.inputAvailable = true
-			e.enqueue(dynamicToolCall(id, info.name, jsjson.NewObject()))
+			e.enqueue(s.dynamicToolCall(id, info.name, jsjson.NewObject()))
 		}
 	}
 }
@@ -416,7 +481,15 @@ func (s *streamState) handle(e emitter, notification *jsjson.Object) error {
 	if update == nil {
 		return errors.New("Cannot read properties of undefined (reading 'sessionUpdate')")
 	}
-	switch update.GetString("sessionUpdate") {
+	kind := update.GetString("sessionUpdate")
+	if kind == "agent_message_chunk" || kind == "agent_thought_chunk" {
+		if parent := s.parentOf(update); parent != s.currentParent {
+			s.endText(e)
+			s.endReasoning(e)
+			s.currentParent = parent
+		}
+	}
+	switch kind {
 	case "plan":
 		s.flushPendingToolCalls(e)
 		entries := undefinedIfAbsent(update, "entries")
@@ -430,13 +503,13 @@ func (s *streamState) handle(e emitter, notification *jsjson.Object) error {
 		if s.currentThinkID == "" {
 			s.currentThinkID = fmt.Sprintf("reasoning - %d ", s.thinkBlockIndex)
 			s.thinkBlockIndex++
-			e.enqueue(provider.StreamPart{Type: provider.StreamReasoningStart, ID: s.currentThinkID})
+			e.enqueue(provider.StreamPart{Type: provider.StreamReasoningStart, ProviderMetadata: parentMetadata(s.currentParent), ID: s.currentThinkID})
 		}
 		delta := ""
 		if content.GetString("type") == "text" {
 			delta = content.GetString("text")
 		}
-		e.enqueue(provider.StreamPart{Type: provider.StreamReasoningDelta, ID: s.currentThinkID, Delta: delta})
+		e.enqueue(provider.StreamPart{Type: provider.StreamReasoningDelta, ProviderMetadata: parentMetadata(s.currentParent), ID: s.currentThinkID, Delta: delta})
 	case "agent_message_chunk":
 		s.flushPendingToolCalls(e)
 		s.endReasoning(e)
@@ -448,19 +521,21 @@ func (s *streamState) handle(e emitter, notification *jsjson.Object) error {
 			if s.currentTextID == "" {
 				s.currentTextID = fmt.Sprintf("text - %d ", s.textBlockIndex)
 				s.textBlockIndex++
-				e.enqueue(provider.StreamPart{Type: provider.StreamTextStart, ID: s.currentTextID})
+				e.enqueue(provider.StreamPart{Type: provider.StreamTextStart, ProviderMetadata: parentMetadata(s.currentParent), ID: s.currentTextID})
 			}
-			e.enqueue(provider.StreamPart{Type: provider.StreamTextDelta, ID: s.currentTextID, Delta: content.GetString("text")})
+			e.enqueue(provider.StreamPart{Type: provider.StreamTextDelta, ProviderMetadata: parentMetadata(s.currentParent), ID: s.currentTextID, Delta: content.GetString("text")})
 		}
 	case "tool_call":
 		s.endText(e)
 		s.endReasoning(e)
-		toolCallID := update.GetString("toolCallId")
-		toolName := toolNameOf(update, toolCallID)
+		rawID := update.GetString("toolCallId")
+		toolName := toolNameOf(update, rawID)
 		toolInput := orEmpty(update.Get("rawInput"))
 		hasInput := HasToolInput(toolInput)
 		status, _ := mustGet(update, "status").(string)
 		terminal := status == "completed" || status == "failed"
+		toolCallID := s.toolID(rawID, !terminal)
+		s.rememberParent(toolCallID, update)
 		existing := s.toolCalls[toolCallID]
 		if existing == nil {
 			// When the first tool_call packet already carries a terminal status
@@ -471,12 +546,12 @@ func (s *streamState) handle(e emitter, notification *jsjson.Object) error {
 			s.addTool(toolCallID, &toolCallInfo{name: toolName, inputAvailable: hasInput && !terminal})
 			e.enqueue(provider.StreamPart{Type: provider.StreamToolInputStart, ID: toolCallID, ToolName: toolName})
 			if hasInput && !terminal {
-				e.enqueue(dynamicToolCall(toolCallID, toolName, toolInput))
+				e.enqueue(s.dynamicToolCall(toolCallID, toolName, toolInput))
 			}
 		} else if !existing.inputAvailable && hasInput && !terminal {
 			existing.inputAvailable = true
 			s.rename(existing, update, toolCallID)
-			e.enqueue(dynamicToolCall(toolCallID, existing.name, toolInput))
+			e.enqueue(s.dynamicToolCall(toolCallID, existing.name, toolInput))
 		}
 		if terminal {
 			return s.handleToolCallUpdate(e, update)
@@ -488,8 +563,10 @@ func (s *streamState) handle(e emitter, notification *jsjson.Object) error {
 }
 
 func (s *streamState) handleToolCallUpdate(e emitter, update *jsjson.Object) error {
-	toolCallID := update.GetString("toolCallId")
-	toolName := toolNameOf(update, toolCallID)
+	rawID := update.GetString("toolCallId")
+	toolCallID := s.toolID(rawID, false)
+	s.rememberParent(toolCallID, update)
+	toolName := toolNameOf(update, rawID)
 	var toolResult any
 	if v, ok := update.Get("rawOutput"); ok && v != nil && !jsjson.IsUndefined(v) {
 		toolResult = v
@@ -514,7 +591,7 @@ func (s *streamState) handleToolCallUpdate(e emitter, update *jsjson.Object) err
 		if !info.inputAvailable || HasToolInput(updateInput) {
 			info.inputAvailable = true
 			s.rename(info, update, toolCallID)
-			e.enqueue(dynamicToolCall(toolCallID, info.name, updateInput))
+			e.enqueue(s.dynamicToolCall(toolCallID, info.name, updateInput))
 		}
 		emitRawContent(e, content, toolCallID)
 		return nil
@@ -525,12 +602,13 @@ func (s *streamState) handleToolCallUpdate(e emitter, update *jsjson.Object) err
 	if info == nil {
 		info = &toolCallInfo{name: toolName, inputAvailable: true}
 		s.addTool(toolCallID, info)
-		e.enqueue(dynamicToolCall(toolCallID, toolName, updateInput))
+		e.enqueue(s.dynamicToolCall(toolCallID, toolName, updateInput))
 	} else if !info.inputAvailable || HasToolInput(updateInput) {
 		info.inputAvailable = true
 		s.rename(info, update, toolCallID)
-		e.enqueue(dynamicToolCall(toolCallID, info.name, updateInput))
+		e.enqueue(s.dynamicToolCall(toolCallID, info.name, updateInput))
 	}
+	info.settled = true
 	if ct := isClientToolResult(toolResult); ct.isClientTool {
 		logf("[acp-ai-provider] Detected client tool: %v, stopping stream", jsDisplay(ct.toolName))
 		emitRawContent(e, content, toolCallID)
@@ -543,7 +621,7 @@ func (s *streamState) handleToolCallUpdate(e emitter, update *jsjson.Object) err
 		}
 		return nil
 	}
-	part := provider.StreamPart{Type: provider.StreamToolResult, ToolCallID: toolCallID, ToolName: AgentDynamicToolName, Result: toolResult}
+	part := provider.StreamPart{Type: provider.StreamToolResult, ProviderMetadata: parentMetadata(s.toolParents[toolCallID]), ToolCallID: toolCallID, ToolName: AgentDynamicToolName, Result: toolResult}
 	if isError {
 		msg, err := FormatToolError(toolResult)
 		if err != nil {

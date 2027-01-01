@@ -5,6 +5,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nexmoe/BeePlayer/internal/harness/byok"
 	"github.com/nexmoe/BeePlayer/internal/harness/shared"
 )
 
@@ -33,56 +34,68 @@ type PartKind = shared.PartKind
 type Part = shared.Part
 
 const (
-	ToolRunning         = shared.ToolRunning
-	ToolCompleted       = shared.ToolCompleted
-	ToolError           = shared.ToolError
-	ToolPendingApproval = shared.ToolPendingApproval
-	ToolDenied          = shared.ToolDenied
-	ThinkingOff         = shared.ThinkingOff
-	ThinkingMinimal     = shared.ThinkingMinimal
-	ThinkingLow         = shared.ThinkingLow
-	ThinkingMedium      = shared.ThinkingMedium
-	ThinkingHigh        = shared.ThinkingHigh
-	ThinkingXHigh       = shared.ThinkingXHigh
-	ThinkingMax         = shared.ThinkingMax
-	PartReasoning       = shared.PartReasoning
-	PartText            = shared.PartText
-	PartToolCall        = shared.PartToolCall
-	PartToolResult      = shared.PartToolResult
-	PartFile            = shared.PartFile
-	PartStepStart       = shared.PartStepStart
-	PartCompaction      = shared.PartCompaction
+	ToolRunning                        = shared.ToolRunning
+	ToolCompleted                      = shared.ToolCompleted
+	ToolBackground      ToolCallStatus = "background"
+	ToolError                          = shared.ToolError
+	ToolPendingApproval                = shared.ToolPendingApproval
+	ToolDenied                         = shared.ToolDenied
+	ThinkingOff                        = shared.ThinkingOff
+	ThinkingMinimal                    = shared.ThinkingMinimal
+	ThinkingLow                        = shared.ThinkingLow
+	ThinkingMedium                     = shared.ThinkingMedium
+	ThinkingHigh                       = shared.ThinkingHigh
+	ThinkingXHigh                      = shared.ThinkingXHigh
+	ThinkingMax                        = shared.ThinkingMax
+	PartReasoning                      = shared.PartReasoning
+	PartText                           = shared.PartText
+	PartToolCall                       = shared.PartToolCall
+	PartToolResult                     = shared.PartToolResult
+	PartFile                           = shared.PartFile
+	PartStepStart                      = shared.PartStepStart
+	PartCompaction                     = shared.PartCompaction
 )
 
 // Thread contains a complete conversation tree. LeafID selects the active path.
 type Thread struct {
-	ID            string        `json:"id"`
-	MediaKey      string        `json:"mediaKey"`
-	PromptID      string        `json:"promptId"`
-	LeafID        string        `json:"leafId,omitempty"`
-	Title         string        `json:"title"`
-	ThinkingLevel ThinkingLevel `json:"thinkingLevel,omitempty"`
-	ModelRef      string        `json:"modelRef,omitempty"`
-	FreeChat      bool          `json:"freeChat"`
-	Seq           int64         `json:"seq"`
-	CreatedAt     time.Time     `json:"createdAt"`
-	UpdatedAt     time.Time     `json:"updatedAt"`
-	Messages      []Message     `json:"messages"`
+	ID             string        `json:"id"`
+	MediaKey       string        `json:"mediaKey"`
+	Origin         ThreadOrigin  `json:"-"`
+	PromptID       string        `json:"promptId"`
+	LeafID         string        `json:"leafId,omitempty"`
+	Title          string        `json:"title"`
+	ThinkingLevel  ThinkingLevel `json:"thinkingLevel,omitempty"`
+	ModelRef       string        `json:"modelRef,omitempty"`
+	PermissionMode string        `json:"permissionMode,omitempty"`
+	FreeChat       bool          `json:"freeChat"`
+	Seq            int64         `json:"seq"`
+	CreatedAt      time.Time     `json:"createdAt"`
+	UpdatedAt      time.Time     `json:"updatedAt"`
+	Messages       []Message     `json:"messages"`
+}
+
+// ThreadOrigin identifies the location where a conversation started.
+type ThreadOrigin struct {
+	Page   string `json:"page,omitempty"`
+	Title  string `json:"title,omitempty"`
+	Target string `json:"target,omitempty"`
 }
 
 // ThreadSummary is the metadata returned in history listings.
 type ThreadSummary struct {
-	ID            string        `json:"id"`
-	MediaKey      string        `json:"mediaKey"`
-	PromptID      string        `json:"promptId"`
-	LeafID        string        `json:"leafId,omitempty"`
-	Title         string        `json:"title"`
-	ThinkingLevel ThinkingLevel `json:"thinkingLevel,omitempty"`
-	ModelRef      string        `json:"modelRef,omitempty"`
-	FreeChat      bool          `json:"freeChat"`
-	Seq           int64         `json:"seq"`
-	CreatedAt     time.Time     `json:"createdAt"`
-	UpdatedAt     time.Time     `json:"updatedAt"`
+	ID             string        `json:"id"`
+	MediaKey       string        `json:"mediaKey"`
+	PromptID       string        `json:"promptId"`
+	LeafID         string        `json:"leafId,omitempty"`
+	Title          string        `json:"title"`
+	ThinkingLevel  ThinkingLevel `json:"thinkingLevel,omitempty"`
+	ModelRef       string        `json:"modelRef,omitempty"`
+	PermissionMode string        `json:"permissionMode,omitempty"`
+	FreeChat       bool          `json:"freeChat"`
+	Seq            int64         `json:"seq"`
+	CreatedAt      time.Time     `json:"createdAt"`
+	UpdatedAt      time.Time     `json:"updatedAt"`
+	Origin         ThreadOrigin  `json:"origin,omitzero"`
 }
 
 type Message = shared.Message
@@ -102,9 +115,11 @@ type Checkpoint = shared.Checkpoint
 
 // ContextStatus describes the run's current context budget.
 type ContextStatus struct {
-	EstimatedTokens int  `json:"estimatedTokens"`
-	ContextWindow   int  `json:"contextWindow"`
-	Compacted       bool `json:"compacted,omitempty"`
+	ACPReported     bool   `json:"acpReported,omitempty"`
+	ACPCommand      string `json:"acpCommand,omitempty"`
+	EstimatedTokens int    `json:"estimatedTokens"`
+	ContextWindow   int    `json:"contextWindow"`
+	Compacted       bool   `json:"compacted,omitempty"`
 }
 
 // ToolCall records the individual invocation state of a run.
@@ -115,8 +130,17 @@ type ToolCall struct {
 	ErrorText string         `json:"errorText,omitempty"`
 }
 
+// RetryStatus is transient and belongs to the running thread.
+type RetryStatus struct {
+	Attempt, MaxAttempts, StatusCode int
+	Message                          string
+	RetryAt                          time.Time
+}
+
 // Run records execution, provider, and context state for a turn.
 type Run struct {
+	Retry         *RetryStatus   `json:"-"`
+	Compacting    bool           `json:"-"`
 	ID            string         `json:"id"`
 	ThreadID      string         `json:"threadId"`
 	MessageID     string         `json:"messageId,omitempty"`
@@ -152,21 +176,33 @@ type Artifact struct {
 	CreatedAt  time.Time `json:"createdAt"`
 }
 
+// FileAttachment references a user-selected local file, never its contents.
+type FileAttachment struct{ Name, Path string }
+
 // ImageAttachment is a composer image with a stable ID and a local file path.
 type ImageAttachment struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	FilePath  string `json:"filePath"`
-	MediaType string `json:"mediaType"`
-	Width     int    `json:"width,omitempty"`
-	Height    int    `json:"height,omitempty"`
+	SliceIDs  []string `json:"sliceIds,omitempty"`
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	FilePath  string   `json:"filePath"`
+	MediaType string   `json:"mediaType"`
+	Width     int      `json:"width,omitempty"`
+	Height    int      `json:"height,omitempty"`
 }
 
 type ModelCapabilities = shared.ModelCapabilities
 type CapabilityOverrides = shared.CapabilityOverrides
 
+// Keep the original flat capability keys in caps_json readable across upgrades.
+type providerDetails struct {
+	CapabilityOverrides
+	Models []byok.Model `json:"availableModels,omitempty"`
+}
+
 // ProviderConfig stores provider settings and a reference to its credential.
 type ProviderConfig struct {
+	catalog    []byok.Model
+	options    *byok.Options
 	ID         string              `json:"id"`
 	Kind       ProviderKind        `json:"kind"`
 	PresetID   string              `json:"presetId"`
@@ -231,11 +267,13 @@ type Event struct {
 // ThreadPatch is an incremental thread snapshot at Seq. A nil LeafID leaves
 // the selection unchanged, while a pointer to an empty string clears it.
 type ThreadPatch struct {
+	Background        bool      `json:"background,omitempty"`
 	ThreadID          string    `json:"threadId"`
 	Seq               int64     `json:"seq"`
 	LeafID            *string   `json:"leafId,omitempty"`
 	Messages          []Message `json:"messages,omitempty"`
 	RemovedMessageIDs []string  `json:"removedMessageIds,omitempty"`
+	RetryMessageID    string    `json:"retryMessageId,omitempty"`
 	Run               *Run      `json:"run,omitempty"`
 }
 

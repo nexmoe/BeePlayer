@@ -6,6 +6,7 @@ package skills
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -25,9 +26,10 @@ const (
 )
 
 type Skill struct {
-	Name, Description string
-	Source            Source
-	Error             string `json:"skillError,omitempty"`
+	ID, Name, Description string
+	ManualOnly            bool `json:"manualOnly,omitempty"`
+	Source                Source
+	Error                 string `json:"skillError,omitempty"`
 }
 
 type Config struct {
@@ -88,14 +90,14 @@ func (m *Manager) refresh() error {
 			if !d.IsDir() || !validName(d.Name()) {
 				continue
 			}
-			e := entry{Skill: Skill{Name: d.Name(), Source: source}, dir: d.Name(), base: base}
+			e := entry{Skill: Skill{ID: fmt.Sprintf("%x", sha256.Sum256([]byte(filepath.Join(base, d.Name()))))[:16], Name: d.Name(), Source: source}, dir: d.Name(), base: base}
 			b, err := m.read(e, "SKILL.md")
 			if errors.Is(err, fs.ErrNotExist) {
 				continue
 			}
 			if err == nil {
 				var name, desc string
-				name, desc, _, err = parseMarkdown(string(b))
+				name, desc, _, err = parseSkill(string(b), &e.ManualOnly)
 				if err == nil {
 					if source == Personal && name != e.dir {
 						err = errors.New("personal skill name must match directory")
@@ -144,7 +146,59 @@ func (m *Manager) List() []Skill {
 }
 
 // Save replaces just the Markdown file, preserving references and assets.
-func (m *Manager) Save(name, content string) error {
+func (m *Manager) Save(name, content string) error { return m.save(name, content, nil) }
+
+// SaveGenerated checks the version that was shown to the user under the same
+// lock that protects manual edits. A suggestion cannot shadow a shared skill.
+func (m *Manager) SaveGenerated(name, content, expected string) error {
+	return m.save(name, content, &expected)
+}
+
+func (m *Manager) GeneratedBase(name string) (string, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.generatedBase(name)
+}
+
+func (m *Manager) generatedBase(name string) (string, error) {
+	e, ok := m.entries[name]
+	if !ok {
+		return "", nil
+	}
+	if e.Source != Personal || e.Error != "" {
+		return "", fs.ErrExist
+	}
+	raw, err := m.read(e, "SKILL.md")
+	return string(raw), err
+}
+
+func ValidateGenerated(name, content string) bool {
+	n, _, body, err := parseMarkdown(content)
+	return err == nil && validName(name) && n == name && strings.TrimSpace(body) != ""
+}
+
+func ValidName(name string) bool { return validName(name) }
+
+func ValidMarkdown(name, content string) bool {
+	if !validName(name) {
+		return false
+	}
+	n, _, _, err := parseMarkdown(content)
+	return err == nil && n == name
+}
+
+func (m *Manager) ReadPersonalMarkdown(name string) (string, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	e, ok := m.entries[name]
+	if !ok || e.Source != Personal || e.Error != "" {
+		return "", fs.ErrNotExist
+	}
+	raw, err := m.read(e, "SKILL.md")
+	return string(raw), err
+}
+
+func (m *Manager) save(name, content string, expected *string) error {
 	n, _, _, err := parseMarkdown(content)
 	if err != nil {
 		return err
@@ -154,6 +208,15 @@ func (m *Manager) Save(name, content string) error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if expected != nil {
+		if err := m.refresh(); err != nil {
+			return err
+		}
+		cur, err := m.generatedBase(name)
+		if err != nil || cur != *expected {
+			return fs.ErrExist
+		}
+	}
 	if err = os.MkdirAll(m.personal, 0700); err != nil {
 		return err
 	}

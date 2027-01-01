@@ -47,6 +47,8 @@ func (d *QuestionDispatcher) Request(ctx context.Context, req QuestionRequest) (
 	if err != nil {
 		return harness.UIResponse{}, err
 	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
 	entry, err := d.pending.add(ctx, req.ID, req.ThreadID, req)
 	if err != nil {
 		return harness.UIResponse{}, err

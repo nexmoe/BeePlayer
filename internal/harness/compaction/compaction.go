@@ -70,7 +70,8 @@ func (HistoryRepairer) RepairHistory(messages []harness.Message) []harness.Messa
 // inline and separate results are preserved and the pass is idempotent.
 func RepairHistory(messages []harness.Message) []harness.Message {
 	type position struct{ message, part int }
-	out := copyHistory(messages)
+	messages = settleResults(messages)
+	out := slices.Clone(messages)
 	pending := make(map[string]openCall)
 	insertions := make(map[position][]harness.Part)
 	var order []openCall
@@ -133,12 +134,62 @@ func RepairHistory(messages []harness.Message) []harness.Message {
 	flush()
 	if len(insertions) > 0 {
 		for i, message := range messages {
-			parts := out[i].Parts[:0]
+			parts := make([]harness.Part, 0, len(message.Parts))
+			if message.Parts == nil {
+				parts = nil
+			}
 			for j, part := range message.Parts {
 				parts = append(parts, insertions[position{i, j}]...)
 				parts = append(parts, part)
 			}
 			out[i].Parts = append(parts, insertions[position{i, len(message.Parts)}]...)
+		}
+	}
+	return out
+}
+
+// settleResults applies the same one-slot rule to histories written by
+// older clients. A new call (even with an identical ID) starts a new slot.
+// Never mutate stored parts or carry an outcome across user turns or runs.
+func settleResults(messages []harness.Message) []harness.Message {
+	type slot struct {
+		message, index int
+		run            string
+	}
+	results := make(map[string]slot)
+	out := copyHistory(messages)
+	for i, m := range messages {
+		if startsTurn(m) {
+			clear(results)
+		}
+		out[i].Parts = out[i].Parts[:0]
+		for _, p := range m.Parts {
+			id := p.ToolCallID
+			if id != "" {
+				switch p.Type {
+				case harness.PartToolCall:
+					delete(results, id)
+					if p.Output != nil {
+						results[id] = slot{i, len(out[i].Parts), m.RunID}
+					}
+				case harness.PartToolResult:
+					if p.ReplayOutput != "" {
+						p.Output = p.ReplayOutput
+						p.ArtifactIDs = nil
+					}
+					if at, ok := results[id]; ok && sameRun(at.run, m.RunID) {
+						prev := &out[at.message].Parts[at.index]
+						if prev.Type == harness.PartToolResult {
+							*prev = p
+							continue
+						}
+						// The separate terminal result supersedes an inline result.
+						prev.Output = nil
+					}
+					results[id] = slot{i, len(out[i].Parts), m.RunID}
+				}
+			}
+			out[i].Parts = append(out[i].Parts, p)
 		}
 	}
 	return out
@@ -176,6 +227,8 @@ func copyHistory(messages []harness.Message) []harness.Message {
 type Input struct {
 	Messages       []harness.Message
 	ContextWindow  int
+	Force          bool
+	TriggerTokens  int
 	OverheadTokens int
 	KeepRecent     int
 	Previous       *harness.Checkpoint
@@ -230,11 +283,14 @@ func Compact(ctx context.Context, input Input, summarize Summarizer) (Result, er
 
 	overhead := max(0, input.OverheadTokens)
 	result.EstimatedTokens = estimateHistory(result.Messages, result.Checkpoint, overhead)
-	if input.ContextWindow <= 0 || len(result.Messages) == 0 {
+	if input.ContextWindow <= 0 && !input.Force || len(result.Messages) == 0 {
 		return result, nil
 	}
-	threshold := input.ContextWindow - input.ContextWindow/5
-	if result.EstimatedTokens < threshold {
+	threshold := input.TriggerTokens
+	if threshold <= 0 {
+		threshold = input.ContextWindow - input.ContextWindow/5
+	}
+	if !input.Force && result.EstimatedTokens < threshold {
 		return result, nil
 	}
 
@@ -252,7 +308,7 @@ func Compact(ctx context.Context, input Input, summarize Summarizer) (Result, er
 	}
 	result.PrunedOutputs = pruneOutputs(result.Messages, protectFrom)
 	result.EstimatedTokens = estimateHistory(result.Messages, result.Checkpoint, overhead)
-	if result.EstimatedTokens < threshold || summarize == nil {
+	if !input.Force && result.EstimatedTokens < threshold || summarize == nil {
 		return result, nil
 	}
 

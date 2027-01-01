@@ -26,6 +26,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/ai/openrouter"
 	"github.com/nexmoe/BeePlayer/internal/ai/provider"
 	"github.com/nexmoe/BeePlayer/internal/harness/acpcli"
+	"github.com/nexmoe/BeePlayer/internal/harness/byok"
 	"github.com/nexmoe/BeePlayer/internal/harness/modelcaps"
 )
 
@@ -98,6 +99,25 @@ func (s *Service) ListProviders(ctx context.Context) ([]ProviderConfig, error) {
 	return s.Store.ListProviders(ctx)
 }
 func (s *Service) SaveProvider(ctx context.Context, p ProviderConfig, plainSecret string) error {
+	return s.saveProvider(ctx, p, plainSecret, nil)
+}
+func (s *Service) ApplySyncedProvider(ctx context.Context, p ProviderConfig, plainSecret string) error {
+	if raw, ok := strings.CutPrefix(plainSecret, credentialMarker); ok {
+		var value struct {
+			Key     string          `json:"apiKey"`
+			Options json.RawMessage `json:"options"`
+		}
+		if json.Unmarshal([]byte(raw), &value) != nil || len(value.Options) == 0 {
+			return fs.ErrInvalid
+		}
+		if err := p.SetGatewayOptions(string(value.Options)); err != nil {
+			return err
+		}
+		plainSecret = value.Key
+	}
+	return s.saveProvider(ctx, p, plainSecret, "sync")
+}
+func (s *Service) saveProvider(ctx context.Context, p ProviderConfig, plainSecret string, eventData any) error {
 	s.settings.Lock()
 	defer s.settings.Unlock()
 	if p.Kind == "" {
@@ -115,39 +135,77 @@ func (s *Service) SaveProvider(ctx context.Context, p ProviderConfig, plainSecre
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	// Only a previously assigned reference can be reused. Never accept a
-	// caller-supplied keychain account in a settings payload.
-	if old.SecretRef != "" && plainSecret == "" && (old.BaseURL != p.BaseURL || preset(old) != preset(p) || old.Kind != p.Kind) {
-		return errors.New("enter an API key to change the provider endpoint")
-	}
 	p.SecretRef = old.SecretRef
 	p.UpdatedAt = time.Now()
-	if plainSecret != "" {
-		for _, field := range []string{p.ID, p.BaseURL, p.Name, p.CLICommand, p.ModelID, p.PresetID} {
-			if strings.Contains(field, plainSecret) {
-				return errors.New("credential in public provider settings")
+	replaceSecret := plainSecret != "" || p.options != nil
+	if !replaceSecret && old.SecretRef != "" && !sameEndpoint(p, old) {
+		return errors.New("enter an API key to change the provider endpoint")
+	}
+	if replaceSecret {
+		plainSecret, err = s.mergeCredentials(&p, old, plainSecret)
+		if err != nil {
+			return err
+		}
+		for _, credential := range p.options.Secrets(plainSecret) {
+			if credential == "" {
+				continue
+			}
+			for _, field := range []string{p.ID, p.BaseURL, p.Name, p.CLICommand, p.ModelID, p.PresetID} {
+				if strings.Contains(field, credential) {
+					return errors.New("credential in public provider settings")
+				}
 			}
 		}
+		raw := []byte(plainSecret)
 		p.SecretRef = "provider." + rand.Text()
-		if err = s.secrets.Set(p.SecretRef, []byte(plainSecret)); err != nil {
-			return safeError(err, plainSecret)
+		if p.options != nil {
+			if !p.customProvider() {
+				return errors.New("invalid gateway configuration")
+			}
+			p.SecretRef = optionsPrefix + rand.Text()
+			raw, err = json.Marshal(keychainValue{plainSecret, p.options})
+			if err != nil {
+				return errors.New("invalid gateway configuration")
+			}
+			raw = append([]byte(credentialMarker), raw...)
+		}
+		if err = s.secrets.Set(p.SecretRef, raw); err != nil {
+			return errors.New("could not store provider credential")
 		}
 	}
+	p.catalog = nil
+	if modelSource(p) == modelSource(old) {
+		p.catalog = old.catalog
+	}
 	if err = s.Store.PutProvider(ctx, p); err != nil {
-		if plainSecret != "" {
+		if replaceSecret {
 			_ = s.secrets.Delete(p.SecretRef)
 		}
 		return safeError(err, plainSecret)
 	}
+	s.vision.Forget(p.ID + "/" + p.ModelID)
 	if modelSource(old) != modelSource(p) {
 		s.clearCachedModels(p.ID)
 	}
 	if old.SecretRef != "" && old.SecretRef != p.SecretRef {
-		return safeError(s.secrets.Delete(old.SecretRef), plainSecret)
+		if err = safeError(s.secrets.Delete(old.SecretRef), plainSecret); err != nil {
+			return err
+		}
 	}
+	s.Events.publish(Event{Type: "providers.updated", Data: eventData})
 	return nil
 }
 func (s *Service) DeleteProvider(ctx context.Context, id string) error {
+	return s.deleteProvider(ctx, id, nil)
+}
+func (s *Service) DeleteSyncedProvider(ctx context.Context, id string) error {
+	err := s.deleteProvider(ctx, id, "sync")
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+func (s *Service) deleteProvider(ctx context.Context, id string, eventData any) error {
 	s.settings.Lock()
 	defer s.settings.Unlock()
 	p, err := s.Store.GetProvider(ctx, id)
@@ -159,22 +217,38 @@ func (s *Service) DeleteProvider(ctx context.Context, id string) error {
 	}
 	s.clearCachedModels(id)
 	if p.SecretRef != "" {
-		return safeError(s.secrets.Delete(p.SecretRef))
+		if err = safeError(s.secrets.Delete(p.SecretRef)); err != nil {
+			return err
+		}
 	}
+	s.Events.publish(Event{Type: "providers.updated", Data: eventData})
 	return nil
 }
-func (s *Service) secret(p ProviderConfig) (string, error) {
-	if p.SecretRef == "" {
-		return "", nil
+func (p ProviderConfig) selectedModel() byok.Model {
+	for _, m := range p.catalog {
+		if m.ID == p.ModelID {
+			return m
+		}
 	}
-	key, err := s.secrets.Get(p.SecretRef)
-	if err != nil {
-		return "", errors.New("provider API key unavailable")
-	}
-	return string(key), nil
+	return byok.Model{ID: p.ModelID}
 }
+func (p ProviderConfig) protocol() string {
+	kind := preset(p)
+	switch kind {
+	case "custom", "openai-compatible":
+		switch p.selectedModel().APIFormat(p.options.Format()) {
+		case "openai-responses":
+			return "openai"
+		case "anthropic":
+			return "anthropic"
+		}
+	}
+	return kind
+}
+
 func EffectiveModelCapabilities(p ProviderConfig) ModelCapabilities {
-	return modelcaps.Merge(modelcaps.Lookup(preset(p), p.ModelID), p.Caps)
+	base := modelcaps.Merge(modelcaps.Lookup(preset(p), p.ModelID), p.selectedModel().Caps)
+	return modelcaps.Merge(base, p.Caps)
 }
 func (s *Service) EffectiveModelCapabilities(p ProviderConfig) ModelCapabilities {
 	return EffectiveModelCapabilities(p)
@@ -182,7 +256,7 @@ func (s *Service) EffectiveModelCapabilities(p ProviderConfig) ModelCapabilities
 
 // languageModel always passes the explicit key and URL to avoid picking up
 // credentials or endpoint overrides from the parent shell.
-func (s *Service) languageModel(p ProviderConfig, key string) (provider.LanguageModel, error) {
+func (s *Service) languageModel(p ProviderConfig, key, threadID string, watch *byok.Watch) (provider.LanguageModel, error) {
 	base, err := endpoint(p)
 	if err != nil {
 		return nil, err
@@ -191,16 +265,33 @@ func (s *Service) languageModel(p ProviderConfig, key string) (provider.Language
 	if id == "" {
 		return nil, errors.New("model not found: select a model")
 	}
-	fetch := s.http.Do
-	switch preset(p) {
+	protocol := p.protocol()
+	fetch := watch.Fetch(byok.WithMultiKeyRotation(s.http.Do))
+	var headers map[string]string
+	if p.customProvider() {
+		headers, fetch, err = p.options.Request(base, id, threadID, protocol == preset(p), fetch)
+		if err != nil {
+			return nil, err
+		}
+	}
+	key = strings.Join(byok.SplitAPIKeys(p.options.Key(id, key)), ",")
+	switch protocol {
 	case "openai", "openai-chat":
-		a := openai.New(openai.Settings{APIKey: &key, BaseURL: base, Fetch: fetch})
-		if preset(p) == "openai-chat" {
+		if protocol == "openai" {
+			fetch = byok.RefusedParams(id, fetch)
+		} else {
+			fetch = byok.ChatFetch(id, fetch)
+		}
+		a := openai.New(openai.Settings{APIKey: &key, BaseURL: base, Fetch: fetch, Headers: headers})
+		if protocol == "openai-chat" {
 			return a.Chat(id), nil
 		}
 		return a.Responses(id), nil
 	case "anthropic":
-		a, err := anthropic.New(anthropic.Settings{APIKey: &key, BaseURL: &base, Fetch: fetch})
+		if !p.customProvider() {
+			headers = map[string]string{"anthropic-beta": byok.AnthropicBeta}
+		}
+		a, err := anthropic.New(anthropic.Settings{APIKey: &key, BaseURL: &base, Fetch: fetch, Headers: headers})
 		if err != nil {
 			return nil, err
 		}
@@ -216,7 +307,7 @@ func (s *Service) languageModel(p ProviderConfig, key string) (provider.Language
 	case "github-copilot":
 		return copilot.New(copilot.Settings{BaseURL: base, APIKey: key, Fetch: fetch}).LanguageModel(id), nil
 	case "openai-compatible", "custom", "ollama", "lm-studio":
-		return openaicompat.New(openaicompat.Settings{Name: preset(p), BaseURL: base, APIKey: key, IncludeUsage: true, Fetch: fetch}).LanguageModel(id), nil
+		return openaicompat.New(openaicompat.Settings{Name: preset(p), BaseURL: base, APIKey: key, IncludeUsage: true, Headers: headers, Fetch: byok.ChatFetch(id, fetch)}).LanguageModel(id), nil
 	default:
 		return nil, errors.New("unknown provider preset")
 	}
@@ -225,6 +316,7 @@ func (s *Service) languageModel(p ProviderConfig, key string) (provider.Language
 // The SDK maps normalized reasoning to budgets for older Anthropic and
 // Gemini models, adaptive thinking, and DeepSeek's thinking/effort pair.
 func configureModel(o *ai.StreamTextOptions, p ProviderConfig, threadID string, level ThinkingLevel) {
+	protocol := p.protocol()
 	caps := EffectiveModelCapabilities(p)
 	if caps.MaxOutputTokens > 0 {
 		o.MaxOutputTokens = &caps.MaxOutputTokens
@@ -240,19 +332,33 @@ func configureModel(o *ai.StreamTextOptions, p ProviderConfig, threadID string, 
 		effort = ""
 	}
 	o.Reasoning = effort
-	if caps.Vision {
-		switch preset(p) {
-		case "openai-chat", "github-copilot", "openai-compatible", "ollama", "custom", "lm-studio", "deepseek":
-			o.PrepareStep = chatImages
-		}
-	}
-	switch preset(p) {
+	switch protocol {
 	case "openai", "openai-chat":
 		opts := jsjson.Obj("promptCacheKey", threadID)
-		if preset(p) == "openai" && effort != "" && effort != "none" {
+		if protocol == "openai" {
+			var fields *jsjson.Object
+			if level == ThinkingOff {
+				fields = byok.ThinkingOffResponses(p.ModelID)
+			} else if effort != "" && preset(p) != "openai" {
+				fields = byok.ForcedResponsesReasoningOptions(p.ModelID)
+			}
+			if fields != nil {
+				for _, k := range fields.Keys() {
+					v, _ := fields.Get(k)
+					opts.Set(k, v)
+				}
+			}
+		}
+		if protocol == "openai" && effort != "" && effort != "none" {
 			opts.Set("reasoningSummary", "auto")
 		}
 		o.ProviderOptions = provider.ProviderOptions{"openai": opts}
+	case "custom", "openai-compatible", "ollama", "lm-studio":
+		if level == ThinkingOff {
+			if fields := byok.ThinkingOffFields(p.ModelID); fields != nil {
+				o.ProviderOptions = provider.ProviderOptions{preset(p): fields}
+			}
+		}
 	case "google":
 		if effort != "" && effort != "none" {
 			o.ProviderOptions = provider.ProviderOptions{"google": jsjson.Obj("thinkingConfig", jsjson.Obj("includeThoughts", true))}
@@ -263,6 +369,8 @@ func configureModel(o *ai.StreamTextOptions, p ProviderConfig, threadID string, 
 		}
 	}
 }
+func (s *Service) SupportsLocalCLIs() bool { return s.host.SupportsLocalCLIs() }
+
 func (s *Service) DiscoverCLIs(ctx context.Context) []acpcli.CLI { return s.host.DiscoverCLIs(ctx) }
 
 type localCLISync struct {
@@ -274,6 +382,9 @@ type localCLISync struct {
 // SyncLocalCLIs registers installed agents while preserving existing provider
 // settings. Concurrent callers share the same in-progress scan.
 func (s *Service) SyncLocalCLIs(ctx context.Context) ([]acpcli.CLI, error) {
+	if !s.SupportsLocalCLIs() {
+		return nil, nil
+	}
 	s.cliSyncMu.Lock()
 	if scan := s.cliSync; scan != nil {
 		s.cliSyncMu.Unlock()
@@ -360,7 +471,7 @@ func (s *Service) loadLocalCLIModels(ctx context.Context) {
 			source.CLICommand = cli.AdapterPath
 		}
 		probe, cancel := context.WithTimeout(ctx, 10*time.Second)
-		if models, err := s.fetchModels(probe, source, ""); err == nil {
+		if models, err := s.fetchModels(probe, &source, ""); err == nil {
 			s.cacheModels(probe, p, models)
 		}
 		cancel()
@@ -410,12 +521,18 @@ func (s *Service) clearCachedModels(id string) {
 	s.modelsMu.Unlock()
 }
 
-func (s *Service) cacheModels(ctx context.Context, p ProviderConfig, models []acpcli.ModelInfo) {
+func (s *Service) cacheModels(ctx context.Context, p ProviderConfig, models []acpcli.ModelInfo) error {
 	s.settings.Lock()
 	defer s.settings.Unlock()
 	current, err := s.Store.GetProvider(ctx, p.ID)
 	if err != nil || modelSource(current) != modelSource(p) {
-		return
+		return err
+	}
+	if current.Kind == ProviderBYOK {
+		current.catalog = p.catalog
+		if err = s.Store.PutProvider(ctx, current); err != nil {
+			return err
+		}
 	}
 	s.modelsMu.Lock()
 	if s.models == nil {
@@ -424,6 +541,7 @@ func (s *Service) cacheModels(ctx context.Context, p ProviderConfig, models []ac
 	s.models[p.ID] = cloneModels(models)
 	s.modelsMu.Unlock()
 	s.Events.publish(Event{Type: "providers.updated"})
+	return nil
 }
 
 func (s *Service) FetchModels(ctx context.Context, id string) ([]acpcli.ModelInfo, error) {
@@ -431,55 +549,110 @@ func (s *Service) FetchModels(ctx context.Context, id string) ([]acpcli.ModelInf
 	if err != nil {
 		return nil, err
 	}
-	key, err := s.secret(p)
+	key, err := s.secret(&p)
 	if err != nil {
 		return nil, err
 	}
-	models, err := s.fetchModels(ctx, p, key)
+	models, err := s.fetchModels(ctx, &p, key)
 	if err == nil {
-		s.cacheModels(ctx, p, models)
+		err = s.cacheModels(ctx, p, models)
 	}
-	return models, safeError(err, key)
+	return models, safeError(err, p.options.Secrets(key)...)
 }
 func (s *Service) TestProvider(ctx context.Context, p ProviderConfig, plainSecret string) error {
-	if plainSecret == "" && p.ID != "" {
+	if p.Kind == "" {
+		p.Kind = ProviderBYOK
+	}
+	if p.ID != "" {
 		old, err := s.Store.GetProvider(ctx, p.ID)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 		if err == nil {
-			if old.BaseURL != p.BaseURL || preset(old) != preset(p) {
-				return errors.New("enter an API key to test a new endpoint")
+			if sameEndpoint(p, old) {
+				p.catalog = old.catalog
 			}
-			plainSecret, err = s.secret(old)
+			plainSecret, err = s.mergeCredentials(&p, old, plainSecret)
 			if err != nil {
 				return err
 			}
 		}
 	}
-	_, err := s.fetchModels(ctx, p, plainSecret)
-	return safeError(err, plainSecret)
+	if p.Kind == ProviderACPCLI {
+		_, err := s.fetchModels(ctx, &p, plainSecret)
+		return safeError(err, plainSecret)
+	}
+	if p.ModelID == "" {
+		if len(p.catalog) > 0 {
+			p.ModelID = p.catalog[0].ID
+		} else {
+			p.ModelID = byok.TestModel(preset(p))
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	model, err := s.languageModel(p, plainSecret, "", nil)
+	if err == nil {
+		err = byok.Probe(ctx, model)
+	}
+	return safeError(err, p.options.Secrets(plainSecret)...)
 }
 
-func (s *Service) fetchModels(ctx context.Context, p ProviderConfig, key string) ([]acpcli.ModelInfo, error) {
+func (s *Service) fetchModels(ctx context.Context, p *ProviderConfig, key string) ([]acpcli.ModelInfo, error) {
 	if p.Kind == ProviderACPCLI {
-		host, err := s.host.WithAdapter(preset(p), p.CLICommand)
+		host, err := s.host.WithAdapter(preset(*p), p.CLICommand)
 		if err != nil {
 			return nil, err
 		}
-		return host.ProbeModels(ctx, preset(p))
+		return host.ProbeModels(ctx, preset(*p))
 	}
-	base, err := endpoint(p)
+	base, err := endpoint(*p)
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	// Alma providers.fetchEachKey. Merge only successful catalogs, keeping
+	// the first occurrence of a model. A revoked key must not mask another.
+	keys := byok.SplitAPIKeys(key)
+	if len(keys) == 0 {
+		keys = []string{""}
+	}
+	secrets := p.options.Secrets(key)
+	var firstErr error
+	seen := map[string]bool{}
+	p.catalog = nil
+	for _, k := range keys {
+		list, err := s.fetchCatalog(ctx, *p, base, k)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		for _, m := range list {
+			m.ID = RedactSecrets(m.ID, secrets)
+			m.Name = RedactSecrets(m.Name, secrets)
+			if !seen[m.ID] {
+				p.catalog = append(p.catalog, m)
+				seen[m.ID] = true
+			}
+		}
+	}
+	if len(p.catalog) == 0 {
+		return nil, firstErr
+	}
+	return modelChoices(p.catalog), nil
+}
+func (s *Service) fetchCatalog(ctx context.Context, p ProviderConfig, base, key string) ([]byok.Model, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/models", nil)
 	if err != nil {
 		return nil, err
 	}
-	switch preset(p) {
+	switch p.protocol() {
 	case "anthropic":
 		req.Header.Set("x-api-key", key)
 		req.Header.Set("anthropic-version", "2023-06-01")
@@ -492,6 +665,15 @@ func (s *Service) fetchModels(ctx context.Context, p ProviderConfig, key string)
 			req.Header.Set("Authorization", "Bearer "+key)
 		}
 	}
+	if p.customProvider() {
+		headers, _, err := p.options.Request(base, "", "", false, s.http.Do)
+		if err != nil {
+			return nil, err
+		}
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+	}
 	resp, err := s.http.Do(req)
 	if err != nil {
 		return nil, err
@@ -500,34 +682,21 @@ func (s *Service) fetchModels(ctx context.Context, p ProviderConfig, key string)
 	if resp.StatusCode/100 != 2 {
 		return nil, fmt.Errorf("model discovery returned HTTP %d", resp.StatusCode)
 	}
-	type entry struct {
-		ID, Name, DisplayName string
-		Display               string `json:"display_name"`
-	}
-	var result struct{ Data, Models []entry }
-	if err = json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&result); err != nil {
+	const maxCatalog = 8 << 20
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxCatalog+1))
+	if err != nil {
 		return nil, err
 	}
-	var models []acpcli.ModelInfo
-	for _, m := range append(result.Data, result.Models...) {
-		id := m.ID
-		if id == "" {
-			id = strings.TrimPrefix(m.Name, "models/")
-		}
-		if id == "" {
-			continue
-		}
-		name := m.DisplayName
-		if name == "" {
-			name = m.Display
-		}
-		if name == "" {
-			name = id
-		}
-		models = append(models, acpcli.ModelInfo{ID: RedactSecrets(id, []string{key}), Name: RedactSecrets(name, []string{key})})
+	if len(raw) > maxCatalog {
+		return nil, errors.New("provider model list is too large")
 	}
-	if len(models) == 0 {
-		return nil, errors.New("provider returned no models")
+	return byok.Models(raw, p.ID, key, base)
+}
+
+func modelChoices(list []byok.Model) []acpcli.ModelInfo {
+	models := make([]acpcli.ModelInfo, 0, len(list))
+	for _, m := range list {
+		models = append(models, acpcli.ModelInfo{ID: m.ID, Name: m.Name})
 	}
-	return models, nil
+	return models
 }

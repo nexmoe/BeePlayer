@@ -163,6 +163,8 @@ type OutputTokens struct {
 
 // Usage is LanguageModelV4Usage.
 type Usage struct {
+	// Spent preserves cumulative usage when an ACP agent also reports the current window.
+	Spent        *Usage       `json:"-"`
 	InputTokens  InputTokens  `json:"inputTokens"`
 	OutputTokens OutputTokens `json:"outputTokens"`
 	Raw          any          `json:"raw,omitempty"`

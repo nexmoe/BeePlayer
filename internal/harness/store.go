@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -8,7 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"math"
 	"mime"
 	"net/http"
 	"net/url"
@@ -75,7 +78,7 @@ func (s *Store) Close() error {
 	return err
 }
 
-const storeVersion = 1
+const storeVersion = 7
 
 func (s *Store) migrate(ctx context.Context) error {
 	rows, err := s.db.Query(ctx, "PRAGMA journal_mode=WAL")
@@ -111,8 +114,44 @@ func (s *Store) migrate(ctx context.Context) error {
 		if version == storeVersion {
 			return nil
 		}
-		for _, statement := range schema {
-			if _, err := tx.Execute(statement); err != nil {
+		switch version {
+		case 0:
+			for _, statement := range schema {
+				if _, err := tx.Execute(statement); err != nil {
+					return err
+				}
+			}
+		case 1:
+			if err := migrateChatTitles(tx); err != nil {
+				return err
+			}
+			fallthrough
+		case 2:
+			if _, err := tx.Execute("ALTER TABLE agent_threads ADD COLUMN permission_mode TEXT NOT NULL DEFAULT 'auto'"); err != nil {
+				return err
+			}
+		}
+		for _, column := range []string{"origin_page", "origin_title", "origin_target"} {
+			rows, err := tx.Query("SELECT 1 FROM pragma_table_info('agent_threads') WHERE name=?", column)
+			if err != nil {
+				return err
+			}
+			if len(rows.Values) == 0 {
+				if _, err := tx.Execute("ALTER TABLE agent_threads ADD COLUMN " + column + " TEXT NOT NULL DEFAULT ''"); err != nil {
+					return err
+				}
+			}
+		}
+		for _, q := range []string{
+			"CREATE TABLE IF NOT EXISTS agent_chat_state(thread_id TEXT PRIMARY KEY REFERENCES agent_threads(id) ON DELETE CASCADE, draft TEXT NOT NULL DEFAULT '', title_locked INTEGER NOT NULL DEFAULT 0)",
+			"CREATE TABLE IF NOT EXISTS agent_extractions(message_id TEXT PRIMARY KEY REFERENCES agent_messages(id) ON DELETE CASCADE, calls INTEGER NOT NULL, suggestion TEXT NOT NULL DEFAULT '')",
+			"CREATE TABLE IF NOT EXISTS agent_options(name TEXT PRIMARY KEY, value TEXT NOT NULL)",
+			`CREATE TABLE IF NOT EXISTS agent_memories (
+                id TEXT PRIMARY KEY NOT NULL, category TEXT NOT NULL, key TEXT NOT NULL,
+                content TEXT NOT NULL, updated_at INTEGER NOT NULL, UNIQUE(category,key)
+            )`,
+		} {
+			if _, err := tx.Execute(q); err != nil {
 				return err
 			}
 		}
@@ -121,12 +160,37 @@ func (s *Store) migrate(ctx context.Context) error {
 	})
 }
 
+// Version 1 saved localized UI placeholders as titles. Repair only those
+// free chats once, without moving old conversations to the top of history.
+func migrateChatTitles(tx *sqlite.Tx) error {
+	rows, err := tx.Query(`SELECT t.id, (
+		SELECT substr(m.text,1,512) FROM agent_messages m
+		WHERE m.thread_id=t.id AND m.role='user' AND trim(m.text)<>''
+		ORDER BY m.created_at, m.rowid LIMIT 1
+	) FROM agent_threads t WHERE t.free_chat=1
+		AND t.title IN ('', 'New chat', '新对话', '新しいチャット', '새 채팅')`)
+	if err != nil {
+		return err
+	}
+	for _, row := range rows.Values {
+		if _, err := tx.Execute("UPDATE agent_threads SET title=? WHERE id=?", chatTitleFromMessage(readString(row[1])), row[0]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func chatTitleFromMessage(text string) string {
+	return shorten(strings.Join(strings.Fields(stripImageURLs(text)), " "), 60)
+}
+
 var schema = []string{
 	`CREATE TABLE agent_threads (
 		id TEXT PRIMARY KEY NOT NULL, media_key TEXT NOT NULL, prompt_id TEXT NOT NULL,
 		leaf_id TEXT NOT NULL DEFAULT '', title TEXT NOT NULL, thinking_level TEXT NOT NULL DEFAULT '',
-		model_ref TEXT NOT NULL DEFAULT '', free_chat INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0,
-		created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+		model_ref TEXT NOT NULL DEFAULT '', permission_mode TEXT NOT NULL DEFAULT 'auto', free_chat INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0,
+		created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+		origin_page TEXT NOT NULL DEFAULT '', origin_title TEXT NOT NULL DEFAULT '', origin_target TEXT NOT NULL DEFAULT ''
 	)`,
 	`CREATE UNIQUE INDEX agent_threads_prompt ON agent_threads(media_key, prompt_id) WHERE free_chat=0`,
 	`CREATE INDEX agent_threads_history ON agent_threads(updated_at DESC, id)`,
@@ -279,37 +343,51 @@ func decodeJSON(value any, dest any) error {
 
 var threads = record[ThreadSummary]{
 	table: "agent_threads", keys: 1,
-	columns: strings.Fields("id media_key prompt_id leaf_id title thinking_level model_ref free_chat seq created_at updated_at"),
+	columns: strings.Fields("id media_key prompt_id leaf_id title thinking_level model_ref free_chat seq created_at updated_at permission_mode origin_page origin_title origin_target"),
 	read: func(row []any) (ThreadSummary, error) {
 		return ThreadSummary{
 			ID: readString(row[0]), MediaKey: readString(row[1]), PromptID: readString(row[2]), LeafID: readString(row[3]),
 			Title: readString(row[4]), ThinkingLevel: ThinkingLevel(readString(row[5])), ModelRef: readString(row[6]),
 			FreeChat: row[7].(int64) != 0, Seq: row[8].(int64), CreatedAt: readTime(row[9]), UpdatedAt: readTime(row[10]),
+			PermissionMode: readString(row[11]),
+			Origin:         ThreadOrigin{Page: readString(row[12]), Title: readString(row[13]), Target: readString(row[14])},
 		}, nil
 	},
 }
 
 // GetOrCreateThread returns the canonical thread for a media and prompt pair.
-func (s *Store) GetOrCreateThread(ctx context.Context, mediaKey, promptID string) (Thread, error) {
+func (s *Store) GetOrCreateThread(ctx context.Context, mediaKey, promptID string, origin ...ThreadOrigin) (Thread, error) {
 	if promptID == "" {
 		return Thread{}, fs.ErrInvalid
 	}
-	return s.createThread(ctx, mediaKey, promptID, "", false)
+	return s.createThread(ctx, mediaKey, promptID, "", false, origin)
 }
 
 // CreateFreeChat always starts another chat for this media.
-func (s *Store) CreateFreeChat(ctx context.Context, mediaKey, title string) (Thread, error) {
-	return s.createThread(ctx, mediaKey, "chat", title, true)
+func (s *Store) CreateFreeChat(ctx context.Context, mediaKey, title string, origin ...ThreadOrigin) (Thread, error) {
+	return s.createThread(ctx, mediaKey, "chat", title, true, origin)
 }
 
-func (s *Store) createThread(ctx context.Context, mediaKey, promptID, title string, free bool) (thread Thread, err error) {
+func (s *Store) createThread(ctx context.Context, mediaKey, promptID, title string, free bool, origins []ThreadOrigin) (thread Thread, err error) {
+	var origin ThreadOrigin
+	if len(origins) > 0 {
+		origin = origins[0]
+	}
 	err = s.db.TransactionFunc(ctx, func(tx *sqlite.Tx) error {
 		id := rand.Text()
 		now := time.Now().UnixMicro()
 		_, err := tx.Execute(`INSERT INTO agent_threads
-			(id, media_key, prompt_id, title, free_chat, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT(media_key,prompt_id) WHERE free_chat=0 DO NOTHING`, id, mediaKey, promptID, stripImageURLs(title), free, now, now)
+			(id, media_key, prompt_id, title, free_chat, created_at, updated_at, origin_page, origin_title, origin_target, permission_mode)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE((
+				SELECT value FROM agent_options WHERE name='defaultPermissionMode' AND value IN (?, ?, ?)
+			), ?))
+			ON CONFLICT(media_key,prompt_id) WHERE free_chat=0 DO UPDATE SET
+				origin_page=excluded.origin_page, origin_title=excluded.origin_title, origin_target=excluded.origin_target
+			WHERE agent_threads.origin_title='' AND excluded.origin_title<>''
+				AND (agent_threads.origin_page='' OR agent_threads.origin_page=excluded.origin_page)`,
+			id, mediaKey, promptID, stripImageURLs(title), free, now, now,
+			origin.Page, stripImageURLs(origin.Title), origin.Target,
+			PermissionModeAsk, PermissionModeAuto, PermissionModeBypass, PermissionModeAuto)
 		if err != nil {
 			return err
 		}
@@ -348,8 +426,8 @@ func loadThread(tx *sqlite.Tx, suffix string, args ...any) (Thread, error) {
 		return Thread{}, err
 	}
 	return Thread{
-		ID: summary.ID, MediaKey: summary.MediaKey, PromptID: summary.PromptID, LeafID: summary.LeafID,
-		Title: summary.Title, ThinkingLevel: summary.ThinkingLevel, ModelRef: summary.ModelRef,
+		ID: summary.ID, MediaKey: summary.MediaKey, Origin: summary.Origin, PromptID: summary.PromptID, LeafID: summary.LeafID,
+		Title: summary.Title, ThinkingLevel: summary.ThinkingLevel, ModelRef: summary.ModelRef, PermissionMode: summary.PermissionMode,
 		FreeChat: summary.FreeChat, Seq: summary.Seq, CreatedAt: summary.CreatedAt, UpdatedAt: summary.UpdatedAt,
 		Messages: branch,
 	}, nil
@@ -368,7 +446,29 @@ func (s *Store) ListHistory(ctx context.Context) ([]ThreadSummary, error) {
 const bumpThread = "updated_at=MAX(updated_at+1,?), seq=seq+1"
 
 func (s *Store) RenameThread(ctx context.Context, id, title string) error {
-	return affected(s.db.Execute(ctx, "UPDATE agent_threads SET title=?, "+bumpThread+" WHERE id=?", stripImageURLs(title), time.Now().UnixMicro(), id))
+	return s.db.TransactionFunc(ctx, func(tx *sqlite.Tx) error {
+		if err := affected(tx.Execute("UPDATE agent_threads SET title=?, "+bumpThread+" WHERE id=?", stripImageURLs(title), time.Now().UnixMicro(), id)); err != nil {
+			return err
+		}
+		_, err := tx.Execute("INSERT INTO agent_chat_state(thread_id,title_locked) VALUES(?,1) ON CONFLICT(thread_id) DO UPDATE SET title_locked=1", id)
+		return err
+	})
+}
+
+func (s *Store) setThreadPermissionMode(ctx context.Context, id, mode string) error {
+	return s.db.TransactionFunc(ctx, func(tx *sqlite.Tx) error {
+		if err := affected(tx.Execute("UPDATE agent_threads SET permission_mode=? WHERE id=?", mode, id)); err != nil {
+			return err
+		}
+		if mode == PermissionModeAsk {
+			if _, err := tx.Execute("DELETE FROM agent_tool_grants WHERE thread_id=?", id); err != nil {
+				return err
+			}
+		}
+		_, err := tx.Execute(`INSERT INTO agent_options(name,value) VALUES('defaultPermissionMode',?)
+			ON CONFLICT(name) DO UPDATE SET value=excluded.value`, mode)
+		return err
+	})
 }
 
 // SetThreadModel updates the model and reasoning preference together.
@@ -632,9 +732,20 @@ func (s *Store) PutToolGrant(ctx context.Context, grant ToolGrant) error {
 	if grant.ThreadID == "" || grant.GrantKey == "" || (grant.Action != ApprovalAllow && grant.Action != ApprovalDeny) {
 		return fs.ErrInvalid
 	}
-	_, err := s.db.Execute(ctx, toolGrants.upsert("created_at"),
-		grant.ThreadID, grant.GrantKey, string(grant.Action), timeOrNow(grant.CreatedAt))
-	return err
+	return s.db.TransactionFunc(ctx, func(tx *sqlite.Tx) error {
+		rows, err := tx.Query("SELECT permission_mode FROM agent_threads WHERE id=?", grant.ThreadID)
+		if err != nil {
+			return err
+		}
+		if len(rows.Values) == 0 {
+			return fs.ErrNotExist
+		}
+		if readString(rows.Values[0][0]) == PermissionModeAsk {
+			return nil
+		}
+		_, err = tx.Execute(toolGrants.upsert("created_at"), grant.ThreadID, grant.GrantKey, string(grant.Action), timeOrNow(grant.CreatedAt))
+		return err
+	})
 }
 
 func (s *Store) GetToolGrant(ctx context.Context, threadID, key string) (ToolGrant, error) {
@@ -658,7 +769,9 @@ var providers = record[ProviderConfig]{
 			BaseURL: readString(row[4]), ModelID: readString(row[5]), CLICommand: readString(row[6]), SecretRef: readString(row[8]),
 			Enabled: row[9].(int64) != 0, SortOrder: int(row[10].(int64)), UpdatedAt: readTime(row[11]),
 		}
-		err := decodeJSON(row[7], &p.Caps)
+		var details providerDetails
+		err := decodeJSON(row[7], &details)
+		p.Caps, p.catalog = details.CapabilityOverrides, details.Models
 		return p, err
 	},
 }
@@ -670,7 +783,7 @@ func (s *Store) PutProvider(ctx context.Context, p ProviderConfig) error {
 	if err := publicEndpoint(p.BaseURL); err != nil {
 		return err
 	}
-	caps, err := encodeJSON(p.Caps)
+	caps, err := encodeJSON(providerDetails{CapabilityOverrides: p.Caps, Models: p.catalog})
 	if err != nil {
 		return err
 	}
@@ -943,48 +1056,84 @@ func DehydrateImageParts(parts []Part, save func(mediaType string, data []byte) 
 	return out, nil
 }
 
+func imageArtifactID(part Part) (string, bool) {
+	if part.Type != PartFile {
+		return "", false
+	}
+	if id, ok := strings.CutPrefix(part.URL, artifactURL); ok {
+		return id, true
+	}
+	if part.URL == "" && isImageType(part.MediaType) && len(part.ArtifactIDs) > 0 {
+		return part.ArtifactIDs[0], true
+	}
+	return "", false
+}
+
+func indexArtifacts(catalog []Artifact) map[string]Artifact {
+	byID := make(map[string]Artifact, len(catalog))
+	for _, a := range catalog {
+		byID[a.ID] = a
+	}
+	return byID
+}
+
+// Encode directly into the model payload to avoid holding the raw image,
+// an intermediate data URL and another decoded image at the same time.
+func encodeImageArtifact(a Artifact, mediaType string) (string, string) {
+	if a.Kind != "image" {
+		return "", ""
+	}
+	file, err := os.Open(a.FilePath)
+	if err != nil {
+		return "", ""
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return "", ""
+	}
+	var source io.Reader = file
+	if !strings.HasPrefix(strings.ToLower(mediaType), "image/") {
+		mediaType = a.MediaType
+	}
+	if !strings.HasPrefix(strings.ToLower(mediaType), "image/") {
+		reader := bufio.NewReader(file)
+		prefix, _ := reader.Peek(512)
+		mediaType = http.DetectContentType(prefix)
+		if !strings.HasPrefix(strings.ToLower(mediaType), "image/") {
+			return "", ""
+		}
+		source = reader
+	}
+	var encoded strings.Builder
+	if info.Size() < int64(math.MaxInt/4)*3 {
+		encoded.Grow(base64.StdEncoding.EncodedLen(int(info.Size())))
+	}
+	writer := base64.NewEncoder(base64.StdEncoding, &encoded)
+	n, copyErr := io.Copy(writer, source)
+	if err := writer.Close(); err != nil || copyErr != nil || n == 0 {
+		return "", ""
+	}
+	return mediaType, encoded.String()
+}
+
 // RehydrateImageParts loads image files from the supplied artifact catalog on
 // demand. Missing images become text parts. The saved parts are left intact.
 func RehydrateImageParts(parts []Part, catalog []Artifact) []Part {
-	byID := make(map[string]Artifact, len(catalog))
-	for _, a := range catalog {
-		if a.Kind == "image" {
-			byID[a.ID] = a
-		}
-	}
+	byID := indexArtifacts(catalog)
 	out := slices.Clone(parts)
 	for i, part := range out {
-		id, isRef := strings.CutPrefix(part.URL, artifactURL)
-		if !isRef && part.Type == PartFile && part.URL == "" && isImageType(part.MediaType) && len(part.ArtifactIDs) > 0 {
-			id = part.ArtifactIDs[0]
-			isRef = true
-		}
-		if !isRef || part.Type != PartFile {
+		id, isRef := imageArtifactID(part)
+		if !isRef {
 			continue
 		}
-		a, ok := byID[id]
-		if !ok {
-			out[i] = unavailableImage(part)
-			continue
-		}
-		data, err := os.ReadFile(a.FilePath)
-		if err != nil || len(data) == 0 {
-			out[i] = unavailableImage(part)
-			continue
-		}
-		mediaType := part.MediaType
-		if !strings.HasPrefix(strings.ToLower(mediaType), "image/") {
-			mediaType = a.MediaType
-		}
-		if !strings.HasPrefix(strings.ToLower(mediaType), "image/") {
-			mediaType = http.DetectContentType(data)
-		}
-		if !strings.HasPrefix(strings.ToLower(mediaType), "image/") {
+		mediaType, encoded := encodeImageArtifact(byID[id], part.MediaType)
+		if encoded == "" {
 			out[i] = unavailableImage(part)
 			continue
 		}
 		part.MediaType = mediaType
-		part.URL = "data:" + mediaType + ";base64," + base64.StdEncoding.EncodeToString(data)
+		part.URL = "data:" + mediaType + ";base64," + encoded
 		out[i] = part
 	}
 	return out
@@ -1029,8 +1178,15 @@ func (s *Store) saveImage(tx *sqlite.Tx, message Message, mediaType string, data
 
 // commitPatch atomically advances the cursor and writes already-dehydrated
 // messages. Readers can never see an assistant node without its run or parent.
-func (s *Store) commitPatch(ctx context.Context, p *ThreadPatch, level ThinkingLevel, title string) error {
+func (s *Store) commitPatch(ctx context.Context, p *ThreadPatch, initial bool, level ThinkingLevel, title string) error {
 	return s.db.TransactionFunc(ctx, func(tx *sqlite.Tx) error {
+		// Alma msgtree.InsertTx: branch changes and failed replacements become
+		// visible with their corresponding rows in a single transaction.
+		for _, id := range p.RemovedMessageIDs {
+			if _, err := tx.Execute("DELETE FROM agent_messages WHERE thread_id=? AND id=?", p.ThreadID, id); err != nil {
+				return err
+			}
+		}
 		for _, m := range p.Messages {
 			if err := putMessage(tx, m, m.Parts); err != nil {
 				return err
@@ -1039,7 +1195,14 @@ func (s *Store) commitPatch(ctx context.Context, p *ThreadPatch, level ThinkingL
 		if err := putRun(tx, *p.Run); err != nil {
 			return err
 		}
-		rows, err := tx.Query("UPDATE agent_threads SET leaf_id=?, model_ref=?,thinking_level=?,title=CASE WHEN ?<>'' AND title IN ('','New Chat','New chat','Chat') THEN ? ELSE title END,"+bumpThread+" WHERE id=? RETURNING seq", *p.LeafID, p.Run.ModelRef, string(level), title, stripImageURLs(title), time.Now().UnixMicro(), p.ThreadID)
+		// Later stream updates must preserve a model or title picked during this run.
+		if initial {
+			if _, err := tx.Execute(`UPDATE agent_threads SET model_ref=?, thinking_level=?,
+				title=CASE WHEN title='' THEN ? ELSE title END WHERE id=?`, p.Run.ModelRef, string(level), title, p.ThreadID); err != nil {
+				return err
+			}
+		}
+		rows, err := tx.Query("UPDATE agent_threads SET leaf_id=?, "+bumpThread+" WHERE id=? RETURNING seq", *p.LeafID, time.Now().UnixMicro(), p.ThreadID)
 		if err != nil {
 			return err
 		}
@@ -1049,4 +1212,16 @@ func (s *Store) commitPatch(ctx context.Context, p *ThreadPatch, level ThinkingL
 		p.Seq = rows.Values[0][0].(int64)
 		return nil
 	})
+}
+
+func (s *Store) SaveDraft(ctx context.Context, id, text string) error {
+	_, err := s.db.Execute(ctx, "INSERT INTO agent_chat_state(thread_id,draft) VALUES(?,?) ON CONFLICT(thread_id) DO UPDATE SET draft=excluded.draft", id, text)
+	return err
+}
+func (s *Store) LoadDraft(ctx context.Context, id string) string {
+	rows, err := s.db.Query(ctx, "SELECT draft FROM agent_chat_state WHERE thread_id=?", id)
+	if err != nil || len(rows.Values) == 0 {
+		return ""
+	}
+	return readString(rows.Values[0][0])
 }

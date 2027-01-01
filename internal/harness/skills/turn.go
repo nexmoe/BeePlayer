@@ -21,7 +21,7 @@ func (m *Manager) AvailableSkills() string {
 func (m *Manager) Catalog(enabled func(string) bool) string {
 	var out strings.Builder
 	for _, s := range m.List() {
-		if s.Error != "" || enabled != nil && !enabled(s.Name) {
+		if s.ManualOnly || s.Error != "" || enabled != nil && !enabled(s.Name) {
 			continue
 		}
 		if out.Len() == 0 {

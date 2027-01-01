@@ -16,6 +16,10 @@ import (
 // metadata (e.g. nested maps and lists of tools) is left in the source file.
 // No tag resolution, alias expansion or implicit type coercion is performed.
 func parseMarkdown(raw string) (name, desc, body string, err error) {
+	return parseSkill(raw, nil)
+}
+
+func parseSkill(raw string, manualOnly *bool) (name, desc, body string, err error) {
 	text := strings.TrimPrefix(strings.ReplaceAll(raw, "\r\n", "\n"), "\ufeff")
 	first, rest, ok := strings.Cut(text, "\n")
 	if !ok || strings.TrimSpace(first) != "---" || !utf8.ValidString(text) {
@@ -58,6 +62,9 @@ func parseMarkdown(raw string) (name, desc, body string, err error) {
 			return "", "", "", fmt.Errorf("%s: %w", key, e)
 		}
 		fields[key] = strings.TrimSpace(v)
+	}
+	if manualOnly != nil {
+		*manualOnly = strings.EqualFold(fields["disable-model-invocation"], "true")
 	}
 	name, desc = fields["name"], fields["description"]
 	if !validName(name) || desc == "" {

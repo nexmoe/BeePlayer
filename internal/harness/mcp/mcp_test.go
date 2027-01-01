@@ -429,6 +429,17 @@ func TestApproval(t *testing.T) {
 	if err != nil || len(res.Content) != 1 || !strings.Contains(string(res.Content[0]), "meeting") {
 		t.Fatal(res, err)
 	}
+	// A conversation can require a decision on an otherwise automatic tool.
+	c.ToolApproval["find__note"] = Auto
+	if err := approved.Connect(ctx, "vault", c); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := approved.CallTool(WithRequiredApproval(ctx), "vault", "find__note", nil); err == nil || err.Error() != "denied" {
+		t.Fatal("per-call approval ignored", err)
+	}
+	if _, err := approved.CallTool(ctx, "vault", "find__note", args); err != nil {
+		t.Fatal(err)
+	}
 	// A server-wide denial must override stale per-tool grants.
 	c.ApprovalMode, c.ToolApproval["find__note"] = Deny, Auto
 	if err := approved.Connect(ctx, "vault", c); err != nil {

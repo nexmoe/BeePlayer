@@ -28,6 +28,7 @@ type Options struct {
 	Tools       func(threadID string) []acp.Tool
 	Permission  acp.PermissionRequestHandler
 	IdleTimeout time.Duration
+	CancelGrace time.Duration
 	Now         func() time.Time
 	Ticks       <-chan time.Time
 }
@@ -43,6 +44,7 @@ type Manager struct {
 }
 
 type slot struct {
+	usage                  ContextUsage
 	cli, modelID, resumeID string
 	command, catalog       string
 	busy                   bool
@@ -51,6 +53,7 @@ type slot struct {
 }
 
 type agent struct {
+	state           sessionState
 	model           *acp.Model
 	proxy           *acp.ToolProxyHost
 	stop            func()
@@ -72,9 +75,10 @@ func (a *agent) stopWithError(err error) error {
 // Session is an exclusive turn lease. Release after generation (or after
 // draining the stream). The manager keeps the process alive between turns.
 type Session struct {
-	agent   *agent
-	Model   *acp.Model
-	release func()
+	Compacted bool
+	agent     *agent
+	Model     *acp.Model
+	release   func()
 }
 
 func (s *Session) Release() { s.release() }
@@ -166,9 +170,17 @@ func (m *Manager) Acquire(ctx context.Context, thread, cliID, modelID string) (*
 		return nil, errors.New("ACP manager closed")
 	}
 	opt, _ := ctx.Value(turnKey{}).(TurnOptions)
+	if cliID == "cli-claude" && opt.WindowOverride <= 0 {
+		const key = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
+		value := m.opt.Host.Getenv(key)
+		if size, ok := CompactWindowOf(map[string]*string{key: &value}); ok {
+			opt.WindowOverride = size
+			ctx = WithTurnOptions(ctx, opt)
+		}
+	}
 	s := m.threads[thread]
 	if s == nil {
-		s = &slot{cli: cliID, command: opt.Command, resumeID: opt.ResumeSessionID}
+		s = &slot{cli: cliID, command: opt.Command, resumeID: opt.ResumeSessionID, usage: opt.Previous}
 		m.threads[thread] = s
 	}
 	if s.busy {
@@ -181,7 +193,14 @@ func (m *Manager) Acquire(ctx context.Context, thread, cliID, modelID string) (*
 	a := s.agent
 	resume := s.resumeID
 	reuse := s.cli == cliID && s.command == opt.Command && s.catalog == opt.ToolCatalog && a.alive()
+	usage := s.usage
 	if s.cli != cliID || s.command != opt.Command {
+		resume = ""
+		usage = ContextUsage{}
+	}
+	due := (reuse || resume != "") && usage.due(opt)
+	if due && usage.Command != "/compact" && usage.Command != "/compress" {
+		reuse = false
 		resume = ""
 	}
 	m.mu.Unlock()
@@ -198,6 +217,14 @@ func (m *Manager) Acquire(ctx context.Context, thread, cliID, modelID string) (*
 		a, err = m.start(ctx, thread, cliID, modelID, resume)
 	} else if s.modelID != modelID {
 		err = a.selectModel(ctx, modelID)
+	}
+	if err == nil && due && usage.Command != "" && !a.model.IsFreshSession() {
+		// If the agent refuses the command, the only safe alternative is a
+		// bounded replay in a new session. Never send the question twice.
+		if err = a.compactFirst(ctx, usage.Command); err != nil && ctx.Err() == nil {
+			a.stop()
+			a, err = m.start(ctx, thread, cliID, modelID, "")
+		}
 	}
 	m.mu.Lock()
 	if err == nil {
@@ -218,11 +245,19 @@ func (m *Manager) Acquire(ctx context.Context, thread, cliID, modelID string) (*
 	s.command, s.catalog = opt.Command, opt.ToolCatalog
 	s.agent, s.cli, s.modelID, s.resumeID = a, cliID, modelID, a.model.SessionID()
 	m.mu.Unlock()
-	return &Session{Model: a.model, agent: a, release: sync.OnceFunc(func() {
+	return &Session{Compacted: due, Model: a.model, agent: a, release: sync.OnceFunc(func() {
+		a.model.WaitForStream()
+		a.model.SetElicitationHandler(nil)
+		a.state.mu.Lock()
+		a.state.onCompaction = nil
+		a.state.mu.Unlock()
+		a.state.results.Clear()
+
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		a.model.SetPermissionRequestHandler(m.opt.Permission)
 		s.busy = false
+		s.usage = a.usage()
 		s.idleSince = m.opt.Now()
 		if id := a.model.SessionID(); id != "" {
 			s.resumeID = id
@@ -252,7 +287,7 @@ func (m *Manager) start(ctx context.Context, thread, cliID, modelID, resume stri
 		if err != nil {
 			return nil, err
 		}
-		a, err := m.startOnce(ctx, launch, cwd, modelID, resume, tools)
+		a, err := m.startOnce(ctx, launch, cliID, cwd, modelID, resume, tools)
 		if err == nil {
 			return a, nil
 		}
@@ -269,8 +304,21 @@ func (m *Manager) start(ctx context.Context, thread, cliID, modelID, resume stri
 	}
 }
 
-func (m *Manager) startOnce(ctx context.Context, l Launch, cwd, modelID, resume string, tools []acp.Tool) (*agent, error) {
+func (m *Manager) startOnce(ctx context.Context, l Launch, cliID, cwd, modelID, resume string, tools []acp.Tool) (*agent, error) {
 	a := &agent{}
+	opt, _ := ctx.Value(turnKey{}).(TurnOptions)
+	a.state.claude = IsClaudeCodeAcp(l.Command, l.Args)
+	if resume != "" {
+		a.state.usage = opt.Previous
+	}
+	if a.state.claude {
+		a.state.usage.Command = "/compact"
+		if opt.WindowOverride >= 1000 && opt.WindowOverride <= ImplausibleWindow {
+			const prefix = "CLAUDE_CODE_AUTO_COMPACT_WINDOW="
+			l.Env = slices.DeleteFunc(l.Env, func(k string) bool { return strings.HasPrefix(k, prefix) })
+			l.Env = append(l.Env, fmt.Sprint(prefix, opt.WindowOverride))
+		}
+	}
 	params := jsjson.Obj("cwd", cwd)
 	config := acp.BeePlayerCLIProxyServer(m.opt.CLIBin, "")
 	if len(tools) > 0 {
@@ -301,6 +349,16 @@ func (m *Manager) startOnce(ctx context.Context, l Launch, cwd, modelID, resume 
 		},
 	}
 	a.model = acp.NewModel("", "", settings)
+	a.state.done = lifetime.Done()
+	if cliID == "cli-agy" || isAgyAdapter(l.Command) {
+		a.state.parents = make(map[string]string)
+		a.state.agy = newAgySubagents(a.model.Inject, func(id, parent string) {
+			a.state.mu.Lock()
+			a.state.parents[id] = parent
+			a.state.mu.Unlock()
+		})
+		a.state.agy.roots = func() []string { return agyDataDirs(m.opt.Host.Home) }
+	}
 	a.stop = sync.OnceFunc(func() {
 		end()
 		a.model.ForceCleanup()
@@ -309,22 +367,26 @@ func (m *Manager) startOnce(ctx context.Context, l Launch, cwd, modelID, resume 
 		}
 	})
 	a.model.SetPermissionRequestHandler(m.opt.Permission)
-	a.model.SetPromptGuard(func(ctx context.Context, _ string, run func() (*jsjson.Object, error)) (*jsjson.Object, error) {
-		stop := context.AfterFunc(ctx, a.stop)
-		defer stop()
-		reply, err := run()
-		if ctx.Err() != nil {
-			a.stop()
-			return nil, ctx.Err()
-		}
-		return reply, err
-	})
+	// Foreground sidebar turns wait for session/prompt to settle. Alma only
+	// uses EndAtReply for unattended jobs.
+	a.state.results = NewSideChannel()
+	a.state.guard = NewTurnGuard(TurnHooks{OnCancelIgnored: a.stop}, m.opt.CancelGrace)
+	a.model.SetPromptGuard(a.guarded)
+	a.model.SetSessionUpdateObserver(a.observe)
+	a.model.ExpectSystemPrompt(opt.System)
 	if err := a.model.EnsureConnected(ctx, nil); err != nil {
 		return nil, a.stopWithError(err)
 	}
 	if a.model.SessionID() == "" {
 		a.stop()
 		return nil, errors.New("ACP session has no ID")
+	}
+	if resume != "" && a.model.IsFreshSession() {
+		// The agent rejected session/load and the SDK started a new session.
+		// Retain command advertisements from session/new, not old usage.
+		a.state.mu.Lock()
+		a.state.usage = ContextUsage{Command: a.state.usage.Command}
+		a.state.mu.Unlock()
 	}
 	if err := a.selectModel(ctx, modelID); err != nil {
 		return nil, a.stopWithError(err)
@@ -475,12 +537,24 @@ func (s *Session) ProxyToken() string {
 // TurnOptions binds a configured adapter, a saved session and a tool catalog
 // to one Acquire. A different catalog requires a fresh proxy registration.
 type TurnOptions struct {
-	Command         string
-	ResumeSessionID string
-	ToolCatalog     string
+	Command                string
+	ResumeSessionID        string
+	ToolCatalog            string
+	System                 string
+	Window, WindowOverride int
+	Previous               ContextUsage
 }
 type turnKey struct{}
 
 func WithTurnOptions(ctx context.Context, opt TurnOptions) context.Context {
 	return context.WithValue(ctx, turnKey{}, opt)
+}
+
+// WithoutTurnResume keeps the adapter and tools when an interrupted prompt is
+// retried in a fresh session. The old session may have accepted that prompt.
+func WithoutTurnResume(ctx context.Context) context.Context {
+	opt, _ := ctx.Value(turnKey{}).(TurnOptions)
+	opt.ResumeSessionID = ""
+	opt.Previous = ContextUsage{}
+	return WithTurnOptions(ctx, opt)
 }

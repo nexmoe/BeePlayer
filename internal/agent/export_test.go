@@ -10,7 +10,7 @@ import (
 
 func TestEmbeddedSkills(t *testing.T) {
 	fsys := EmbeddedSkillsFS()
-	for _, name := range []string{"overview", "generate-faq", "create-mindmap", "bullet-points", "extract-statistics", "improve-grammar", "paraphrase-content", "translate", "article-rewrite"} {
+	for _, name := range []string{"overview", "generate-faq", "create-mindmap", "bullet-points", "extract-statistics", "improve-grammar", "paraphrase-content", "translate", "article-rewrite", "video-story"} {
 		data, err := fs.ReadFile(fsys, name+"/SKILL.md")
 		if err != nil || !bytes.Contains(data, []byte("name: "+name+"\n")) {
 			t.Errorf("embedded skill %s is missing or invalid: %v", name, err)
@@ -42,7 +42,7 @@ func TestEmbeddedSkills(t *testing.T) {
 }
 
 func TestTranscriptRequirementDetection(t *testing.T) {
-	for _, skill := range []string{"overview", "generate-faq", "create-mindmap", "bullet-points", "extract-statistics", "improve-grammar", "paraphrase-content", "translate", "article-rewrite"} {
+	for _, skill := range []string{"overview", "generate-faq", "create-mindmap", "bullet-points", "extract-statistics", "improve-grammar", "paraphrase-content", "translate", "article-rewrite", "video-story"} {
 		if !SkillRequiresTranscript(skill) {
 			t.Errorf("expected SkillRequiresTranscript(%q) = true", skill)
 		}

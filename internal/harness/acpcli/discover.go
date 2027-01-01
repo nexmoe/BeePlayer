@@ -49,9 +49,9 @@ var builtins = []definition{
 	{"cli-dsh", "DeepSeek CLI", "dsh", "dsh", "@deepseek-ai/dsh", []string{"--profile", "acp"}},
 }
 
-// An explicit host is also used when inspecting a target configuration.
-func (h Host) mobile() bool {
-	return platform.IsMobile() || h.GOOS == "ios" || h.GOOS == "android"
+// SupportsLocalCLIs reports whether the current host and target can run local adapters.
+func (h Host) SupportsLocalCLIs() bool {
+	return !platform.IsMobile() && h.GOOS != "ios" && h.GOOS != "android"
 }
 
 func (h Host) defaults() Host {
@@ -180,7 +180,7 @@ func (h Host) probe(ctx context.Context, bin string, args ...string) (string, er
 
 func DiscoverCLIs(ctx context.Context) []CLI { return Host{}.DiscoverCLIs(ctx) }
 func (h Host) DiscoverCLIs(ctx context.Context) []CLI {
-	if h.mobile() {
+	if !h.SupportsLocalCLIs() {
 		return nil
 	}
 	h = h.defaults()
@@ -355,7 +355,7 @@ func ProbeModels(ctx context.Context, cliID string) ([]ModelInfo, error) {
 // ProbeModels uses a disposable ACP session. A local Codex catalog is
 // sufficient without downloading an adapter or starting a logged-in agent.
 func (h Host) ProbeModels(ctx context.Context, cliID string) ([]ModelInfo, error) {
-	if h.mobile() {
+	if !h.SupportsLocalCLIs() {
 		return nil, errors.ErrUnsupported
 	}
 	h = h.defaults()
@@ -396,7 +396,7 @@ func (h Host) ProbeModels(ctx context.Context, cliID string) ([]ModelInfo, error
 // WithAdapter pins an explicit executable without invoking a shell. Reuse
 // the usual CLI-specific arguments, sandbox, environment and legacy checks.
 func (h Host) WithAdapter(cliID, command string) (Host, error) {
-	if h.mobile() {
+	if !h.SupportsLocalCLIs() {
 		return h, errors.ErrUnsupported
 	}
 	if command == "" {

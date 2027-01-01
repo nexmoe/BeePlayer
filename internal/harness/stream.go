@@ -10,6 +10,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/ai"
 	"github.com/nexmoe/BeePlayer/internal/ai/acp"
 	"github.com/nexmoe/BeePlayer/internal/ai/provider"
+	"github.com/nexmoe/BeePlayer/internal/harness/acpcli"
 	"github.com/nexmoe/BeePlayer/internal/harness/mcp"
 )
 
@@ -72,14 +73,53 @@ func (t *turn) call(id, name string, input any, meta provider.ProviderMetadata) 
 	t.recordCall(id, name, input, meta)
 }
 
+// Adapted from acpsession/fullstream.go syncSubagent. Claude Code's
+// adapter sends the child tool calls but omits the words between them.
+// Only follow a Task in this turn and the active Claude session.
+func (t *turn) syncSubagent(id string) {
+	if id == "" || t.run.ACPSessionID == "" || t.cfg.Kind != ProviderACPCLI || preset(t.cfg) != "cli-claude" {
+		return
+	}
+	reader, known := t.subagents[id]
+	if !known {
+		call := t.callPart(id)
+		if call == nil || call.ToolName != "Task" && call.ToolName != "Agent" {
+			return
+		}
+		if t.subagents == nil {
+			t.subagents = map[string]*acpcli.SubagentTranscriptReader{}
+		}
+		reader = acpcli.NewSubagentTranscriptReader(t.run.ACPSessionID, id, t.s.host.Home)
+		t.subagents[id] = reader
+	}
+	if reader == nil {
+		return
+	} // native child chunks own the transcript
+	for _, b := range reader.Read(0) {
+		t.msg.Parts = append(t.msg.Parts, Part{Type: PartKind(b.Type), Text: t.clean(b.Text), State: "done", ParentToolCallID: id})
+	}
+}
+
+func (t *turn) parentToolID(meta provider.ProviderMetadata) string {
+	if t.cfg.Kind == ProviderACPCLI && meta["acp"] != nil {
+		return t.clean(meta["acp"].GetString("parentToolCallId"))
+	}
+	return ""
+}
+
 func (t *turn) recordCall(id, name string, input any, meta provider.ProviderMetadata) {
 	name = t.clean(name)
-	if t.callPart(id) != nil {
+	parent := t.parentToolID(meta)
+	t.syncSubagent(parent)
+	if existing := t.callPart(id); existing != nil {
+		if parent != "" {
+			existing.ParentToolCallID = parent
+		}
 		return
 	}
 	t.output()
 	now := time.Now().UTC()
-	p := Part{Type: PartToolCall, ToolCallID: id, ToolName: name, State: "input-available", Input: t.safeValue(input), Timestamp: &now}
+	p := Part{Type: PartToolCall, ToolCallID: id, ParentToolCallID: parent, ToolName: name, State: "input-available", Input: t.safeValue(input), Timestamp: &now}
 	if meta != nil {
 		p.ProviderMetadata, _ = json.Marshal(t.safeValue(meta))
 	}
@@ -109,12 +149,53 @@ func (t *turn) result(id, name string, out ToolOutput, err error) {
 	}
 	if call := t.callPart(id); call != nil {
 		p.ToolName, p.MCPServer, p.MCPTool, p.SkillName = call.ToolName, call.MCPServer, call.MCPTool, call.SkillName
+		if t.session != nil && (call.ToolName == "Task" || call.ToolName == "Agent") {
+			raw, _ := json.Marshal(p.Output)
+			if task := t.session.Background(id, err == nil && tkIsAsyncLaunchOutput(raw)); task != nil && err == nil {
+				status = ToolBackground
+				p.BackgroundTaskID = t.clean(task.TaskID())
+				p.State = string(status)
+				if t.backgroundTasks == nil {
+					t.backgroundTasks = make(map[string]*acpcli.BackgroundTask)
+				}
+				t.backgroundTasks[id] = task
+				t.syncSubagent(id)
+			} else if task := t.backgroundTasks[id]; task != nil {
+				task.Close()
+				delete(t.backgroundTasks, id)
+			}
+		}
+		p.ParentToolCallID = call.ParentToolCallID
 		p.Input = call.Input
 		call.State = string(status)
 		call.ErrorText = p.ErrorText
 	}
+	t.syncSubagent(p.ParentToolCallID)
+	if t.subagents[id] != nil {
+		t.syncSubagent(id)
+	}
 	t.toolStatus(id, status, p.ErrorText)
+	t.taskOutput(p)
+	// As in Alma fullstream.findOpen, terminal updates replace the output
+	// of this invocation, including corrections from error to success.
+	for i := len(t.msg.Parts) - 1; id != "" && i >= 0; i-- {
+		old := t.msg.Parts[i]
+		if old.ToolCallID != id {
+			continue
+		}
+		if old.Type == PartToolCall {
+			break
+		}
+		if old.Type == PartToolResult {
+			t.msg.Parts[i] = p
+			t.flush()
+			return
+		}
+	}
 	t.msg.Parts = append(t.msg.Parts, p)
+	if t.repeats.check(&p) {
+		t.cancel(fmt.Errorf("%s: %w", p.ToolName, errRepeatedCall))
+	}
 	for _, artifactID := range out.ArtifactIDs {
 		if a, err := t.s.GetArtifact(t.ctx, artifactID); err == nil && a.ThreadID == t.thread.ID {
 			file := artifactPart(a)
@@ -141,6 +222,7 @@ func (t *turn) output() {
 // Provider streams can interleave reasoning blocks, tool calls and text.
 // Builders keep delta appends linear while prior snapshots remain immutable.
 type textBlock struct {
+	checked int
 	index   int
 	text    strings.Builder
 	warning transportWarningFilter
@@ -208,7 +290,27 @@ func (t *turn) appendDelta(block *textBlock, kind PartKind, text string) {
 	t.output()
 	block.text.WriteString(text)
 	t.msg.Parts[block.index].Text = block.text.String()
+	// A nested Task has its own transcript. Copy/share and retry history
+	// must only see the top-level reply.
+	if t.msg.Parts[block.index].ParentToolCallID != "" {
+		return
+	}
 	if kind == PartText {
+		if block.text.Len() == len(text) && t.text.Len() > 0 {
+			for j := block.index - 1; j >= 0; j-- {
+				prev := t.msg.Parts[j]
+				if prev.ParentToolCallID != "" {
+					continue
+				}
+				if prev.Type == PartText && prev.Text != "" {
+					break
+				}
+				if prev.Type == PartToolCall || prev.Type == PartToolResult {
+					t.text.WriteString("\n\n")
+					break
+				}
+			}
+		}
 		t.text.WriteString(text)
 		t.msg.Text = t.text.String()
 	} else {
@@ -235,10 +337,21 @@ func (t *turn) delta(c ai.StreamPart, kind PartKind) {
 	if block == nil || strings.HasSuffix(c.Type, "-start") {
 		block = &textBlock{index: len(t.msg.Parts)}
 		t.blocks[key] = block
-		t.msg.Parts = append(t.msg.Parts, Part{Type: kind})
+		part := Part{Type: kind}
+		if kind == PartReasoning {
+			part.SystemHash = t.systemHash
+		}
+		t.msg.Parts = append(t.msg.Parts, part)
 	}
 	p := &t.msg.Parts[block.index]
 	if c.ProviderMetadata != nil {
+		if parent := t.parentToolID(c.ProviderMetadata); parent != "" {
+			p.ParentToolCallID = parent
+			if t.subagents == nil {
+				t.subagents = map[string]*acpcli.SubagentTranscriptReader{}
+			}
+			t.subagents[parent] = nil
+		}
 		// Metadata on the closing frame carries Anthropic signatures and
 		// encrypted Responses reasoning, even if that frame has no text.
 		p.ProviderMetadata, _ = json.Marshal(t.safeValue(c.ProviderMetadata))
@@ -248,6 +361,12 @@ func (t *turn) delta(c ai.StreamPart, kind PartKind) {
 		c.Text = block.warning.text(c.Text, end)
 	}
 	t.appendDelta(block, kind, c.Text)
+	if kind == PartReasoning && !end && block.text.Len() >= loopMinSpan && block.text.Len()-block.checked >= loopCheckEvery {
+		block.checked = block.text.Len()
+		if reasoningLooping(block.text.String()) {
+			t.cancel(errReasoningLoop)
+		}
+	}
 	if end {
 		delete(t.blocks, key)
 	}
@@ -268,7 +387,11 @@ func chunkError(v any) error {
 func (t *turn) chunk(c ai.StreamPart) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.touch()
+	defer t.touch()
+	if t.run.Retry != nil && isRetryClearingChunk(c) {
+		t.clearRetry()
+		t.schedule()
+	}
 	if c.ToolCallID != "" {
 		c.ToolCallID = t.clean(c.ToolCallID)
 	}
@@ -289,6 +412,13 @@ func (t *turn) chunk(c ai.StreamPart) {
 	case "text-start", "text-delta", "text-end":
 		t.stopThinking()
 		t.delta(c, PartText)
+	case "tool-input-start":
+		if t.cfg.Kind == ProviderACPCLI && !isBeePlayerProxyTool(c.ToolName, nil) {
+			if t.pendingACPTools == nil {
+				t.pendingACPTools = make(map[string]bool)
+			}
+			t.pendingACPTools[t.clean(c.ID)] = true
+		}
 	case "tool-call":
 		name, input := unwrapToolCall(c.ToolName, c.Input)
 		if t.cfg.Kind == ProviderACPCLI {
@@ -297,6 +427,7 @@ func (t *turn) chunk(c ai.StreamPart) {
 					t.ignoredTools = make(map[string]bool)
 				}
 				t.ignoredTools[c.ToolCallID] = true
+				delete(t.pendingACPTools, c.ToolCallID)
 				return
 			}
 		}
@@ -306,8 +437,16 @@ func (t *turn) chunk(c ai.StreamPart) {
 			t.result(c.ToolCallID, c.ToolName, ToolOutput{}, chunkError(c.Error))
 		}
 	case "tool-result", "tool-error":
+		if !c.Preliminary {
+			delete(t.pendingACPTools, c.ToolCallID)
+		}
 		if c.Preliminary || t.ignoredTools[c.ToolCallID] {
 			return
+		}
+		if parent := t.parentToolID(c.ProviderMetadata); parent != "" {
+			if call := t.callPart(c.ToolCallID); call != nil {
+				call.ParentToolCallID = parent
+			}
 		}
 		out, ok := c.Output.(ToolOutput)
 		if !ok {
@@ -333,6 +472,11 @@ func (t *turn) chunk(c ai.StreamPart) {
 			t.streamErr = errors.New("model reported an error")
 		}
 		if u := c.Usage; u != nil {
+			if c.FinishReason != "error" {
+				t.recordAcceptance(*u)
+			}
+			spent := u.Spent()
+			u = &spent
 			t.run.Usage.InputTokens += count(u.InputTokens)
 			t.run.Usage.OutputTokens += count(u.OutputTokens)
 			t.run.Usage.CachedInputTokens += count(u.InputTokenDetails.CacheReadTokens)

@@ -94,6 +94,7 @@ type PlayerMediaContext struct {
 	TranscriptLoader  TranscriptLoaderFunc
 	SubtitleCodepage  string
 	SubtitleLanguages []string
+	ControlWindow     WindowControl
 	// ResolveMediaKey can supply the library's stable file ID for a transient playback URL.
 	ResolveMediaKey func(mediaURL string) string
 }
@@ -133,7 +134,10 @@ func MediaKeyForSnapshot(s player.Snapshot) string {
 }
 
 func (m *PlayerMediaContext) MediaKey() string {
-	s := m.snapshot()
+	return m.mediaKeyForSnapshot(m.snapshot())
+}
+
+func (m *PlayerMediaContext) mediaKeyForSnapshot(s player.Snapshot) string {
 	if s.CurrentURL != "" && m.ResolveMediaKey != nil {
 		if key := m.ResolveMediaKey(s.CurrentURL); key != "" {
 			return MediaKeyForURL(key)

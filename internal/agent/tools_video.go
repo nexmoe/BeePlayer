@@ -64,14 +64,15 @@ type videoArgs struct {
 	ID, Key, Query, Title     string
 	StartSec, EndSec, Seconds *float64
 	Timestamps                []float64
+	Structured                bool `json:"-"`
 }
 type videoHandler func(context.Context, harness.ToolContext, *mediaSession, videoArgs) (harness.ToolOutput, error)
 
 func mediaTool(name, desc string, props object, required []string, fn videoHandler) harness.Tool {
-	return harness.Tool{ToolDef: definition(name, desc, props, required),
+	return harness.Tool{ToolDef: definition(name, desc, props, required), RequiresMedia: true,
 		Execute: func(ctx context.Context, tc harness.ToolContext, raw json.RawMessage) (harness.ToolOutput, error) {
 			m, ok := tc.MediaContext.(*mediaSession)
-			if !ok || m.MediaKey() != m.key {
+			if !ok || !m.matchesCurrentMedia() {
 				return invalid("video unavailable or changed")
 			}
 			var a videoArgs
@@ -101,7 +102,43 @@ func NativeTools() []harness.Tool {
 		mediaTool("capture_frames", "Capture one to six PNG frames at timestamps in seconds.", object{"timestamps": object{"type": "array", "items": number, "minItems": 1, "maxItems": 6}, "width": integer}, []string{"timestamps"}, captureFrames),
 		clip,
 	}
-	return append(append(tools, playerTools()...), memoryTools()...)
+	tools = append(tools, playerTools()...)
+	tools = append(tools, playerControlTools()...)
+	tools = append(tools, onlineSubtitleTools()...)
+	tools = append(tools, memoryTools()...)
+	return append(tools, longMemoryTools()...)
+}
+
+// DesktopMediaRead exposes the same chapter and subtitle projections to the
+// authenticated desktop MCP client, without creating an assistant thread.
+func DesktopMediaRead(ctx context.Context, media MediaContext, method string, raw json.RawMessage) (any, error) {
+	m := &mediaSession{MediaContext: media, key: media.MediaKey()}
+	var args videoArgs
+	if err := json.Unmarshal(raw, &args); err != nil || args.Offset < 0 || args.Limit < 0 {
+		return nil, errors.New("invalid media arguments")
+	}
+	switch method {
+	case "player_chapters":
+		return chapters(m, args.Offset, args.Limit), nil
+	case "player_transcripts":
+		return object{"tracks": trackList(m)}, nil
+	case "player_transcript":
+		if args.Key != "" {
+			if _, err := selectTranscript(ctx, harness.ToolContext{}, m, videoArgs{ID: args.Key}); err != nil {
+				return nil, err
+			}
+		}
+		if m.active(m.ListSubtitles()) == "" {
+			return nil, errors.New("ERR_NO_TRANSCRIPT: no text subtitle track is available")
+		}
+		args.Structured = true
+		out, err := readTranscript(ctx, harness.ToolContext{}, m, args)
+		if media.MediaKey() != m.key {
+			return nil, errors.New("ERR_MEDIA_CHANGED: active media changed")
+		}
+		return out.JSON, err
+	}
+	return nil, errors.New("unsupported desktop media read")
 }
 func (m *mediaSession) active(tracks []SubtitleSource) string {
 	m.mu.Lock()
@@ -168,6 +205,7 @@ func readTranscript(ctx context.Context, _ harness.ToolContext, m *mediaSession,
 	}
 	_, limit := page(100, 0, a.Limit, 100)
 	lines := []string{}
+	matches := []object{}
 	total, size := 0, 0
 	for i, c := range cues {
 		if a.StartSec != nil && float64(c.EndMs) <= *a.StartSec*1000 || a.EndSec != nil && float64(c.StartMs) >= *a.EndSec*1000 {
@@ -190,10 +228,16 @@ func readTranscript(ctx context.Context, _ harness.ToolContext, m *mediaSession,
 			}
 		}
 		lines = append(lines, line)
+		if a.Structured {
+			matches = append(matches, object{"startSec": float64(c.StartMs) / 1000, "endSec": float64(c.EndMs) / 1000, "text": bounded(c.Text, 1000)})
+		}
 		size += len(line)
 	}
 	result := paged("lines", lines, total, min(a.Offset, total)+len(lines))
 	result["key"] = key
+	if a.Structured {
+		result["cues"] = matches
+	}
 	return output(result)
 }
 

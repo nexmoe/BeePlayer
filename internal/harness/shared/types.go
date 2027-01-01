@@ -45,28 +45,41 @@ const (
 
 // Part is a displayable or replayable segment of a message. Input and Output
 // carry JSON-compatible tool payloads. State is the UI part's wire state.
+type SelectedSkill struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
 type Part struct {
-	ProviderMetadata json.RawMessage  `json:"providerMetadata,omitempty"`
-	RequestID        string           `json:"requestId,omitempty"`
-	Type             PartKind         `json:"type"`
-	Text             string           `json:"text,omitempty"`
-	ToolCallID       string           `json:"toolCallId,omitempty"`
-	ToolName         string           `json:"toolName,omitempty"`
-	MCPServer        string           `json:"mcpServer,omitempty"`
-	MCPTool          string           `json:"mcpTool,omitempty"`
-	SkillName        string           `json:"skillName,omitempty"`
-	State            string           `json:"state,omitempty"`
-	Input            any              `json:"input,omitempty"`
-	Output           any              `json:"output,omitempty"`
-	ErrorText        string           `json:"errorText,omitempty"`
-	IsError          bool             `json:"isError,omitempty"`
-	ArtifactIDs      []string         `json:"artifactIds,omitempty"`
-	MediaType        string           `json:"mediaType,omitempty"`
-	URL              string           `json:"url,omitempty"`
-	Approval         *ApprovalRequest `json:"approval,omitempty"`
-	UISpec           *UISpec          `json:"uiSpec,omitempty"`
-	Checkpoint       *Checkpoint      `json:"checkpoint,omitempty"`
-	Timestamp        *time.Time       `json:"timestamp,omitempty"`
+	// A compacted tool result is used for model replay only. Output remains
+	// the original value for tool details, export and read_history.
+	ReplayOutput        string           `json:"replayOutput,omitempty"`
+	FilePath            string           `json:"filePath,omitempty"`
+	SlashSelectedSkills []SelectedSkill  `json:"slashSelectedSkills,omitempty"`
+	SystemHash          string           `json:"systemHash,omitempty"`
+	ProviderMetadata    json.RawMessage  `json:"providerMetadata,omitempty"`
+	ProviderOptions     json.RawMessage  `json:"providerOptions,omitempty"`
+	BackgroundTaskID    string           `json:"backgroundTaskId,omitempty"`
+	ParentToolCallID    string           `json:"parentToolCallId,omitempty"`
+	RequestID           string           `json:"requestId,omitempty"`
+	Type                PartKind         `json:"type"`
+	Text                string           `json:"text,omitempty"`
+	ToolCallID          string           `json:"toolCallId,omitempty"`
+	ToolName            string           `json:"toolName,omitempty"`
+	MCPServer           string           `json:"mcpServer,omitempty"`
+	MCPTool             string           `json:"mcpTool,omitempty"`
+	SkillName           string           `json:"skillName,omitempty"`
+	State               string           `json:"state,omitempty"`
+	Input               any              `json:"input,omitempty"`
+	Output              any              `json:"output,omitempty"`
+	ErrorText           string           `json:"errorText,omitempty"`
+	IsError             bool             `json:"isError,omitempty"`
+	ArtifactIDs         []string         `json:"artifactIds,omitempty"`
+	MediaType           string           `json:"mediaType,omitempty"`
+	URL                 string           `json:"url,omitempty"`
+	Approval            *ApprovalRequest `json:"approval,omitempty"`
+	UISpec              *UISpec          `json:"uiSpec,omitempty"`
+	Checkpoint          *Checkpoint      `json:"checkpoint,omitempty"`
+	Timestamp           *time.Time       `json:"timestamp,omitempty"`
 }
 
 // Message is one tree node. Empty ParentID denotes a root.
@@ -143,6 +156,7 @@ type ToolGrant struct {
 // GrantKey is an optional caller-defined policy identity. An empty key always
 // requires an individual decision.
 type ApprovalRequest struct {
+	AutoReview bool      `json:"autoReview,omitempty"`
 	ID         string    `json:"requestId"`
 	ThreadID   string    `json:"threadId"`
 	RunID      string    `json:"runId,omitempty"`
@@ -173,6 +187,7 @@ type UISpec struct {
 
 // UIQuestion describes one question and its available answers.
 type UIQuestion struct {
+	Secret      bool       `json:"secret,omitempty"`
 	ID          string     `json:"id"`
 	Question    string     `json:"question"`
 	Options     []UIOption `json:"options,omitempty"`

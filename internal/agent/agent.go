@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"sync"
@@ -23,6 +24,7 @@ type Config struct {
 	Locale           func() string
 	WatchdogTimeout  time.Duration
 	MaxSteps         int
+	CallPlaybackMCP  func(context.Context, string, json.RawMessage, json.RawMessage, func(context.Context, json.RawMessage) (any, error)) (json.RawMessage, error)
 }
 type Service struct {
 	*harness.Service
@@ -36,9 +38,55 @@ func NewService(c Config) (*Service, error) {
 	if c.EmbeddedSkillsFS == nil {
 		c.EmbeddedSkillsFS = EmbeddedSkillsFS()
 	}
-	core, err := harness.NewService(harness.Config{DataDir: c.DataDir, Secrets: c.Secrets, EmbeddedSkillsFS: c.EmbeddedSkillsFS,
+	tools := NativeTools()
+	if c.CallPlaybackMCP != nil {
+		for i := range tools {
+			tool := tools[i]
+			if !tool.RequiresMedia {
+				continue
+			}
+			tools[i].ScopedMCP = tool.Name
+			switch tool.Name {
+			case "list_transcripts":
+				tools[i].ScopedMCP = "player_transcripts"
+			case "read_transcript":
+				tools[i].ScopedMCP = "player_transcript"
+			case "get_chapters":
+				tools[i].ScopedMCP = "player_chapters"
+			case FindOnlineSubtitlesTool:
+				tools[i].ScopedMCP = "player_subtitle_search"
+			case applyOnlineSubtitleTool:
+				tools[i].ScopedMCP = "player_subtitle_apply"
+			case "capture_frames":
+				tools[i].ScopedMCP = "player_capture"
+			case "create_clip":
+				tools[i].ScopedMCP = "player_clip"
+			}
+			switch tool.Name {
+			case "control_player_av", "control_player_window", "control_player_playlist", "select_video",
+				"control_player_tracks", "control_player_capture", "get_chapters",
+				FindOnlineSubtitlesTool, applyOnlineSubtitleTool, "capture_frames", "create_clip":
+				tools[i].DeferLoading = true
+			}
+			tools[i].Execute = func(ctx context.Context, tc harness.ToolContext, raw json.RawMessage) (harness.ToolOutput, error) {
+				var out harness.ToolOutput
+				result, err := c.CallPlaybackMCP(ctx, tool.Name, tool.Parameters, raw, func(ctx context.Context, args json.RawMessage) (any, error) {
+					var err error
+					out, err = tool.Execute(ctx, tc, args)
+					return out.JSON, err
+				})
+				if err != nil {
+					return harness.ToolOutput{}, err
+				}
+				// Attachment IDs and images belong to the chat that invoked the tool.
+				out.JSON = result
+				return out, nil
+			}
+		}
+	}
+	core, err := harness.NewService(harness.Config{AfterTurn: true, DataDir: c.DataDir, Secrets: c.Secrets, EmbeddedSkillsFS: c.EmbeddedSkillsFS,
 		CLIBinaryPath: c.CLIBinaryPath, Host: c.Host, SharedSkills: c.SharedSkills, Locale: c.Locale, WatchdogTimeout: c.WatchdogTimeout, MaxSteps: c.MaxSteps,
-		Tools: NativeTools(), MediaPrompt: mediaPrompt, ResolveLanguage: ResolvePromptUILanguage})
+		Tools: tools, MediaPrompt: mediaPrompt, ResolveLanguage: ResolvePromptUILanguage})
 	if err != nil {
 		return nil, err
 	}
@@ -84,7 +132,7 @@ func (s *Service) attach(ctx context.Context, req *SendRequest) error {
 		if !ok {
 			return fs.ErrInvalid
 		}
-	} else {
+	} else if !req.DisableMediaFallback {
 		s.mu.RLock()
 		if b := s.windows[thread.MediaKey]; b != nil {
 			m = b.media
@@ -92,10 +140,18 @@ func (s *Service) attach(ctx context.Context, req *SendRequest) error {
 		s.mu.RUnlock()
 	}
 	if m != nil {
-		if m.MediaKey() != thread.MediaKey {
+		session := &mediaSession{MediaContext: m}
+		if player, ok := m.(*PlayerMediaContext); ok {
+			snapshot := player.snapshot()
+			session.key = player.mediaKeyForSnapshot(snapshot)
+			session.generation = snapshot.PlaybackGeneration
+		} else {
+			session.key = m.MediaKey()
+		}
+		if session.key != thread.MediaKey {
 			return errors.New("media does not match conversation")
 		}
-		req.MediaContext = &mediaSession{MediaContext: m, key: thread.MediaKey}
+		req.MediaContext = session
 	}
 	return nil
 }

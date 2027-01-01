@@ -143,7 +143,7 @@ type Launch struct {
 }
 
 func (h Host) ResolveLaunch(ctx context.Context, cliID string) (Launch, error) {
-	if h.mobile() {
+	if !h.SupportsLocalCLIs() {
 		return Launch{}, errors.ErrUnsupported
 	}
 	h = h.defaults()
@@ -188,16 +188,28 @@ func validThread(id string) bool {
 	return id != "" && !strings.HasPrefix(id, ".") && !strings.ContainsAny(id, "/\\:\x00") && filepath.IsLocal(id) && strings.TrimSpace(id) == id
 }
 
-// Empty working directories and disabled ACP client capabilities minimize
-// incidental access. They do not constitute an OS security boundary.
-func (h Host) sandbox(thread string) (string, error) {
+// SessionDir resolves a conversation's relative file links without starting
+// an agent or creating or clearing its working directory.
+func (m *Manager) SessionDir(thread string) string {
+	path, _ := m.opt.Host.sessionDir(thread)
+	return path
+}
+
+func (h Host) sessionDir(thread string) (string, error) {
 	if !validThread(thread) || h.DataDir == "" {
 		return "", errors.New("invalid ACP sandbox")
 	}
-	dir, err := filepath.Abs(filepath.Join(h.DataDir, "agent", "sandbox"))
+	return filepath.Abs(filepath.Join(h.DataDir, "agent", "sandbox", thread))
+}
+
+// Empty working directories and disabled ACP client capabilities minimize
+// incidental access. They do not constitute an OS security boundary.
+func (h Host) sandbox(thread string) (string, error) {
+	path, err := h.sessionDir(thread)
 	if err != nil {
 		return "", err
 	}
+	dir := filepath.Dir(path)
 	if err = os.MkdirAll(dir, 0700); err != nil {
 		return "", err
 	}
@@ -212,5 +224,5 @@ func (h Host) sandbox(thread string) (string, error) {
 	if err = root.Mkdir(thread, 0700); err != nil {
 		return "", err
 	}
-	return filepath.Join(dir, thread), nil
+	return path, nil
 }

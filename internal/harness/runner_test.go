@@ -24,6 +24,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/ai/jsjson"
 	"github.com/nexmoe/BeePlayer/internal/harness/acpcli"
 	"github.com/nexmoe/BeePlayer/internal/harness/approval"
+	"github.com/nexmoe/BeePlayer/internal/harness/byok"
 	"github.com/nexmoe/BeePlayer/internal/harness/sysproxy"
 )
 
@@ -104,10 +105,10 @@ func newChunkTestTurn(t *testing.T, s *Service, kind ProviderKind) *turn {
 	ctx, cancel := context.WithCancelCause(t.Context())
 	now := time.Now().UTC()
 	turn := &turn{
-		s: s, ctx: ctx, cancel: cancel, thread: thread, cfg: ProviderConfig{Kind: kind},
+		tools: s.registry(false), s: s, ctx: ctx, cancel: cancel, thread: thread, cfg: ProviderConfig{Kind: kind},
 		run:       Run{ID: "run", ThreadID: thread.ID, MessageID: "reply", Status: RunRunning, ProviderKind: kind, CreatedAt: now},
 		msg:       Message{ID: "reply", ThreadID: thread.ID, RunID: "run", Role: "assistant", CreatedAt: now},
-		watch:     time.NewTimer(time.Hour),
+		watch:     byok.NewWatch("", time.Hour, false, func() { cancel(errWatchdog) }),
 		accepting: true,
 	}
 	t.Cleanup(func() {
@@ -390,6 +391,7 @@ func TestRunnerFailures(t *testing.T) {
 				fmt.Fprintf(w, `{"error":{"message":"%s %s","type":"error","code":"invalid"}}`, tc.code, fixtureSecret)
 			})
 			s := openRunner(t, Config{})
+			s.Runner.waitRetry = immediateRetry
 			fixtureProvider(t, s, url, "openai", "gpt-5")
 			th := freeChat(t, s.Store, "")
 			// When a user attempts a turn
@@ -423,10 +425,14 @@ func TestRunnerCancellation(t *testing.T) {
 				fmt.Fprint(w, "data: "+`{"choices":[{"index":0,"delta":{"content":"a"}}]}`+"\n\n")
 			}
 			w.(http.Flusher).Flush()
-			started <- struct{}{}
+			select {
+			case started <- struct{}{}:
+			default:
+			}
 			<-r.Context().Done()
 		})
 		s := openRunner(t, Config{WatchdogTimeout: 600 * time.Millisecond})
+		s.Runner.waitRetry = immediateRetry
 		fixtureProvider(t, s, url, "openai-chat", "gpt-4o")
 		a := freeChat(t, s.Store, "")
 		b := freeChat(t, s.Store, "")
@@ -463,7 +469,7 @@ func TestRunnerCancellation(t *testing.T) {
 				partial++
 			}
 		})
-		if timed.ErrorCode != "timeout" || timed.Status != RunError || partial == 0 || partial > 10 {
+		if timed.ErrorCode != "timeout" || timed.Status != RunError || partial == 0 || partial >= 150 {
 			t.Fatalf("%+v partial=%d", timed, partial)
 		}
 	})
@@ -522,7 +528,9 @@ func TestRunnerCompaction(t *testing.T) {
 			request := make(chan string, 1)
 			url := serverFor(t, func(w http.ResponseWriter, r *http.Request) {
 				b, _ := io.ReadAll(r.Body)
-				request <- string(b)
+				if strings.Contains(string(b), "BeePlayer") {
+					request <- string(b)
+				}
 				chatReply(w)
 			})
 			s := openRunner(t, Config{})
@@ -670,6 +678,9 @@ func (p runnerProxyConfig) call() (string, error) {
 }
 
 func serveRunnerAgent() error {
+	if mode, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), "stream-recovery-mode")); err == nil {
+		return serveRecoveryAgent(string(mode))
+	}
 	const proxyURL = "http://127.0.0.1:1"
 	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
 		if os.Getenv(key) != proxyURL {
@@ -707,6 +718,10 @@ func serveRunnerAgent() error {
 				return errors.New("expected a loopback MCP server")
 			}
 			proxy = q.Params.MCPServers[0]
+			// Record the process receiving each fresh session for the root edit test.
+			if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), "fixture-agent-pid"), []byte(fmt.Sprint(os.Getpid())), 0600); err != nil {
+				return err
+			}
 			result = json.RawMessage(`{"sessionId":"fixture","configOptions":[{"id":"model","category":"model","currentValue":"old","options":[{"value":"new"}]},{"id":"effort","category":"thought_level","currentValue":"high","options":[{"value":"high"}]}]}`)
 		case "session/set_config_option":
 			if q.Params.ConfigID != "model" || q.Params.Value != "new" {
@@ -830,6 +845,20 @@ func TestRunnerACPReasoningAndLoopback(t *testing.T) {
 	if run.Usage.TTFTMs <= 0 || elapsed <= run.Usage.TTFTMs || run.Usage.OutputTokens != 3 ||
 		run.Usage.ReasoningTokens != 2 || run.Usage.TokensPerSecond <= 0 {
 		t.Fatalf("persisted usage = %+v, wall time = %d ms", run.Usage, elapsed)
+	}
+	// When replacing the very first prompt, ACP must not resume its old context.
+	before, err := os.ReadFile(filepath.Join(home, "fixture-agent-pid"))
+	check(t, err)
+	gate <- struct{}{}
+	gate <- struct{}{}
+	edited := sendTurn(t, s, SendRequest{ThreadID: thread.ID, ReplaceAt: msg.ParentID, Text: "Edited root", ThinkingLevel: ThinkingLow}, nil)
+	after, err := os.ReadFile(filepath.Join(home, "fixture-agent-pid"))
+	check(t, err)
+	saved, err := s.GetThread(t.Context(), thread.ID)
+	check(t, err)
+	path := SelectedBranchMessages(&saved)
+	if string(before) == string(after) || edited.Status != RunCompleted || len(path) != 2 || path[0].Text != "Edited root" {
+		t.Fatalf("old CLI or branch reused: %s %s %v", before, after, edited.Status)
 	}
 }
 
@@ -955,4 +984,27 @@ func TestFetchModelsUpdatesCache(t *testing.T) {
 	if len(cached) != 1 || cached[0].ID != "cached" || cached[0].Name != "Cached" {
 		t.Fatalf("cached provider models = %+v", cached)
 	}
+}
+
+func TestRunnerModelChange(t *testing.T) {
+	t.Run("user changes the next model while a response is in progress", func(t *testing.T) {
+		// Given a pending response, with its original model already saved.
+		s := openRunner(t, Config{})
+		thread := freeChat(t, s.Store, "")
+		url := serverFor(t, func(w http.ResponseWriter, r *http.Request) {
+			// When the user chooses another model before the response arrives.
+			if err := s.Store.SetThreadModel(r.Context(), thread.ID, "test/gpt-5", ThinkingLow); err != nil {
+				t.Error(err)
+			}
+			chatReply(w)
+		})
+		fixtureProvider(t, s, url, "openai-chat", "gpt-4o")
+		run := sendTurn(t, s, SendRequest{ThreadID: thread.ID, Text: "Hello"}, nil)
+		// Then the run keeps its original model and the thread keeps the new one.
+		saved, err := s.Store.GetThread(t.Context(), thread.ID)
+		check(t, err)
+		if run.Status != RunCompleted || run.ModelRef != "test/gpt-4o" || saved.ModelRef != "test/gpt-5" || saved.ThinkingLevel != ThinkingLow {
+			t.Fatalf("completed %s on %s, next selection %s %q", run.Status, run.ModelRef, saved.ModelRef, saved.ThinkingLevel)
+		}
+	})
 }

@@ -54,8 +54,8 @@ func TestSkillPrecedence(t *testing.T) {
 			t.Fatalf("overview = %q, %v", got, e)
 		}
 		list := m.List()
-		if len(list) != 9 {
-			t.Fatalf("expected 9 distinct video skills, got %v", list)
+		if len(list) != 10 {
+			t.Fatalf("expected 10 distinct video skills, got %v", list)
 		}
 		for _, s := range list {
 			if s.Name == "overview" && s.Source == want {

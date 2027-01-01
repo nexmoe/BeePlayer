@@ -13,7 +13,26 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/nexmoe/BeePlayer/internal/harness/acpcli"
 )
+
+func TestMobileProviderSelection(t *testing.T) {
+	svc := openRunner(t, Config{DataDir: t.TempDir(), Host: acpcli.Host{GOOS: "android"}})
+	ctx := t.Context()
+	check(t, svc.SaveProvider(ctx, ProviderConfig{ID: "cli-codex", Kind: ProviderACPCLI, Enabled: true}, ""))
+	check(t, svc.SaveProvider(ctx, ProviderConfig{
+		ID: "api", PresetID: "openai", ModelID: "gpt-5", Enabled: true, SortOrder: 1,
+	}, ""))
+
+	p, err := svc.resolveProvider(ctx, SendRequest{}, Thread{})
+	if err != nil || p.ID != "api" {
+		t.Fatalf("default provider = %q, err = %v", p.ID, err)
+	}
+	if _, err := svc.resolveProvider(ctx, SendRequest{}, Thread{ModelRef: "cli-codex/default"}); !errors.Is(err, errors.ErrUnsupported) {
+		t.Fatalf("saved local model error = %v", err)
+	}
+}
 
 func TestProviderSettings(t *testing.T) {
 	for _, preset := range BuiltinPresets() {
@@ -29,8 +48,28 @@ func TestProviderSettings(t *testing.T) {
 				case "anthropic":
 					header, prefix = "x-api-key", ""
 				}
-				if r.URL.Path != "/models" || r.Header.Get(header) != prefix+fixtureSecret {
+				if r.Header.Get(header) != prefix+fixtureSecret {
 					http.Error(w, fixtureSecret, 401)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				if r.Method == http.MethodPost {
+					switch {
+					case strings.Contains(r.URL.Path, ":generateContent"):
+						io.WriteString(w, `{"candidates":[{"content":{"parts":[{"text":"Hi"}],"role":"model"},"finishReason":"STOP"}]}`)
+					case strings.HasSuffix(r.URL.Path, "/messages"):
+						io.WriteString(w, `{"id":"a","type":"message","role":"assistant","model":"claude","content":[{"type":"text","text":"Hi"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`)
+					case strings.HasSuffix(r.URL.Path, "/responses"):
+						io.WriteString(w, `{"id":"resp_1","object":"response","created_at":1,"status":"completed","model":"gpt-5","output":[{"id":"msg_a","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Hi","annotations":[]}]}],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}`)
+					case strings.HasSuffix(r.URL.Path, "/chat/completions"):
+						io.WriteString(w, `{"id":"a","object":"chat.completion","model":"gpt-4o","created":1,"choices":[{"index":0,"message":{"role":"assistant","content":"Hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`)
+					default:
+						http.NotFound(w, r)
+					}
+					return
+				}
+				if r.URL.Path != "/models" {
+					http.NotFound(w, r)
 					return
 				}
 				if preset.ID == "google" {

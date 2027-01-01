@@ -81,7 +81,7 @@ func history(ctx context.Context, tc harness.ToolContext, a memoryArgs, search b
 	if err != nil {
 		return harness.ToolOutput{}, err
 	}
-	messages := harness.SelectedBranchMessages(&th)
+	messages := harness.ContextBranchMessages(&th)
 	query := strings.ToLower(strings.TrimSpace(a.Query))
 	if search && (query == "" || len(query) > 512) {
 		return invalid("expected a short search query")
@@ -157,7 +157,7 @@ func memoryTools() []harness.Tool {
 		memoryTool("search_history", "Search conversation messages for a case-insensitive literal substring.", object{"query": str, "offset": integer, "limit": integer}, []string{"query"}),
 		memoryTool("read_notes", "Read working notes carried forward on this branch.", nil, nil),
 		memoryTool("write_notes", "Replace working notes for this branch (8192 byte limit).", object{"notes": str}, []string{"notes"}),
-		memoryTool("rename_conversation", "Rename the current conversation.", object{"title": str}, []string{"title"}),
+		memoryTool("rename_conversation", "Set or change the current BeePlayer chat's session title (1–160 characters). Use the user's exact wording when they specify a title.", object{"title": str}, []string{"title"}),
 		memoryTool("Skill", "Load a listed skill by name or read its relative text resource.", object{"name": str, "resource": str}, []string{"name"}),
 		memoryTool("AskUserQuestion", "Ask the viewer one or more structured questions and wait for their answers.", object{"title": str, "description": str, "questions": questions}, []string{"questions"}),
 		memoryTool("show_ui", "Show an interactive card and return the viewer's action and values.", object{"type": str, "title": str, "description": str, "schema": object{"type": "object"}, "questions": questions}, []string{"type"}),

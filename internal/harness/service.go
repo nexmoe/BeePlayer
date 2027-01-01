@@ -17,12 +17,15 @@ import (
 
 	"github.com/nexmoe/BeePlayer/internal/harness/acpcli"
 	"github.com/nexmoe/BeePlayer/internal/harness/approval"
+	"github.com/nexmoe/BeePlayer/internal/harness/byok"
 	"github.com/nexmoe/BeePlayer/internal/harness/mcp"
 	"github.com/nexmoe/BeePlayer/internal/harness/skills"
+	"github.com/nexmoe/BeePlayer/internal/harness/visionmem"
 	"github.com/nexmoe/BeePlayer/internal/netutil"
 )
 
 type Config struct {
+	AfterTurn        bool // schedule title and skill generation on desktop conversations
 	DataDir          string
 	Secrets          SecretStore
 	EmbeddedSkillsFS fs.FS
@@ -38,6 +41,8 @@ type Config struct {
 }
 
 type Service struct {
+	vision     visionmem.Memory
+	background context.Context
 	*Runner
 	Store        *Store
 	Events       *EventBus
@@ -53,6 +58,7 @@ type Service struct {
 	settings     sync.Mutex
 	modelsMu     sync.RWMutex
 	models       map[string][]acpcli.ModelInfo
+	toolSearches toolSearchCache
 	codexCatalog acpcli.CodexCatalog
 	cliSyncMu    sync.Mutex
 	cliSync      *localCLISync
@@ -68,10 +74,7 @@ func NewService(cfg Config) (*Service, error) {
 		return nil, fs.ErrInvalid
 	}
 	if cfg.MaxSteps <= 0 {
-		cfg.MaxSteps = 24
-	}
-	if cfg.WatchdogTimeout <= 0 {
-		cfg.WatchdogTimeout = 120 * time.Second
+		cfg.MaxSteps = byok.MaxSteps
 	}
 	if cfg.Secrets == nil {
 		cfg.Secrets = OSKeychainSecrets{}
@@ -98,6 +101,16 @@ func NewService(cfg Config) (*Service, error) {
 	s := &Service{Store: store, Events: &EventBus{}, MCP: mcp.NewManager(), cfg: cfg, host: cfg.Host, secrets: cfg.Secrets,
 		ArtifactsDir: filepath.Join(dir, "artifacts"), Approvals: approval.NewDispatcher(store), Questions: approval.NewQuestionDispatcher(), http: netutil.NewClient(0)}
 	s.http.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	if providers, err := store.ListProviders(context.Background()); err == nil {
+		for _, p := range providers {
+			if p.Kind == ProviderBYOK && len(p.catalog) > 0 {
+				if s.models == nil {
+					s.models = make(map[string][]acpcli.ModelInfo)
+				}
+				s.models[p.ID] = modelChoices(p.catalog)
+			}
+		}
+	}
 	s.Runner = &Runner{service: s, active: make(map[string]*turn)}
 	if data, err := os.ReadFile(s.sharedPath()); err == nil {
 		s.cfg.SharedSkills = string(data) == "true"
@@ -114,11 +127,16 @@ func NewService(cfg Config) (*Service, error) {
 	s.Questions.OnPending = s.questionPending
 	s.ACP = acpcli.NewManager(acpcli.Options{Host: s.host, CLIBin: cfg.CLIBinaryPath, Tools: s.proxyTools})
 	scanCtx, cancel := context.WithCancel(context.Background())
+	s.background = scanCtx
 	s.stopCLIScan, s.cliScanDone = cancel, make(chan struct{})
-	go func() {
-		defer close(s.cliScanDone)
-		s.loadLocalCLIModels(scanCtx)
-	}()
+	if s.SupportsLocalCLIs() {
+		go func() {
+			defer close(s.cliScanDone)
+			s.loadLocalCLIModels(scanCtx)
+		}()
+	} else {
+		close(s.cliScanDone)
+	}
 	return s, nil
 }
 
@@ -152,21 +170,31 @@ func (s *Service) ListThreads(ctx context.Context, key string) ([]ThreadSummary,
 func (s *Service) GetThread(ctx context.Context, id string) (Thread, error) {
 	return s.Store.GetThread(ctx, id)
 }
-func (s *Service) CreateThread(ctx context.Context, key, title string) (Thread, error) {
-	return s.Store.CreateFreeChat(ctx, key, title)
+func (s *Service) CreateThread(ctx context.Context, key, title string, origin ...ThreadOrigin) (Thread, error) {
+	return s.Store.CreateFreeChat(ctx, key, title, origin...)
 }
-func (s *Service) EnsureSkillThread(ctx context.Context, key, name string) (Thread, error) {
-	return s.Store.GetOrCreateThread(ctx, key, name)
+func (s *Service) EnsureSkillThread(ctx context.Context, key, name string, origin ...ThreadOrigin) (Thread, error) {
+	return s.Store.GetOrCreateThread(ctx, key, name, origin...)
 }
 func (s *Service) RenameThread(ctx context.Context, id, title string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if t := s.active[id]; t != nil {
+	t := s.active[id]
+	_, fromTool := ctx.Value(invocationKey{}).(invocation)
+	if t != nil {
 		t.mu.Lock()
 		defer t.mu.Unlock()
+		// A delayed model response must not undo a newer edit in the UI.
+		if fromTool && t.titleEdited {
+			return errors.New("the user already renamed this conversation during this turn")
+		}
 	}
+	title = stripImageURLs(strings.TrimSpace(title))
 	if err := s.Store.RenameThread(ctx, id, title); err != nil {
 		return err
+	}
+	if t != nil && !fromTool {
+		t.titleEdited = true
 	}
 	s.Events.publish(Event{Type: "thread.updated", ThreadID: id, Data: title})
 	return nil
@@ -203,13 +231,83 @@ func (s *Service) skillManager() *skills.Manager {
 	defer s.settings.Unlock()
 	return s.skills
 }
-func (s *Service) ListSkills() []skills.Skill              { return s.skillManager().List() }
-func (s *Service) SaveSkill(name, content string) error    { return s.skillManager().Save(name, content) }
-func (s *Service) DeleteSkill(name string) error           { return s.skillManager().Delete(name) }
-func (s *Service) ImportSkill(path string) (string, error) { return s.skillManager().Import(path) }
-func (s *Service) ResetSkill(name string) error            { return s.skillManager().Reset(name) }
+func (s *Service) ListSkills() []skills.Skill { return s.skillManager().List() }
+func (s *Service) ReadPersonalSkill(name string) (string, error) {
+	return s.skillManager().ReadPersonalMarkdown(name)
+}
+func (s *Service) SaveSkill(name, content string) error {
+	if err := s.skillManager().Save(name, content); err != nil {
+		return err
+	}
+	s.Events.publish(Event{Type: "skills.updated"})
+	return nil
+}
+func (s *Service) ApplySyncedSkill(name, content string) error {
+	if cur, err := s.skillManager().ReadPersonalMarkdown(name); err == nil && cur == content {
+		return nil
+	}
+	if err := s.skillManager().Save(name, content); err != nil {
+		return err
+	}
+	s.Events.publish(Event{Type: "skills.updated", Data: "sync"})
+	return nil
+}
+func (s *Service) DeleteSkill(name string) error {
+	if err := s.skillManager().Delete(name); err != nil {
+		return err
+	}
+	s.Events.publish(Event{Type: "skills.updated"})
+	return nil
+}
+func (s *Service) DeleteSyncedSkill(name string) error {
+	err := s.skillManager().Delete(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	s.Events.publish(Event{Type: "skills.updated", Data: "sync"})
+	return nil
+}
+func (s *Service) ImportSkill(path string) (string, error) {
+	name, err := s.skillManager().Import(path)
+	if err == nil {
+		s.Events.publish(Event{Type: "skills.updated"})
+	}
+	return name, err
+}
+func (s *Service) ResetSkill(name string) error {
+	if err := s.skillManager().Reset(name); err != nil {
+		return err
+	}
+	s.Events.publish(Event{Type: "skills.updated"})
+	return nil
+}
 func (s *Service) SetSkillPref(ctx context.Context, p SkillPref) error {
-	return s.Store.PutSkillPref(ctx, p)
+	if err := s.Store.PutSkillPref(ctx, p); err != nil {
+		return err
+	}
+	s.Events.publish(Event{Type: "skills.updated"})
+	return nil
+}
+func (s *Service) ApplySyncedSkillPref(ctx context.Context, p SkillPref) error {
+	if err := s.Store.PutSkillPref(ctx, p); err != nil {
+		return err
+	}
+	s.Events.publish(Event{Type: "skills.updated", Data: "sync"})
+	return nil
+}
+func (s *Service) DeleteSyncedSkillPref(ctx context.Context, name string) error {
+	err := s.Store.DeleteSkillPref(ctx, name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	s.Events.publish(Event{Type: "skills.updated", Data: "sync"})
+	return nil
 }
 func (s *Service) ListSkillPrefs(ctx context.Context) ([]SkillPref, error) {
 	return s.Store.ListSkillPrefs(ctx)
@@ -235,6 +333,9 @@ func (s *Service) SetSharedSkillsEnabled(enabled bool) error {
 	return nil
 }
 func (s *Service) ReadSkill(ctx context.Context, name, resource, locale string) (string, error) {
+	return s.readSkill(ctx, name, resource, locale, false)
+}
+func (s *Service) readSkill(ctx context.Context, name, resource, locale string, selected bool) (string, error) {
 	pref, err := s.Store.GetSkillPref(ctx, name)
 	if err == nil && !pref.Enabled {
 		return "", errors.New("skill disabled")
@@ -242,12 +343,20 @@ func (s *Service) ReadSkill(ctx context.Context, name, resource, locale string) 
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return "", err
 	}
+	manager := s.skillManager()
+	if !selected {
+		for _, sk := range manager.List() {
+			if sk.Name == name && sk.ManualOnly {
+				return "", errors.New("skill can only be invoked by the user")
+			}
+		}
+	}
 	var text string
 	if resource == "" {
-		text, err = s.skillManager().ReadSkill(name)
+		text, err = manager.ReadSkill(name)
 	} else {
 		var data []byte
-		data, err = s.skillManager().ReadResource(name, resource)
+		data, err = manager.ReadResource(name, resource)
 		text = string(data)
 	}
 	return s.cfg.ResolveLanguage(text, locale), err

@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nexmoe/BeePlayer/internal/harness"
@@ -191,6 +192,52 @@ func TestApprovalGrantWriteFailure(t *testing.T) {
 	}
 }
 
+func TestApprovalReminders(t *testing.T) {
+	t.Run("a decision made immediately never sends a reminder", func(t *testing.T) {
+		// Given a consumer that answers synchronously.
+		d := approval.NewDispatcher(nil)
+		d.OnPending = func(req harness.ApprovalRequest) {
+			assertOK(t, d.Decide(req.ID, harness.ApprovalDecision{Action: harness.ApprovalDeny}))
+		}
+		d.OnWaiting = func(string) func() {
+			t.Fatal("reminded about an answered request")
+			return nil
+		}
+		// When the request is posted, then the decision is final.
+		got, err := d.Request(t.Context(), harness.ApprovalRequest{ThreadID: "chat"})
+		assertOK(t, err)
+		if got.Action != harness.ApprovalDeny || d.PendingCount() != 0 {
+			t.Fatalf("unexpected decision: %+v", got)
+		}
+	})
+	t.Run("cancelling a pending request stops its reminder", func(t *testing.T) {
+		// Given a request with a running reminder.
+		d := approval.NewDispatcher(nil)
+		started := make(chan string, 1)
+		stopped := make(chan struct{})
+		d.OnWaiting = func(id string) func() {
+			started <- id
+			return func() { close(stopped) }
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		result := requestAsync(ctx, d, harness.ApprovalRequest{ID: "one", ThreadID: "chat"})
+		if receive(t, started) != "one" || d.PendingCount() != 1 {
+			t.Fatal("missing pending approval")
+		}
+		// When the turn stops, then cleanup runs before Request returns.
+		cancel()
+		if !errors.Is(receive(t, result).err, context.Canceled) || d.PendingCount() != 0 {
+			t.Fatal("cancelled request is still waiting")
+		}
+		select {
+		case <-stopped:
+		default:
+			t.Fatal("reminder outlived its request")
+		}
+	})
+}
+
 func TestQuestionDispatcher(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -239,4 +286,27 @@ func TestQuestionDispatcher(t *testing.T) {
 type outcome[T any] struct {
 	value T
 	err   error
+}
+
+func TestInteractionTimeouts(t *testing.T) {
+	t.Run("user leaves approvals and questions open", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			// Given a question and an approval with no client response.
+			approvals := approval.NewDispatcher(nil)
+			questions := approval.NewQuestionDispatcher()
+			ctx := t.Context()
+			start := time.Now()
+			a := requestAsync(ctx, approvals, harness.ApprovalRequest{ThreadID: "test"})
+			// When the question expires independently of the approval.
+			_, err := questions.Request(ctx, approval.QuestionRequest{ThreadID: "test"})
+			if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != 10*time.Minute || approvals.PendingCount() != 1 {
+				t.Fatal(err, time.Since(start))
+			}
+			// Then the approval expires a day after it was posted.
+			result := <-a
+			if !errors.Is(result.err, context.DeadlineExceeded) || time.Since(start) != 24*time.Hour || approvals.PendingCount() != 0 {
+				t.Fatal(result.err, time.Since(start))
+			}
+		})
+	})
 }
