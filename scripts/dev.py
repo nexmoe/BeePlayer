@@ -18,11 +18,43 @@ watch = Path(root) / "cmd/mygo/watch.go"
 source = watch.read_text()
 # Keep polling every 250 ms. Each new snapshot change pushes the deadline out.
 for old, new in [
-    ("settling := false", "var deadline time.Time"),
-    ("last, settling = cur, false", "last, deadline = cur, time.Time{}"),
-    ("last, settling = cur, true", "last, deadline = cur, time.Now().Add(4*time.Second)"),
-    ("case settling:", "case !deadline.IsZero() && !time.Now().Before(deadline):"),
-    ("settling = false", "deadline = time.Time{}"),
+    (
+        "\t\ttick := time.NewTicker(interval)\n\t\tdefer tick.Stop()\n",
+        "\t\ttick := time.NewTicker(interval)\n\t\tdefer tick.Stop()\n\t\tvar deadline time.Time\n",
+    ),
+    (
+        "\t\t\tif w.inputs == nil || w.look() || len(w.changed) == 0 {\n"
+        "\t\t\t\tw.mu.Unlock()\n"
+        "\t\t\t\tcontinue\n"
+        "\t\t\t}\n"
+        "\t\t\tchanged := w.changed\n",
+        "\t\t\tif w.inputs == nil {\n"
+        "\t\t\t\tdeadline = time.Time{}\n"
+        "\t\t\t\tw.mu.Unlock()\n"
+        "\t\t\t\tcontinue\n"
+        "\t\t\t}\n"
+        "\t\t\tif w.look() {\n"
+        "\t\t\t\tdeadline = time.Now().Add(4 * time.Second)\n"
+        "\t\t\t\tw.mu.Unlock()\n"
+        "\t\t\t\tcontinue\n"
+        "\t\t\t}\n"
+        "\t\t\tif len(w.changed) == 0 {\n"
+        "\t\t\t\tdeadline = time.Time{}\n"
+        "\t\t\t\tw.mu.Unlock()\n"
+        "\t\t\t\tcontinue\n"
+        "\t\t\t}\n"
+        "\t\t\tif deadline.IsZero() {\n"
+        "\t\t\t\tdeadline = time.Now().Add(4 * time.Second)\n"
+        "\t\t\t\tw.mu.Unlock()\n"
+        "\t\t\t\tcontinue\n"
+        "\t\t\t}\n"
+        "\t\t\tif time.Now().Before(deadline) {\n"
+        "\t\t\t\tw.mu.Unlock()\n"
+        "\t\t\t\tcontinue\n"
+        "\t\t\t}\n"
+        "\t\t\tdeadline = time.Time{}\n"
+        "\t\t\tchanged := w.changed\n",
+    ),
 ]:
     if source.count(old) != 1:
         sys.exit(f"Review the watcher patch for {pin}: expected {old!r} once")
