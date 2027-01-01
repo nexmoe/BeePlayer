@@ -1,5 +1,20 @@
 # Changelog
 
+## [2.0.0] - 2027-01-01
+
+### Added
+
+- Big Screen Mode with 10-foot UI, gamepad navigation, and TV controls across desktop, mobile, and Apple TV.
+- Cloud drive, NAS, and streaming catalog source plugins with route fallback and download management.
+- Plugin compatibility checks, permission review before installation, and Sync v2 architecture.
+- Expanded HDR/Dolby Vision playback pipeline, subtitle tooling, and native Markdown parser for the AI sidebar.
+
+### Improvements
+
+- Redesigned adaptive Home and title pages for Mac, iPhone, and desktop window sizes.
+- Improved playback controls for small screens, landscape viewing, and numeric playback settings.
+- Improved iCloud sync status, device list, connection/cache readability, and macOS Big Screen desktop behavior.
+
 ## [1.0.0] - 2026-12-27
 
 ### Added

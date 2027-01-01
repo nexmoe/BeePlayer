@@ -2345,6 +2345,7 @@
   "settings.about.visitWebsiteLabel": "Visit Official Website",
   "settings.about.licenseTitle": "Open-Source License",
   "settings.about.licenseDesc": "BeePlayer is open-source software licensed under the Mozilla Public License 2.0 (MPL-2.0).",
+  "settings.about.thirdPartyLicenses": "Third-Party Notices",
   "settings.associations.sec.fileExtensions": "File Extensions",
   "settings.associations.sec.contextMenu": "Explorer & Context Menu",
   "settings.associations.sec.autoPlay": "AutoPlay",

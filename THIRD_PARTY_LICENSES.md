@@ -11,15 +11,17 @@ The kubai-icons entry is satisfied by the local compatibility module.
 | Module | Version | License |
 | --- | --- | --- |
 | `github.com/MoeForge/moejs` | v0.2.0-alpha.6 | [Apache-2.0](https://github.com/MoeForge/moejs/blob/v0.2.0-alpha.6/LICENSE) |
+| `github.com/bluenviron/mediacommon/v2` | v2.11.0 | [MIT](https://github.com/bluenviron/mediacommon/blob/v2.11.0/LICENSE) |
 | `github.com/ebitengine/purego` | v0.11.3 | [Apache-2.0](https://github.com/ebitengine/purego/blob/v0.11.3/LICENSE) |
-| `github.com/egoist/mygo` | v1.0.0-beta.15 | [MIT](https://github.com/egoist/mygo/blob/v1.0.0-beta.15/LICENSE) |
+| `github.com/egoist/mygo` | v1.0.0-beta.20 | [MIT](https://github.com/egoist/mygo/blob/v1.0.0-beta.20/LICENSE) |
 | `github.com/kubai087/kubai-icons/packages/mygo` | v0.33.0 | [MIT](internal/ui/settings/kubaicompat/LICENSE) |
 | `golang.org/x/image` | v0.49.0 | [BSD-3-Clause](https://go.googlesource.com/image/+/refs/tags/v0.49.0/LICENSE) |
+| `golang.org/x/net` | v0.59.0 | [BSD-3-Clause](https://go.googlesource.com/net/+/refs/tags/v0.59.0/LICENSE) |
 | `golang.org/x/sys` | v0.51.0 | [BSD-3-Clause](https://go.googlesource.com/sys/+/refs/tags/v0.51.0/LICENSE) |
 | `golang.org/x/text` | v0.45.0 | [BSD-3-Clause](https://go.googlesource.com/text/+/refs/tags/v0.45.0/LICENSE) |
 | `github.com/MoeForge/moego` | v0.1.0-alpha.3 (indirect) | [MIT](https://github.com/MoeForge/moego/blob/v0.1.0-alpha.3/LICENSE) |
 | `github.com/cloudflare/circl` | v1.6.2 (indirect) | [BSD-3-Clause](https://github.com/cloudflare/circl/blob/v1.6.2/LICENSE) |
-| `github.com/go-text/typesetting` | v0.3.5 (indirect) | [Unlicense or BSD-3-Clause](https://github.com/go-text/typesetting/blob/v0.3.5/LICENSE), with [MIT HarfBuzz code](https://github.com/go-text/typesetting/blob/v0.3.5/harfbuzz/LICENSE) |
+| `github.com/go-text/typesetting` | v0.3.5 | [Unlicense or BSD-3-Clause](https://github.com/go-text/typesetting/blob/v0.3.5/LICENSE), with [MIT HarfBuzz code](https://github.com/go-text/typesetting/blob/v0.3.5/harfbuzz/LICENSE) |
 | `golang.org/x/crypto` | v0.57.0 | [BSD-3-Clause](https://go.googlesource.com/crypto/+/refs/tags/v0.57.0/LICENSE) |
 | `github.com/geoffgarside/ber` | v1.1.0 (indirect) | [BSD-3-Clause](https://github.com/geoffgarside/ber/blob/v1.1.0/LICENSE) |
 | `github.com/hirochachacha/go-smb2` | v1.1.0 | [BSD-2-Clause](https://github.com/hirochachacha/go-smb2/blob/v1.1.0/LICENSE) |
@@ -50,12 +52,32 @@ in `Contents/Frameworks`.
 | FreeType | FreeType License (FTL) |
 | Vulkan Headers (used to compile libplacebo stubs) | Apache-2.0 or MIT |
 | zimg | WTFPL |
+| MoltenVK, Vulkan-Loader, shaderc, SPIRV-Cross, SPIRV-Tools, SPIRV-Headers, glslang (optional macOS Vulkan build, `BEEPLAYER_LGPL_VULKAN=1`) | Apache-2.0, BSD-3-Clause, and MIT |
+| SQLite (`libSqlitecore.dylib`, staged by MyGo) | Public Domain |
 
 The build records the exact source archives and SHA-256 hashes in
 `MediaNotices/SOURCES.tsv` and collects upstream notices in `MediaNotices/`.
 The macOS packager copies these into `Contents/Resources/MediaNotices`.
 The directory also records the toolchain and build configuration. See
 [scripts/build_lgpl_macos.sh](scripts/build_lgpl_macos.sh) for all pins and flags.
+
+**iOS (`scripts/build_ios_libmpv.sh`)** builds a self-contained dynamic
+`libmpv.dylib` (embedded as `Frameworks/libmpv.framework`) from pinned upstream
+sources under **LGPL-2.1-or-later** (`FFmpeg n8.0.1` with `--disable-gpl`,
+`--disable-version3`, `--disable-nonfree`, `--enable-securetransport`,
+`--enable-videotoolbox`, `--enable-audiotoolbox`; `mpv v0.41.0` with
+`-Dgpl=false`; `dav1d`, `freetype`, `fribidi`, `harfbuzz`, `libass`,
+`libplacebo`, `fast_float`, and `Vulkan-Headers`). It writes `MediaNotices/`
+and `SOURCES.tsv` and verifies the resulting binary with
+`go run ./scripts/download_libs.go --verify-lgpl --os=ios --arch=arm64`.
+
+**Android (`scripts/build_lgpl_android.sh`)** builds `libmpv.so` from pinned
+upstream sources with `mbedtls` (`Apache-2.0`) and FFmpeg `--enable-version3`
+(`--disable-gpl --disable-nonfree`), producing an **LGPL-3.0-or-later** media
+runtime (`FFmpeg n8.0.1`, `mpv v0.41.0`, `mbedtls 3.6.5`, `freetype`, `fribidi`,
+`harfbuzz`, `libass`, `libplacebo`, `fast_float`, and `Vulkan-Headers`). Its
+`MediaNotices/` directory includes `COPYING.LGPLv3`, `COPYING.GPLv3`,
+`mbedtls/LICENSE`, and `SOURCES.tsv`.
 
 ### Inspect or rebuild on Apple Silicon
 
@@ -751,7 +773,7 @@ For more information, please refer to <https://unlicense.org/>
 ---
 ```
 
-### golang.org/x/crypto, golang.org/x/image, golang.org/x/sys, golang.org/x/text, Go standard library
+### golang.org/x/crypto, golang.org/x/image, golang.org/x/net, golang.org/x/sys, golang.org/x/text, Go standard library
 
 ```text
 Copyright 2009 The Go Authors.
@@ -783,7 +805,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### golang.org/x/crypto (PATENTS), golang.org/x/image (PATENTS), golang.org/x/sys (PATENTS), golang.org/x/text (PATENTS)
+### golang.org/x/crypto (PATENTS), golang.org/x/image (PATENTS), golang.org/x/net (PATENTS), golang.org/x/sys (PATENTS), golang.org/x/text (PATENTS)
 
 ```text
 Additional IP Rights Grant (Patents)
@@ -982,6 +1004,32 @@ Redistribution and use in source and binary forms, with or without modification,
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
+### github.com/bluenviron/mediacommon/v2
+
+```text
+MIT License
+
+Copyright (c) 2023 aler9
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## Adapted third-party components
 
 The components below are adapted into BeePlayer's source tree under their
@@ -1081,3 +1129,33 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 Subtitle translation workflow references in `internal/agent/embedded_skills/translate/`
 are adapted from VideoLingo under the [Apache License 2.0](internal/agent/embedded_skills/translate/assets/VideoLingo-LICENSE).
+
+### MyGo Markdown parser and renderer
+
+`internal/agent/markdownparser/` and
+`internal/ui/sidebar/agentpane/internal/markdown/` are adapted from MyGo under
+the MIT License (`Copyright (c) 2026 MyGo contributors`; see the `LICENSE` file
+in each directory).
+
+### Iconify icon collections
+
+Colored plugin and provider icons under `internal/sourceplugin/bundles/*/icon.png`
+and `internal/providerplugin/icons/*.png` are rendered from open-licensed SVG
+collections via [Iconify](https://iconify.design/) using
+[scripts/sync_iconify_icons.py](scripts/sync_iconify_icons.py):
+
+- **SVG Logos (`logos`)** by Gil Barbara — [CC0-1.0](https://raw.githubusercontent.com/gilbarbara/logos/master/LICENSE.txt)
+- **thesvg-color (`thesvg-color`)** by thesvg.org — [MIT](https://github.com/glincker/thesvg/blob/main/LICENSE)
+- **selfh.st/icons (`selfhst`)** by selfh.st — [CC-BY-4.0](https://github.com/selfhst/icons/blob/main/LICENSE)
+- **Fluent UI System Color Icons (`fluent-color`)** by Microsoft Corporation — [MIT](https://github.com/microsoft/fluentui-system-icons/blob/main/LICENSE)
+- **Flat Color Icons (`flat-color-icons`)** by Icons8 — [MIT](https://github.com/icons8/flat-color-icons/blob/master/LICENSE.md)
+- **Official brand/press assets**: InfiniCLOUD developer logo package ([Guidelines for using the InfiniCLOUD logo](https://infini-cloud.net/en/developer_logo.html)), Koofr ([Press Information](https://koofr.eu/press-information/) / `thesvg.org` MIT badge), Hikvision wordmark (Wikimedia Commons `PD-textlogo`), and TerraMaster official docs wordmark.
+
+Third-party product names, service names, and brand marks remain the trademarks
+of their respective owners and are used solely for identification and
+interoperability; no affiliation or endorsement is implied.
+
+### Metadata API attributions
+
+- **TMDB**: This product uses the TMDB API but is not endorsed or certified by [TMDB](https://www.themoviedb.org/).
+- **TVmaze**: Metadata retrieved via the [TVmaze](https://www.tvmaze.com/) API is licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).

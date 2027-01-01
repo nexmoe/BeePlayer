@@ -53,7 +53,7 @@ type options struct {
 
 func main() {
 	var opts options
-	flag.StringVar(&opts.targetOS, "os", "", "target OS: darwin, windows, or linux")
+	flag.StringVar(&opts.targetOS, "os", "", "target OS: darwin, ios, windows, or linux")
 	flag.StringVar(&opts.arch, "arch", "", "target architecture: arm64 or amd64")
 	flag.StringVar(&opts.out, "out", "deps", "parent for the target library directory")
 	flag.BoolVar(&opts.verifyLGPL, "verify-lgpl", false, "verify an existing bundle without downloading (Windows requires llvm-objdump)")
@@ -74,8 +74,8 @@ func main() {
 
 func run(ctx context.Context, opts options) error {
 	targetOS, arch, out := opts.targetOS, opts.arch, opts.out
-	if targetOS != "darwin" && targetOS != "windows" && targetOS != "linux" {
-		return errors.New("--os must be darwin, windows, or linux")
+	if targetOS != "darwin" && targetOS != "ios" && targetOS != "windows" && targetOS != "linux" {
+		return errors.New("--os must be darwin, ios, windows, or linux")
 	}
 	if arch != "arm64" && arch != "amd64" {
 		return errors.New("--arch must be arm64 or amd64")
@@ -104,6 +104,9 @@ func run(ctx context.Context, opts options) error {
 
 	if targetOS == "darwin" {
 		return fmt.Errorf("missing %s: build Apple Silicon libraries with scripts/build_lgpl_macos.sh or supply a verified matching bundle", dest)
+	}
+	if targetOS == "ios" {
+		return fmt.Errorf("missing %s: build iOS LGPL-2.1 libraries from source with scripts/build_ios_libmpv.sh", dest)
 	}
 	if err := os.MkdirAll(out, 0755); err != nil {
 		return err
@@ -595,9 +598,12 @@ func verifyBundle(dir, targetOS, arch string) error {
 	} else if !info.IsDir() {
 		return fmt.Errorf("%s is not a directory", dir)
 	}
-	mpv := map[string]string{"darwin": "libmpv.2.dylib", "windows": "libmpv-2.dll", "linux": "libmpv.so.2"}[targetOS]
+	mpv := map[string]string{"darwin": "libmpv.2.dylib", "ios": "libmpv.dylib", "windows": "libmpv-2.dll", "linux": "libmpv.so.2"}[targetOS]
 	if err := verifyArchitecture(filepath.Join(dir, mpv), targetOS, arch); err != nil {
 		return err
+	}
+	if targetOS == "ios" {
+		return nil
 	}
 	roots := []string{filepath.Join(dir, mpv)}
 	for _, library := range []string{"avcodec", "avdevice", "avfilter", "avformat", "avutil", "swscale", "swresample", "ass", "placebo"} {
@@ -735,7 +741,7 @@ func verifyLinuxDependencies(dir string, roots []string) error {
 
 func verifyArchitecture(filename, targetOS, arch string) error {
 	switch targetOS {
-	case "darwin":
+	case "darwin", "ios":
 		cpu := macho.CpuAmd64
 		if arch == "arm64" {
 			cpu = macho.CpuArm64

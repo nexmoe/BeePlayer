@@ -46,7 +46,7 @@ func knownLibraryLicense(name string) string {
 func Verify(dir, targetOS string) error {
 	var isLibrary func(string) bool
 	switch targetOS {
-	case "darwin":
+	case "darwin", "ios":
 		isLibrary = func(name string) bool { return strings.HasSuffix(name, ".dylib") }
 	case "windows":
 		isLibrary = func(name string) bool { return strings.HasSuffix(name, ".dll") }
@@ -66,8 +66,9 @@ func Verify(dir, targetOS string) error {
 		if entry.IsDir() || !isLibrary(name) {
 			continue
 		}
-		isAVUtil := libraryNamed(name, "avutil")
 		isMPV := libraryNamed(name, "mpv")
+		// iOS embeds FFmpeg statically into a single self-contained libmpv.dylib.
+		isAVUtil := libraryNamed(name, "avutil") || (targetOS == "ios" && isMPV)
 		haveAVUtil = haveAVUtil || isAVUtil
 		haveMPV = haveMPV || isMPV
 		if forbiddenLibrary(name) {
@@ -167,7 +168,7 @@ func forbiddenLibrary(name string) bool {
 
 func inspect(path, targetOS string, readConfig bool, report func(string, []byte, []string)) error {
 	var contents []byte
-	if readConfig || targetOS == "darwin" {
+	if readConfig || targetOS == "darwin" || targetOS == "ios" {
 		var err error
 		contents, err = os.ReadFile(path)
 		if err != nil {
@@ -175,7 +176,7 @@ func inspect(path, targetOS string, readConfig bool, report func(string, []byte,
 		}
 	}
 	switch targetOS {
-	case "darwin":
+	case "darwin", "ios":
 		reader := bytes.NewReader(contents)
 		if fat, err := macho.NewFatFile(reader); err == nil {
 			for _, arch := range fat.Arches {

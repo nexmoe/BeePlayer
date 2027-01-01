@@ -17,7 +17,8 @@ const (
 	aboutWebsiteURL     = "https://beeplayer.org"
 	aboutGitHubURL      = "https://github.com/nexmoe/BeePlayer"
 	aboutIssuesURL      = "https://github.com/nexmoe/BeePlayer/issues"
-	aboutLicenseURL     = "https://github.com/nexmoe/BeePlayer/blob/main/LICENSE"
+	aboutLicenseURL            = "https://github.com/nexmoe/BeePlayer/blob/main/LICENSE"
+	aboutThirdPartyLicensesURL = "https://github.com/nexmoe/BeePlayer/blob/main/THIRD_PARTY_LICENSES.md"
 	aboutVidBeeURL      = "https://vidbee.org"
 	aboutLMSpeedURL     = "https://lmspeed.net"
 	aboutShareXURL      = "https://x.com/intent/tweet?text=Check%20out%20BeePlayer%20%E2%80%94%20a%20fast%2C%20modern%2C%20open-source%20media%20player&url=https%3A%2F%2Fbeeplayer.org"
@@ -135,6 +136,7 @@ func (w *SettingsWindow) buildPageAbout() *Page {
 							i18n.T("settings.about.checkUpdates"),
 							i18n.T("settings.about.autoUpdates"),
 							i18n.T("settings.about.licenseTitle"),
+							i18n.T("settings.about.thirdPartyLicenses"),
 						},
 						Render: func(rc *renderCtx) {
 							w.renderAboutPageBody(rc)
@@ -767,6 +769,7 @@ func (w *SettingsWindow) renderAboutSupportCard(rc *renderCtx) {
 			i18n.T("settings.about.licenseDesc"),
 			func() {
 				supportBtn("MPL-2.0", "", "", func() { w.openAboutExternalURL(aboutLicenseURL) })
+				supportBtn(i18n.T("settings.about.thirdPartyLicenses"), "", "external-link", func() { w.openAboutExternalURL(aboutThirdPartyLicensesURL) })
 			},
 		)
 	})

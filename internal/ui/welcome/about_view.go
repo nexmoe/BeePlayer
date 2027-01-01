@@ -18,7 +18,8 @@ const (
 	welcomeAboutWebsiteURL     = "https://beeplayer.org"
 	welcomeAboutGitHubURL      = "https://github.com/nexmoe/BeePlayer"
 	welcomeAboutIssuesURL      = "https://github.com/nexmoe/BeePlayer/issues"
-	welcomeAboutLicenseURL     = "https://github.com/nexmoe/BeePlayer/blob/main/LICENSE"
+	welcomeAboutLicenseURL            = "https://github.com/nexmoe/BeePlayer/blob/main/LICENSE"
+	welcomeAboutThirdPartyLicensesURL = "https://github.com/nexmoe/BeePlayer/blob/main/THIRD_PARTY_LICENSES.md"
 	welcomeAboutVidBeeURL      = "https://vidbee.org"
 	welcomeAboutLMSpeedURL     = "https://lmspeed.net"
 	welcomeAboutShareXURL      = "https://x.com/intent/tweet?text=Check%20out%20BeePlayer%20%E2%80%94%20a%20fast%2C%20modern%2C%20open-source%20media%20player&url=https%3A%2F%2Fbeeplayer.org"
@@ -826,6 +827,7 @@ func (w *WelcomeWindow) renderAboutSupportCard(colors func() studio.Colors) {
 			i18n.T("settings.about.licenseDesc"),
 			func() {
 				supportBtn("MPL-2.0", "", "", func() { w.openAboutExternalURL(welcomeAboutLicenseURL) })
+				supportBtn(i18n.T("settings.about.thirdPartyLicenses"), "", "external", func() { w.openAboutExternalURL(welcomeAboutThirdPartyLicensesURL) })
 			},
 		)
 	})

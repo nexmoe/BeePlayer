@@ -2573,6 +2573,7 @@
   "settings.about.visitWebsiteLabel": "공식 웹사이트 방문",
   "settings.about.licenseTitle": "오픈 소스 라이선스",
   "settings.about.licenseDesc": "BeePlayer는 Mozilla Public License 2.0(MPL-2.0)에 따라 배포되는 오픈 소스 소프트웨어입니다.",
+  "settings.about.thirdPartyLicenses": "서드파티 라이선스",
   "settings.associations.sec.fileExtensions": "파일 확장자",
   "settings.associations.sec.contextMenu": "파일 관리자 및 컨텍스트 메뉴",
   "settings.associations.sec.autoPlay": "자동 실행",

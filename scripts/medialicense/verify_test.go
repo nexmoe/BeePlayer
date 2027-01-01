@@ -58,3 +58,17 @@ func TestKnownPipelineLibraryLicenses(t *testing.T) {
 		}
 	}
 }
+
+func TestSelfContainedIOSLibmpvScan(t *testing.T) {
+	clean := []byte("libavutil license: LGPL version 2.1 or later\x00--disable-gpl --disable-version3 --disable-nonfree --enable-securetransport\x00-Dlibmpv=true -Dgpl=false -Dios-gl=enabled\x00")
+	if got := scan(clean, []string{"/System/Library/Frameworks/VideoToolbox.framework/VideoToolbox"}, true, true); len(got) != 0 {
+		t.Fatalf("clean iOS self-contained libmpv rejected: %v", got)
+	}
+	v3 := []byte("libavutil license: LGPL version 3 or later\x00--enable-version3 --enable-gmp --enable-gnutls\x00-Dlibmpv=true -Dgpl=false\x00")
+	got := strings.Join(scan(v3, nil, true, true), "\n")
+	for _, want := range []string{"license marker", "--enable-version3"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in iOS LGPLv3 rejection:\n%s", want, got)
+		}
+	}
+}

@@ -2345,6 +2345,7 @@
   "settings.about.visitWebsiteLabel": "访问官方网站",
   "settings.about.licenseTitle": "开源许可证",
   "settings.about.licenseDesc": "BeePlayer 是采用 Mozilla 公共许可证 2.0（MPL-2.0）发布的开源软件。",
+  "settings.about.thirdPartyLicenses": "第三方许可声明",
   "settings.associations.sec.fileExtensions": "文件扩展名",
   "settings.associations.sec.contextMenu": "文件管理器与右键菜单",
   "settings.associations.sec.autoPlay": "自动播放",

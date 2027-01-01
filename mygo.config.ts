@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 const media = (ext: string[], name: string, mimeType: string) => ({
@@ -125,6 +125,12 @@ if (!buildPlatform || /^(darwin|mac|ios)/.test(buildPlatform)) {
 
 if (macMedia) {
   resources.push(`deps/darwin-${macMediaArch}/MediaNotices`);
+}
+if (/^ios/.test(buildPlatform) && existsSync("deps/ios-arm64/MediaNotices")) {
+  resources.push("deps/ios-arm64/MediaNotices");
+}
+if (/^android/.test(buildPlatform) && existsSync("deps/android-arm64/MediaNotices")) {
+  resources.push("deps/android-arm64/MediaNotices");
 }
 if (windowsMedia) {
   resources.push(join(windowsMedia, "MediaNotices"));

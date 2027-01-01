@@ -2345,6 +2345,7 @@
   "settings.about.visitWebsiteLabel": "公式サイトを開く",
   "settings.about.licenseTitle": "オープンソースライセンス",
   "settings.about.licenseDesc": "BeePlayer は Mozilla Public License 2.0（MPL-2.0）のもとで公開されているオープンソースソフトウェアです。",
+  "settings.about.thirdPartyLicenses": "サードパーティ表記",
   "settings.associations.sec.fileExtensions": "ファイル拡張子",
   "settings.associations.sec.contextMenu": "エクスプローラーとコンテキストメニュー",
   "settings.associations.sec.autoPlay": "自動再生",
