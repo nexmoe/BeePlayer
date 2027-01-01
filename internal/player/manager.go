@@ -26,6 +26,7 @@ type ManagerDeps struct {
 	YTDLP                   *subtitle.YTDLPManager
 	FFmpeg                  *ffmpeg.Controller
 	ThumbnailCache          *ffmpeg.ThumbnailCache
+	LoadArtwork             func(ctx context.Context, key string) ([]byte, error)
 	WatchLaterDir           string
 	Plugins                 *plugin.Manager
 	PluginIDs               []string

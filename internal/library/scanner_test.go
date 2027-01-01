@@ -11,7 +11,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -334,4 +336,220 @@ func TestScanMediaServerVersionsAndArtwork(t *testing.T) {
 	if err != nil || retired.ItemID != "" || retired.EpisodeID != "" {
 		t.Fatalf("retired version remained attached: %+v, %v", retired, err)
 	}
+}
+
+func TestScanIncrementalPluginCatalog(t *testing.T) {
+	ctx := t.Context()
+	db, err := Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.PutSource(ctx, Source{ID: "plug", Kind: string(vfs.SourcePlugin), Name: "Catalog"}); err != nil {
+		t.Fatal(err)
+	}
+
+	entries := []vfs.Entry{
+		{Path: "a", Name: "Film A", MediaKind: "movie", ETag: "etag-a1", ArtworkURL: "https://img.example/a.jpg",
+			Classification: &vfs.PluginClassification{Provider: "p", Name: "Catalog", Categories: []vfs.PluginLibraryField{{ID: "vod", Label: "VOD"}}}},
+		{Path: "b", Name: "Film B", MediaKind: "movie", ETag: "etag-b1", ArtworkURL: "https://img.example/b.jpg",
+			Classification: &vfs.PluginClassification{Provider: "p", Name: "Catalog", Filters: []vfs.PluginLibraryFilter{{PluginLibraryField: vfs.PluginLibraryField{ID: "site", Label: "Site"}, Values: []string{"Site1"}}}}},
+		{Path: "legacy", Name: "Legacy Film", MediaKind: "movie"},
+	}
+	metaCalls := 0
+	provider, err := vfs.NewPluginSource(vfs.PluginSourceOptions{
+		ID: "plug", Name: "Catalog",
+		HasMetadata: func() bool { return true },
+		List: func(context.Context, string) ([]vfs.Entry, error) {
+			return slices.Clone(entries), nil
+		},
+		Stat: func(_ context.Context, p string) (vfs.Entry, error) {
+			return vfs.Entry{Path: p}, nil
+		},
+		GetMetadata: func(_ context.Context, p string) (vfs.PluginMetadata, error) {
+			metaCalls++
+			return vfs.PluginMetadata{Title: path.Base(p), Year: 2026}, nil
+		},
+		ResolveStream: func(context.Context, string) (vfs.PluginStream, error) {
+			return vfs.PluginStream{URL: "https://media.example/play.m3u8", Direct: true}, nil
+		},
+		AllowsURL: func(string) bool { return true },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s := Scanner{DB: db}
+	first, err := s.Scan(ctx, provider, "", nil)
+	if err != nil || first.Updated != 3 || first.Skipped != 0 || metaCalls != 3 {
+		t.Fatalf("first scan: %+v metaCalls=%d err=%v", first, metaCalls, err)
+	}
+
+	// Rescanning unchanged entries skips those with stable ETags without calling
+	// GetMetadata, while legacy entries without ETag/ModTime still refresh.
+	metaCalls = 0
+	second, err := s.Scan(ctx, provider, "", nil)
+	if err != nil || second.Updated != 1 || second.Skipped != 2 || metaCalls != 1 {
+		t.Fatalf("second scan: %+v metaCalls=%d err=%v", second, metaCalls, err)
+	}
+
+	// Changing ETag on A, changing Classification filter values on B (same ETag),
+	// and adding a new entry C updates exactly the changed/new entries.
+	entries[0].ETag = "etag-a2"
+	entries[1].Classification = &vfs.PluginClassification{Provider: "p", Name: "Catalog",
+		Filters: []vfs.PluginLibraryFilter{{PluginLibraryField: vfs.PluginLibraryField{ID: "site", Label: "Site"}, Values: []string{"Site1", "Site2"}}}}
+	entries = append(entries, vfs.Entry{Path: "c", Name: "Film C", MediaKind: "movie", ETag: "etag-c1"})
+	metaCalls = 0
+	third, err := s.Scan(ctx, provider, "", nil)
+	if err != nil || third.Updated != 4 || third.Skipped != 0 || metaCalls != 4 {
+		t.Fatalf("third scan: %+v metaCalls=%d err=%v", third, metaCalls, err)
+	}
+
+	// A follow-up rescan skips all three tagged entries (A, B, C) and only refreshes legacy.
+	metaCalls = 0
+	fourth, err := s.Scan(ctx, provider, "", nil)
+	if err != nil || fourth.Updated != 1 || fourth.Skipped != 3 || metaCalls != 1 {
+		t.Fatalf("fourth scan: %+v metaCalls=%d err=%v", fourth, metaCalls, err)
+	}
+}
+
+func TestPluginScannerRetriesTransientSectionFailure(t *testing.T) {
+	ctx := t.Context()
+	newDB := func(t *testing.T, id string) *DB {
+		t.Helper()
+		db, err := Open(ctx, ":memory:")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		if err := db.PutSource(ctx, Source{ID: id, Kind: "plugin", Name: "OpenStream", ScanEnabled: true}); err != nil {
+			t.Fatal(err)
+		}
+		return db
+	}
+
+	t.Run("recovers when failed section succeeds after sibling sections", func(t *testing.T) {
+		db := newDB(t, "plugin-retry-ok")
+		var movieCalls int
+		provider, err := vfs.NewPluginSource(vfs.PluginSourceOptions{
+			ID:   "plugin-retry-ok",
+			Name: "OpenStream",
+			List: func(context.Context, string) ([]vfs.Entry, error) { return nil, nil },
+			ListForScan: func(_ context.Context, p string) ([]vfs.Entry, error) {
+				switch p {
+				case "":
+					return []vfs.Entry{
+						{Path: "movies", Name: "电影", IsDir: true},
+						{Path: "series", Name: "剧集", IsDir: true},
+					}, nil
+				case "movies":
+					movieCalls++
+					if movieCalls == 1 {
+						return nil, errors.New("站点暂时无法访问，请稍后重试")
+					}
+					return []vfs.Entry{{Path: "movies/a", Name: "Film A", MediaKind: "movie", ETag: "m1"}}, nil
+				case "series":
+					return []vfs.Entry{{Path: "series/s1", Name: "Show S1", MediaKind: "video", ETag: "s1"}}, nil
+				default:
+					return nil, nil
+				}
+			},
+			Stat: func(_ context.Context, p string) (vfs.Entry, error) { return vfs.Entry{Path: p, Name: p}, nil },
+			ResolveStream: func(context.Context, string) (vfs.PluginStream, error) {
+				return vfs.PluginStream{URL: "https://media.example/play.m3u8", Direct: true}, nil
+			},
+			AllowsURL: func(string) bool { return true },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := Scanner{DB: db}
+		res, err := s.Scan(ctx, provider, "", nil)
+		if err != nil {
+			t.Fatalf("expected transient section failure to recover, got err=%v", err)
+		}
+		if movieCalls != 2 || res.Updated != 2 {
+			t.Fatalf("movieCalls=%d res=%+v", movieCalls, res)
+		}
+	})
+
+	t.Run("reports display section label when section still fails on retry", func(t *testing.T) {
+		db := newDB(t, "plugin-retry-fail")
+		var movieCalls int
+		cause := errors.New("站点暂时无法访问，请稍后重试")
+		provider, err := vfs.NewPluginSource(vfs.PluginSourceOptions{
+			ID:   "plugin-retry-fail",
+			Name: "OpenStream",
+			List: func(context.Context, string) ([]vfs.Entry, error) { return nil, nil },
+			ListForScan: func(_ context.Context, p string) ([]vfs.Entry, error) {
+				switch p {
+				case "":
+					return []vfs.Entry{
+						{Path: "movies", Name: "电影", IsDir: true},
+						{Path: "series", Name: "剧集", IsDir: true},
+					}, nil
+				case "movies":
+					movieCalls++
+					return nil, cause
+				case "series":
+					return []vfs.Entry{{Path: "series/s1", Name: "Show S1", MediaKind: "video", ETag: "s1"}}, nil
+				default:
+					return nil, nil
+				}
+			},
+			Stat: func(_ context.Context, p string) (vfs.Entry, error) { return vfs.Entry{Path: p, Name: p}, nil },
+			ResolveStream: func(context.Context, string) (vfs.PluginStream, error) {
+				return vfs.PluginStream{URL: "https://media.example/play.m3u8", Direct: true}, nil
+			},
+			AllowsURL: func(string) bool { return true },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := Scanner{DB: db}
+		res, err := s.Scan(ctx, provider, "", nil)
+		if !errors.Is(err, cause) || err.Error() != "电影: 站点暂时无法访问，请稍后重试" {
+			t.Fatalf("unexpected scan error: %v", err)
+		}
+		if movieCalls != 2 || res.Updated != 1 {
+			t.Fatalf("movieCalls=%d res=%+v", movieCalls, res)
+		}
+	})
+
+	t.Run("does not retry when all sections fail offline", func(t *testing.T) {
+		db := newDB(t, "plugin-offline")
+		calls := map[string]int{}
+		cause := errors.New("站点暂时无法访问，请稍后重试")
+		provider, err := vfs.NewPluginSource(vfs.PluginSourceOptions{
+			ID:   "plugin-offline",
+			Name: "OpenStream",
+			List: func(context.Context, string) ([]vfs.Entry, error) { return nil, nil },
+			ListForScan: func(_ context.Context, p string) ([]vfs.Entry, error) {
+				if p == "" {
+					return []vfs.Entry{
+						{Path: "movies", Name: "电影", IsDir: true},
+						{Path: "series", Name: "剧集", IsDir: true},
+					}, nil
+				}
+				calls[p]++
+				return nil, cause
+			},
+			Stat: func(_ context.Context, p string) (vfs.Entry, error) { return vfs.Entry{Path: p, Name: p}, nil },
+			ResolveStream: func(context.Context, string) (vfs.PluginStream, error) {
+				return vfs.PluginStream{URL: "https://media.example/play.m3u8", Direct: true}, nil
+			},
+			AllowsURL: func(string) bool { return true },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := Scanner{DB: db}
+		_, err = s.Scan(ctx, provider, "", nil)
+		if !errors.Is(err, cause) || err.Error() != "电影: 站点暂时无法访问，请稍后重试" {
+			t.Fatalf("unexpected offline scan error: %v", err)
+		}
+		if calls["movies"] != 1 || calls["series"] != 1 {
+			t.Fatalf("expected no retries when offline, calls=%v", calls)
+		}
+	})
 }

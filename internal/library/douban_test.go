@@ -13,11 +13,11 @@ import (
 
 func TestDoubanSearchDetailAndLookup(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("apiKey") == "" {
-			http.Error(w, "missing apiKey", http.StatusUnauthorized)
+		if r.URL.Query().Get("apiKey") != "" {
+			http.Error(w, "unexpected default apiKey", http.StatusBadRequest)
 			return
 		}
-		if !strings.Contains(r.Header.Get("Referer"), "servicewechat.com") {
+		if !strings.Contains(r.Header.Get("Referer"), "m.douban.com") {
 			http.Error(w, "missing referer", http.StatusForbidden)
 			return
 		}
@@ -29,10 +29,17 @@ func TestDoubanSearchDetailAndLookup(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"items": []map[string]any{
 						{
-							"target_type": "book",
-							"target":      map[string]any{"id": "9999", "title": "肖申克的救赎(原著)"},
+							"layout":      "doulist_cards",
+							"target_type": "doulist_cards",
+							"target":      map[string]any{"doulists": []map[string]any{{"id": "movie_top250", "title": "Top250"}}},
 						},
 						{
+							"layout":      "subject",
+							"target_type": "book",
+							"target":      map[string]any{"id": "9999", "title": "肖申克的救赎(原著)", "year": 1982},
+						},
+						{
+							"layout":      "subject",
 							"target_type": "movie",
 							"target": map[string]any{
 								"id":             "1292052",
@@ -110,6 +117,49 @@ func TestDoubanSearchDetailAndLookup(t *testing.T) {
 	}
 	if len(detail.Directors) != 1 || len(detail.CastMembers) != 2 {
 		t.Fatalf("unexpected credits: directors=%v cast=%+v", detail.Directors, detail.CastMembers)
+	}
+}
+
+func TestDoubanSearchParsesRexxarSubjectsWrapperAndExplicitAPIKey(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("apiKey") != "mirror-key" {
+			http.Error(w, "missing custom apiKey", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"subjects": map[string]any{
+				"items": []map[string]any{
+					{
+						"layout":      "subject",
+						"target_type": "tv",
+						"target": map[string]any{
+							"id":    "35118256",
+							"title": "赛博朋克：边缘行者 第一季",
+							"year":  "2022",
+						},
+					},
+				},
+			},
+		})
+	}))
+	defer server.Close()
+
+	douban, err := NewDouban(DoubanOptions{
+		BaseURL:     server.URL,
+		APIKey:      "mirror-key",
+		Client:      server.Client(),
+		MinInterval: time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewDouban: %v", err)
+	}
+	candidates, err := douban.Search(context.Background(), ScrapeQuery{Kind: "series", Title: "赛博朋克：边缘行者", Year: 2022})
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if len(candidates) != 1 || candidates[0].ExternalID != "35118256" || candidates[0].Year != 2022 {
+		t.Fatalf("unexpected candidates: %+v", candidates)
 	}
 }
 

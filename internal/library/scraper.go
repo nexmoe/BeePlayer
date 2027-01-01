@@ -89,9 +89,10 @@ type ScrapeEpisode struct {
 }
 
 type ScrapeSeason struct {
-	Detail   ScrapeDetail
-	AirDate  string
-	Episodes []ScrapeEpisode
+	Detail          ScrapeDetail
+	AirDate         string
+	Episodes        []ScrapeEpisode
+	StillsByAirDate map[string]string
 }
 
 type ScraperProvider interface {
@@ -470,7 +471,8 @@ func (q *ScrapeQueue) scrape(ctx context.Context, item MediaItem) error {
 			continue
 		}
 		if external == "" {
-			searchTitles := []string{item.Title}
+			searchTitles := []string{scrapeTitle(item)}
+			var localizedID string
 			addSearchTitle := func(t string) {
 				t = strings.TrimSpace(t)
 				if t == "" {
@@ -497,8 +499,20 @@ func (q *ScrapeQueue) scrape(ctx context.Context, item MediaItem) error {
 				markSearched(searched, p.ID(), st)
 				candidates, err := p.Search(ctx, query)
 				if err != nil {
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
 					providerErr = errors.Join(providerErr, fmt.Errorf("%s search: %w", p.ID(), err))
 					break
+				}
+				// Some catalogs return only a translated title in search.
+				// Inspect at most one same-year detail; a year alone is never a match.
+				if localizedID == "" && len(candidates) > 0 && item.Year > 0 && item.Kind == "movie" {
+					top := candidates[0]
+					if top.Year == item.Year && top.OriginalTitle == "" && hasCJK(top.Title) != hasCJK(st) &&
+						DecodeMediaMetadata(item.MetadataJSON).PluginLibrary != nil {
+						localizedID = top.ExternalID
+					}
 				}
 				candID, candScore := bestCandidate(candidates, searchTitles, item.Year)
 				if candScore > score || (candScore == score && candScore > 0 && (external == "" || candID < external)) {
@@ -509,11 +523,23 @@ func (q *ScrapeQueue) scrape(ctx context.Context, item MediaItem) error {
 				}
 			}
 			if score < 70 {
+				if localizedID != "" {
+					match, err := q.detail(ctx, p, item.Kind, localizedID, 0)
+					if err != nil {
+						providerErr = errors.Join(providerErr, err)
+					} else if match.detail.Year == item.Year && samePluginMovieTitle(match.detail.OriginalTitle, searchTitles) {
+						match.score = 115
+						matches = append(matches, match)
+					}
+				}
 				continue
 			}
 		}
 		match, err := q.detail(ctx, p, item.Kind, external, score)
 		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			providerErr = errors.Join(providerErr, fmt.Errorf("%s detail: %w", p.ID(), err))
 			continue
 		}
@@ -523,7 +549,7 @@ func (q *ScrapeQueue) scrape(ctx context.Context, item MediaItem) error {
 		if providerErr != nil || !supported {
 			return providerErr
 		}
-		_, err := q.db.db.Execute(ctx, `UPDATE media_items SET scrape_pending=0
+		_, err := q.db.db.ExecuteTables(ctx, CatalogItems, `UPDATE media_items SET scrape_pending=0
 			WHERE id=? AND updated_at=? AND scrape_locked=0`, item.ID, timeValue(item.UpdatedAt))
 		return err
 	}
@@ -535,7 +561,7 @@ func (q *ScrapeQueue) scrape(ctx context.Context, item MediaItem) error {
 	slices.SortStableFunc(matches, func(a, b scrapeMatch) int {
 		return cmp.Or(cmp.Compare(b.score, a.score), cmp.Compare(ranks[a.provider.ID()], ranks[b.provider.ID()]))
 	})
-	return errors.Join(q.save(ctx, item, matches, false, false, providerErr != nil), providerErr)
+	return errors.Join(q.save(ctx, item, matches, false, false), providerErr)
 }
 
 func markSearched(searched map[string]map[string]bool, providerID, title string) {
@@ -782,11 +808,11 @@ func (q *ScrapeQueue) Rematch(ctx context.Context, itemID, providerID, externalI
 		all := make([]scrapeMatch, 0, 1+len(extra))
 		all = append(all, match)
 		all = append(all, extra...)
-		return q.save(ctx, item, all, true, lock, false)
+		return q.save(ctx, item, all, true, lock)
 	})
 }
 
-func (q *ScrapeQueue) save(ctx context.Context, before MediaItem, matches []scrapeMatch, manual, lock, retry bool) error {
+func (q *ScrapeQueue) save(ctx context.Context, before MediaItem, matches []scrapeMatch, manual, lock bool) error {
 	ids := decodeExternalIDs(before.ExternalIDsJSON)
 	if manual {
 		clear(ids)
@@ -869,6 +895,7 @@ func (q *ScrapeQueue) save(ctx context.Context, before MediaItem, matches []scra
 			var curSeasonErr error
 			gotSeason := false
 			sm := SeasonMetadata{Number: season}
+			var datedStills map[string]string
 			seasonIDs := make(map[string]string)
 			for _, match := range matches {
 				if err := q.wait(ctx, match.provider.ID()); err != nil {
@@ -883,6 +910,9 @@ func (q *ScrapeQueue) save(ctx context.Context, before MediaItem, matches []scra
 				if sdp, ok := match.provider.(SeasonDetailProvider); ok {
 					var sc ScrapeSeason
 					sc, err = sdp.GetSeasonDetail(ctx, SeasonRequest{match.request, season})
+					if err == nil && len(sc.StillsByAirDate) != 0 {
+						datedStills = sc.StillsByAirDate
+					}
 					rows, seasonMeta, seasonAirDt = sc.Episodes, sc.Detail, strings.TrimSpace(sc.AirDate)
 				} else {
 					rows, err = match.provider.GetSeason(ctx, SeasonRequest{match.request, season})
@@ -908,6 +938,37 @@ func (q *ScrapeQueue) save(ctx context.Context, before MediaItem, matches []scra
 						current.RuntimeSec = row.RuntimeSec
 					}
 					details[key] = current
+				}
+			}
+			// Only align after all providers have contributed air dates. Never
+			// extrapolate by position across specials or split episodes.
+			if len(datedStills) > 0 {
+				byDate := make(map[string]episodeKey)
+				for _, ep := range indexed {
+					if ep.SeasonNum != season {
+						continue
+					}
+					key := episodeKey{season, ep.EpisodeNum}
+					date := firstText(ep.AirDate, details[key].AirDate)
+					if manual {
+						date = firstText(details[key].AirDate, ep.AirDate)
+					}
+					if datedStills[date] == "" {
+						continue
+					}
+					if _, exists := byDate[date]; exists {
+						byDate[date] = episodeKey{}
+					} else {
+						byDate[date] = key
+					}
+				}
+				for date, key := range byDate {
+					if key.number == 0 {
+						continue
+					}
+					row := details[key]
+					row.StillURL = firstText(row.StillURL, datedStills[date])
+					details[key] = row
 				}
 			}
 			// Derive fallback air date / year / runtime from this season's episodes.
@@ -946,13 +1007,13 @@ func (q *ScrapeQueue) save(ctx context.Context, before MediaItem, matches []scra
 			}
 		}
 	}
-	err = q.db.db.TransactionFunc(ctx, func(tx *sqlite.Tx) error {
+	err = q.db.db.TransactionFuncTablesDynamic(ctx, func(tx *sqlite.Tx) (CatalogMask, error) {
 		item, err := txGet(tx, items, "WHERE id=?", before.ID)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		if !manual && (item.ScrapeLocked || !item.UpdatedAt.Equal(before.UpdatedAt)) {
-			return nil
+			return 0, nil
 		}
 		choose := func(old, incoming string) string {
 			if manual {
@@ -970,6 +1031,9 @@ func (q *ScrapeQueue) save(ctx context.Context, before MediaItem, matches []scra
 			}
 		}
 		item.OriginalTitle = choose(item.OriginalTitle, merged.OriginalTitle)
+		if item.Overview == item.Title && merged.Overview != "" && DecodeMediaMetadata(item.MetadataJSON).PluginLibrary != nil {
+			item.Overview = ""
+		}
 		item.Overview = choose(item.Overview, merged.Overview)
 		item.Creator = choose(item.Creator, merged.Creator)
 		item.Platform = choose(item.Platform, merged.Platform)
@@ -1001,6 +1065,11 @@ func (q *ScrapeQueue) save(ctx context.Context, before MediaItem, matches []scra
 			item.Rating = merged.Rating
 		}
 		meta := DecodeMediaMetadata(item.MetadataJSON)
+		// A manual match may rename the film. Keep the original catalog
+		// identity so its other language and quality versions remain selectable.
+		if manual && item.Kind == "movie" && meta.PluginLibrary != nil && meta.PluginTitle == "" {
+			meta.PluginTitle, meta.PluginYear = before.Title, before.Year
+		}
 		chooseSlice := func(old, incoming []string) []string {
 			if manual {
 				if len(incoming) > 0 {
@@ -1043,43 +1112,57 @@ func (q *ScrapeQueue) save(ctx context.Context, before MediaItem, matches []scra
 		}
 		item.MetadataJSON = EncodeMediaMetadata(meta)
 		item.ExternalIDsJSON, item.ScrapeLocked, item.UpdatedAt = string(raw), lock, time.Now()
-		item.scrapePending = retry || seasonErr != nil
+		item.scrapePending = seasonErr != nil
 		if _, err := tx.Execute(items.upsert(), items.values(item)...); err != nil {
-			return err
+			return 0, err
 		}
-		preferCJK := isCJKLanguage(q.language())
-		chooseEpisodeText := func(old, incoming string) string {
-			if manual {
-				return firstText(incoming, old)
+		touched := CatalogItems
+		if len(details) > 0 {
+			preferCJK := isCJKLanguage(q.language())
+			chooseEpisodeText := func(old, incoming string) string {
+				if manual {
+					return firstText(incoming, old)
+				}
+				if strings.TrimSpace(old) == "" {
+					return strings.TrimSpace(incoming)
+				}
+				if preferCJK && strings.TrimSpace(incoming) != "" && hasCJK(incoming) && !hasCJK(old) {
+					return strings.TrimSpace(incoming)
+				}
+				return old
 			}
-			if strings.TrimSpace(old) == "" {
-				return strings.TrimSpace(incoming)
-			}
-			if preferCJK && strings.TrimSpace(incoming) != "" && hasCJK(incoming) && !hasCJK(old) {
-				return strings.TrimSpace(incoming)
-			}
-			return old
-		}
-		for key, data := range details {
-			ep, err := txGet(tx, episodes, "WHERE series_id=? AND season_num=? AND episode_num=?", item.ID, key.season, key.number)
-			if errors.Is(err, fs.ErrNotExist) {
-				continue
-			}
+			existingEps, err := txList(tx, episodes, "WHERE series_id=?", item.ID)
 			if err != nil {
-				return err
+				return 0, err
 			}
-			ep.Title = chooseEpisodeText(ep.Title, data.Title)
-			ep.Overview = chooseEpisodeText(ep.Overview, data.Overview)
-			ep.StillKey = chooseArtwork(ep.StillKey, data.StillURL)
-			ep.AirDate = choose(ep.AirDate, data.AirDate)
-			if data.RuntimeSec > 0 && (manual || ep.RuntimeSec == 0) {
-				ep.RuntimeSec = data.RuntimeSec
+			byKey := make(map[episodeKey]Episode, len(existingEps))
+			for _, ep := range existingEps {
+				byKey[episodeKey{ep.SeasonNum, ep.EpisodeNum}] = ep
 			}
-			if _, err := tx.Execute(episodes.upsert(), episodes.values(ep)...); err != nil {
-				return err
+			const updateEpisodeMetaSQL = "UPDATE episodes SET title=?,overview=?,still_key=?,runtime_sec=?,air_date=? WHERE id=?"
+			for key, data := range details {
+				ep, ok := byKey[key]
+				if !ok {
+					continue
+				}
+				previous := ep
+				ep.Title = chooseEpisodeText(ep.Title, data.Title)
+				ep.Overview = chooseEpisodeText(ep.Overview, data.Overview)
+				ep.StillKey = chooseArtwork(ep.StillKey, data.StillURL)
+				ep.AirDate = choose(ep.AirDate, data.AirDate)
+				if data.RuntimeSec > 0 && (manual || ep.RuntimeSec == 0) {
+					ep.RuntimeSec = data.RuntimeSec
+				}
+				if ep == previous {
+					continue
+				}
+				if _, err := tx.Execute(updateEpisodeMetaSQL, ep.Title, ep.Overview, ep.StillKey, ep.RuntimeSec, ep.AirDate, ep.ID); err != nil {
+					return 0, err
+				}
+				touched |= CatalogEpisodes
 			}
 		}
-		return nil
+		return touched, nil
 	})
 	return errors.Join(err, seasonErr)
 }

@@ -9,6 +9,7 @@ import (
 	"image/jpeg"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/egoist/mygo/plugins/sqlite"
@@ -145,6 +146,38 @@ func BenchmarkArtworkCacheResize(b *testing.B) {
 		if _, err := resizeArtworkTo(poster, 480, 84); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+func BenchmarkArtworkResize_NativeVsGo(b *testing.B) {
+	for _, size := range []image.Point{{X: 1600, Y: 2400}, {X: 3840, Y: 2160}} {
+		poster := benchmarkPoster(b, size.X, size.Y)
+		name := fmt.Sprintf("%dx%d/", size.X, size.Y)
+		if runtime.GOOS == "darwin" {
+			b.Run(name+"ImageIO", func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					if _, err := artworkDimensions(poster); err != nil {
+						b.Fatal(err)
+					}
+					if _, ok := resizeArtworkNative(poster, 480, 84); !ok {
+						b.Fatal("ImageIO failed to resize JPEG")
+					}
+				}
+			})
+		}
+		b.Run(name+"Go", func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				cfg, err := artworkDimensions(poster)
+				if err != nil {
+					b.Fatal(err)
+				}
+				if _, err := resizeArtworkGo(poster, cfg, 480, 84); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }
 

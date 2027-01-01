@@ -86,23 +86,13 @@ func (c *Core) handlePlaybackEnd(e mpv.Event, offline bool) {
 		case config.PlaybackErrorIgnore:
 			_ = c.MPV.Command("stop", "keep-playlist")
 		default:
+			failure := c.capturePlaybackFailure(e.PlaylistEntryID)
 			_ = c.MPV.Command("stop", "keep-playlist")
-			name := mediaFilename(c.Info.Snapshot().CurrentURL)
-			if pos, err := c.MPV.GetInt("playlist-pos"); err == nil && pos >= 0 {
-				if path, err := c.MPV.GetString(fmt.Sprintf("playlist/%d/filename", pos)); err == nil {
-					if title := c.trackedTitle(path); title != "" {
-						name = title
-					} else {
-						name = mediaFilename(path)
-					}
+			c.Info.Update(func(s *Snapshot) {
+				if s.State == model.StateIdle {
+					s.PlaybackFailure = &failure
 				}
-			}
-			message := "Playback failed"
-			if name != "" {
-				message += " — " + name
-			}
-			// The failed video may never have produced a surface for mpv OSD.
-			c.Info.EmitOSD(model.OSDMessage{Type: model.OSDCustom, Text: message})
+			})
 		}
 	case endFileEOF:
 		if !offline && cfg.Bool(config.KeyTrashFileOnFinish) && e.PlaylistEntryID != 0 && e.PlaylistEntryID == media.entryID {
@@ -123,6 +113,52 @@ func (c *Core) handlePlaybackEnd(e mpv.Event, offline bool) {
 			c.requestPlaybackClose()
 		}
 	}
+}
+
+// PlaybackFailure remains visible while the failed item is idle.
+type PlaybackFailure struct {
+	Title   string
+	Network bool
+	entryID int64
+}
+
+func (f *PlaybackFailure) CanRetry() bool {
+	return f != nil && f.entryID != 0
+}
+
+func (c *Core) capturePlaybackFailure(id int64) PlaybackFailure {
+	snap := c.Info.Snapshot()
+	failure := PlaybackFailure{Title: snap.Title, Network: snap.IsNetworkResource}
+	node, _ := c.MPV.GetNode("playlist")
+	if _, filename, ok := mpv.FindPlaylistEntry(node, id); ok {
+		failure.entryID = id
+		if title := c.trackedTitle(filename); title != "" {
+			failure.Title = title
+		} else if name := mediaFilename(filename); name != "" {
+			failure.Title = name
+		}
+	}
+	return failure
+}
+
+// RetryPlaybackFailure plays the same playlist entry, even if it moved since
+// failing. Tracked episodes resolve through the normal on_load hook again.
+func (c *Core) RetryPlaybackFailure(failure *PlaybackFailure) error {
+	c.behavior.openMu.Lock()
+	defer c.behavior.openMu.Unlock()
+	snap := c.Info.Snapshot()
+	if !failure.CanRetry() || snap.PlaybackFailure != failure || snap.State != model.StateIdle || c.MPV == nil {
+		return os.ErrNotExist
+	}
+	node, err := c.MPV.GetNode("playlist")
+	if err != nil {
+		return err
+	}
+	index, _, ok := mpv.FindPlaylistEntry(node, failure.entryID)
+	if !ok {
+		return os.ErrNotExist
+	}
+	return c.MPV.Command("playlist-play-index", stringInt(index))
 }
 
 func (c *Core) hasNextPlaylistItem() bool {

@@ -197,10 +197,7 @@ func (c *Controller) loop(done chan struct{}) {
 			}
 		}
 		if cb != nil {
-			c.dispatchMu.Lock()
-			c.dispatchQueue = append(c.dispatchQueue, queuedEvent{cb, e})
-			c.dispatchCond.Signal()
-			c.dispatchMu.Unlock()
+			c.enqueueEvent(cb, e)
 		}
 		if e.Type == EventShutdown {
 			return
@@ -208,8 +205,18 @@ func (c *Controller) loop(done chan struct{}) {
 	}
 }
 
+func (c *Controller) enqueueEvent(cb func(Event), e Event) {
+	c.dispatchMu.Lock()
+	c.dispatchQueue = append(c.dispatchQueue, queuedEvent{cb, e})
+	if len(c.dispatchQueue) == 1 {
+		c.dispatchCond.Signal()
+	}
+	c.dispatchMu.Unlock()
+}
+
 // dispatchEvents preserves event order without blocking libmpv's event reader.
 func (c *Controller) dispatchEvents() {
+	var batch []queuedEvent
 	for {
 		c.dispatchMu.Lock()
 		for len(c.dispatchQueue) == 0 && !c.dispatchStopped {
@@ -219,11 +226,17 @@ func (c *Controller) dispatchEvents() {
 			c.dispatchMu.Unlock()
 			return
 		}
-		v := c.dispatchQueue[0]
-		c.dispatchQueue[0] = queuedEvent{}
-		c.dispatchQueue = c.dispatchQueue[1:]
+		batch, c.dispatchQueue = c.dispatchQueue, batch[:0]
 		c.dispatchMu.Unlock()
-		v.cb(v.event)
+		for i := range batch {
+			v := batch[i]
+			batch[i] = queuedEvent{} // Release payloads even if a later callback blocks.
+			v.cb(v.event)
+		}
+		// Avoid holding an exceptional backlog for the rest of playback.
+		if cap(batch) > 4096 {
+			batch = nil
+		}
 	}
 }
 func (c *Controller) active() error {

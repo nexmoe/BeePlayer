@@ -21,6 +21,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -42,7 +43,8 @@ var (
 )
 
 // Controller decodes local media. Its zero value discovers the tools on demand.
-// Media operations use FFmpeg's CLI so no libav structure layout crosses the Go ABI.
+// Local headers and supported posters use in-process readers. Other operations
+// use the CLI, so no libav structure layout crosses the Go ABI.
 type Controller struct {
 	// FFmpeg and FFprobe optionally override executable discovery.
 	FFmpeg, FFprobe string
@@ -64,7 +66,12 @@ func (tags probeTags) get(key string) string {
 	return ""
 }
 
+type streamSideData struct {
+	DoviProfile int `json:"dv_profile"`
+}
+
 type stream struct {
+	rotation      int
 	Index         int
 	Codec         string `json:"codec_name"`
 	Type          string `json:"codec_type"`
@@ -72,13 +79,11 @@ type stream struct {
 	AverageFPS    string `json:"avg_frame_rate"`
 	BaseFPS       string `json:"r_frame_rate"`
 	Duration      string
-	Start         string `json:"start_time"`
-	ColorTransfer string `json:"color_transfer"`
-	SideData      []struct {
-		DoviProfile int `json:"dv_profile"`
-	} `json:"side_data_list"`
-	Tags        probeTags
-	Disposition struct {
+	Start         string           `json:"start_time"`
+	ColorTransfer string           `json:"color_transfer"`
+	SideData      []streamSideData `json:"side_data_list"`
+	Tags          probeTags
+	Disposition   struct {
 		Default  int
 		Attached int `json:"attached_pic"`
 		Timed    int `json:"timed_thumbnails"`
@@ -100,6 +105,8 @@ func (s *stream) needsSDRConversion() bool {
 	return false
 }
 
+var vulkanDeviceArgs = []string{"-init_hw_device", "vulkan=bee", "-filter_hw_device", "bee"}
+
 // thumbnailColorFilter chooses an SDR conversion only for tagged HDR video.
 // The libplacebo filter operates on Vulkan frames and therefore needs a
 // device and an explicit upload/download around it.
@@ -108,7 +115,7 @@ func thumbnailColorFilter(video *stream, filters map[string]bool, vulkan bool) (
 		return "", nil, nil
 	}
 	if filters["libplacebo"] && vulkan {
-		return "format=yuv420p10le,hwupload,libplacebo=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv:format=yuv420p,hwdownload,format=yuv420p,", []string{"-init_hw_device", "vulkan=bee", "-filter_hw_device", "bee"}, nil
+		return "format=yuv420p10le,hwupload,libplacebo=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv:format=yuv420p,hwdownload,format=yuv420p,", vulkanDeviceArgs, nil
 	}
 	if filters["zscale"] && filters["tonemap"] {
 		// This fallback maps conventional PQ/HLG to SDR. Unlike libplacebo,
@@ -117,8 +124,10 @@ func thumbnailColorFilter(video *stream, filters map[string]bool, vulkan bool) (
 		// preview when the preferred filter or a Vulkan device is unavailable.
 		return "zscale=t=linear:npl=100,format=gbrpf32le,tonemap=tonemap=mobius:desat=0,zscale=p=bt709:t=bt709:m=bt709:r=tv,format=yuv420p,", nil, nil
 	}
-	return "", nil, errors.New("HDR thumbnail conversion requires FFmpeg libplacebo with Vulkan or zscale and tonemap filters")
+	return "", nil, errHDRThumbnailUnsupported
 }
+
+var errHDRThumbnailUnsupported = errors.New("HDR thumbnail conversion requires FFmpeg libplacebo with Vulkan or zscale and tonemap filters")
 
 // Each path holds only its latest probe. Closing ready publishes the immutable
 // capabilities to concurrent callers without tying their lifetimes together.
@@ -158,7 +167,7 @@ func (c *Controller) thumbnailColorOptions(ctx context.Context, bin string, vide
 	for {
 		if cached, ok := colorProbes.Load(bin); ok {
 			probe := cached.(*colorProbe)
-			if !os.SameFile(info, probe.info) || info.Size() != probe.info.Size() || !info.ModTime().Equal(probe.info.ModTime()) || info.Mode() != probe.info.Mode() {
+			if !sameRevision(info, probe.info) || info.Mode() != probe.info.Mode() {
 				colorProbes.CompareAndDelete(bin, probe)
 				continue
 			}
@@ -227,6 +236,15 @@ type probeResult struct {
 		Start          string `json:"start_time"`
 		Tags           probeTags
 	}
+}
+
+func (c *Controller) localProbe(ctx context.Context, path string) (probeResult, error) {
+	if c.FFprobe == "" && filepath.IsAbs(path) {
+		if p, _, err := probeNative(ctx, path, false); !errors.Is(err, errNativeFallback) {
+			return p, err
+		}
+	}
+	return c.probe(ctx, path)
 }
 
 func (c *Controller) probe(ctx context.Context, path string) (probeResult, error) {
@@ -347,7 +365,7 @@ func (c *Controller) ProbeMediaMetadata(ctx context.Context, filePath string) (*
 	if err != nil {
 		return nil, err
 	}
-	p, err := c.probe(ctx, path)
+	p, err := c.localProbe(ctx, path)
 	if err != nil {
 		return nil, err
 	}
@@ -390,7 +408,7 @@ func (c *Controller) ProbeVideoInfo(ctx context.Context, filePath string) (*mode
 	if err != nil {
 		return nil, err
 	}
-	p, err := c.probe(ctx, path)
+	p, err := c.localProbe(ctx, path)
 	if err != nil {
 		return nil, err
 	}
@@ -438,6 +456,18 @@ func (c *Controller) ReadArtwork(ctx context.Context, filePath string) ([]byte, 
 	path, err := localPath(filePath)
 	if err != nil {
 		return nil, "", err
+	}
+	if c.FFprobe == "" && c.FFmpeg == "" {
+		_, data, err := probeNative(ctx, path, true)
+		if err == nil {
+			if len(data) == 0 {
+				return nil, "", ErrNoArtwork
+			}
+			return data, artworkMIME(data), nil
+		}
+		if !errors.Is(err, errNativeFallback) {
+			return nil, "", err
+		}
 	}
 	p, err := c.probe(ctx, path)
 	if err != nil {
@@ -538,7 +568,7 @@ func (c *Controller) StreamThumbnails(ctx context.Context, filePath string, widt
 	if err != nil {
 		return batch, err
 	}
-	p, err := c.probe(ctx, path)
+	p, err := c.localProbe(ctx, path)
 	if err != nil {
 		return batch, err
 	}
@@ -569,17 +599,25 @@ func (c *Controller) StreamThumbnails(ctx context.Context, filePath string, widt
 	maxHeight := min(width, (64<<20)/width)
 	widthLimit := fmt.Sprintf("min(iw,%d)", width)
 	heightLimit := fmt.Sprintf("min(ih,%d)", maxHeight)
-	filter := fmt.Sprintf("select=isnan(prev_selected_t)+gte(t-prev_selected_t\\,%s),showinfo,"+colorFilter+
-		"scale=w='max(1,trunc(min(%s,%s*dar)/2)*2)':h='max(1,trunc(min(%s,%s/dar)/2)*2)':flags=lanczos,setsar=1",
-		strconv.FormatFloat(interval, 'f', 9, 64), widthLimit, heightLimit, heightLimit, widthLimit)
+	// Keep cache-only exports at their original Lanczos 4:4:4 quality.
+	// Live scrubbing favors lower latency and smaller JPEGs.
+	scale, format := "lanczos", "yuvj444p"
+	if onProgress != nil {
+		scale, format = "fast_bilinear", "yuvj420p"
+	}
+	filter := fmt.Sprintf("select=isnan(prev_selected_t)+gte(t-prev_selected_t\\,%s),showinfo=checksum=0,"+colorFilter+
+		"scale=w='max(1,trunc(min(%s,%s*dar)/2)*2)':h='max(1,trunc(min(%s,%s/dar)/2)*2)':flags=%s,setsar=1",
+		strconv.FormatFloat(interval, 'f', 9, 64), widthLimit, heightLimit, heightLimit, widthLimit, scale)
 	const boundary = "beeplayer-thumbnail"
 	args := []string{"-hide_banner", "-loglevel", "info", "-nostdin", "-skip_frame", "nokey", "-threads", "2", "-filter_threads", "1"}
 	args = append(args, colorArgs...)
 	args = append(args, thumbnailInputOptions(path)...)
 	args = append(args, "-i", path, "-map", fmt.Sprintf("0:%d", video.Index), "-vf", filter, "-fps_mode", "passthrough",
 		"-frames:v", strconv.Itoa(count), "-c:v", "mjpeg", "-q:v", "2", "-qmin", "2", "-qmax", "3",
-		"-pix_fmt", "yuvj444p", "-threads:v", "1", "-f", "mpjpeg", "-boundary_tag", boundary, "pipe:1")
-	cmd := lowPriorityCommand(ctx, bin, args...)
+		"-pix_fmt", format, "-threads:v", "1", "-f", "mpjpeg", "-boundary_tag", boundary, "pipe:1")
+	streamCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	cmd := lowPriorityCommand(streamCtx, bin, args...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return batch, err
@@ -592,86 +630,56 @@ func (c *Controller) StreamThumbnails(ctx context.Context, filePath string, widt
 	if err = cmd.Start(); err != nil {
 		return batch, err
 	}
+	var workers sync.WaitGroup
+	wait := sync.OnceValue(func() error {
+		workers.Wait() // finish both pipes before Wait closes them
+		return cmd.Wait()
+	})
+	// A caller's progress callback can also unwind the stack.
+	defer func() {
+		stop()
+		_ = wait()
+	}()
 	// showinfo emits the source timestamp before each corresponding JPEG. A
 	// bounded channel keeps the pipe drained even when decoding is cancelled.
 	timestamps := make(chan float64, count+1)
 	var logText strings.Builder
-	logDone := make(chan struct{})
-	go func() {
-		defer close(logDone)
+	workers.Go(func() {
 		scanner := bufio.NewScanner(stderr)
 		scanner.Buffer(make([]byte, 4096), 1<<20)
 		sent := 0
 		for scanner.Scan() {
-			line := scanner.Text()
+			line := scanner.Bytes()
 			if logText.Len() < 1<<20 {
-				logText.WriteString(line)
+				logText.Write(line)
 				logText.WriteByte('\n')
 			}
-			if strings.Contains(line, "showinfo") {
-				if _, rest, ok := strings.Cut(line, "pts_time:"); ok {
-					if fields := strings.Fields(rest); len(fields) > 0 {
-						if t, e := strconv.ParseFloat(fields[0], 64); e == nil && !math.IsNaN(t) && !math.IsInf(t, 0) && sent < count {
-							timestamps <- max(0, t)
-							sent++
-						}
+			if sent >= count || !bytes.Contains(line, []byte("showinfo")) {
+				continue
+			}
+			if _, rest, ok := bytes.Cut(line, []byte("pts_time:")); ok {
+				for field := range bytes.FieldsSeq(rest) {
+					if t, e := strconv.ParseFloat(string(field), 64); e == nil && !math.IsNaN(t) && !math.IsInf(t, 0) {
+						timestamps <- max(0, t)
+						sent++
 					}
+					break
 				}
 			}
 		}
 		close(timestamps)
 		// A pathological log line must not leave the child blocked on stderr.
 		_, _ = io.Copy(io.Discard, stderr)
-	}()
+	})
 	reader := multipart.NewReader(stdout, boundary)
-	lastProgress := 0.0
-	for len(batch.frames) < count {
-		part, readErr := reader.NextRawPart()
-		if errors.Is(readErr, io.EOF) {
-			break
-		} else if readErr != nil {
-			err = fmt.Errorf("read thumbnail header: %w", readErr)
-			break
-		}
-		n, sizeErr := strconv.Atoi(part.Header.Get("Content-Length"))
-		if sizeErr != nil || n <= 0 || n > 64<<20 || part.Header.Get("Content-Type") != "image/jpeg" {
-			err = errors.New("invalid thumbnail JPEG header")
-			break
-		}
-		data := make([]byte, n)
-		if _, readErr := io.ReadFull(part, data); readErr != nil {
-			err = fmt.Errorf("read thumbnail JPEG: %w", readErr)
-			break
-		}
-		timestamp, ok := <-timestamps
-		if !ok {
-			err = errors.New("ffmpeg omitted thumbnail timestamp")
-			break
-		}
-		frame := thumbnailFrame{timestamp: timestamp, data: data}
-		batch.frames = append(batch.frames, frame)
-		if onProgress != nil {
-			thumb, decodeErr := frame.decode(ctx, width)
-			if decodeErr != nil {
-				err = fmt.Errorf("decode thumbnail: %w", decodeErr)
-				break
-			}
-			progress := float64(len(batch.frames)) / float64(count)
-			if duration > 0 {
-				progress = math.Min(1, math.Max(progress, timestamp/duration))
-			}
-			onProgress([]model.Thumbnail{thumb}, progress)
-			lastProgress = progress
-		}
-		if ctx.Err() != nil {
-			break
-		}
+	next := func() (thumbnailFrame, error) {
+		return readThumbnailFrame(streamCtx, reader, timestamps)
 	}
-	if err != nil || ctx.Err() != nil {
-		_ = cmd.Process.Kill()
+	lastProgress, err := batch.collect(streamCtx, &workers, count, duration, next, onProgress)
+	if err != nil {
+		stop()
 	}
-	<-logDone
-	waitErr := cmd.Wait()
+	waitErr := wait()
 	if ctx.Err() != nil {
 		return ThumbnailBatch{}, ctx.Err()
 	}
@@ -686,32 +694,175 @@ func (c *Controller) StreamThumbnails(ctx context.Context, filePath string, widt
 	}
 	if onProgress != nil && lastProgress < 1 {
 		onProgress(nil, 1)
+		if err := ctx.Err(); err != nil {
+			return ThumbnailBatch{}, err
+		}
 	}
 	return batch, nil
+}
+
+func readThumbnailFrame(ctx context.Context, reader *multipart.Reader, timestamps <-chan float64) (thumbnailFrame, error) {
+	part, err := reader.NextRawPart()
+	if errors.Is(err, io.EOF) {
+		return thumbnailFrame{}, io.EOF
+	}
+	if err != nil {
+		return thumbnailFrame{}, fmt.Errorf("read thumbnail header: %w", err)
+	}
+	n, err := strconv.Atoi(part.Header.Get("Content-Length"))
+	if err != nil || n <= 0 || n > 64<<20 || part.Header.Get("Content-Type") != "image/jpeg" {
+		return thumbnailFrame{}, errors.New("invalid thumbnail JPEG header")
+	}
+	data := make([]byte, n)
+	if _, err := io.ReadFull(part, data); err != nil {
+		return thumbnailFrame{}, fmt.Errorf("read thumbnail JPEG: %w", err)
+	}
+	select {
+	case timestamp, ok := <-timestamps:
+		if !ok {
+			return thumbnailFrame{}, errors.New("ffmpeg omitted thumbnail timestamp")
+		}
+		return thumbnailFrame{timestamp: timestamp, data: data}, nil
+	case <-ctx.Done():
+		return thumbnailFrame{}, ctx.Err()
+	}
+}
+
+type previewDecode struct {
+	frame thumbnailFrame
+	ready chan struct{}
+	thumb model.Thumbnail
+	err   error
+}
+
+// One producer pairs JPEGs with timestamps in source order. Workers may
+// finish out of order, but only the caller publishes results. Backpressure
+// limits the decoded images in flight even if the callback stalls.
+func (batch *ThumbnailBatch) collect(ctx context.Context, group *sync.WaitGroup, count int, duration float64,
+	next func() (thumbnailFrame, error), onProgress func([]model.Thumbnail, float64)) (float64, error) {
+	batch.frames = make([]thumbnailFrame, 0, count)
+	if onProgress == nil {
+		for range count {
+			frame, err := next()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				return 0, err
+			}
+			batch.frames = append(batch.frames, frame)
+		}
+		return 0, ctx.Err()
+	}
+
+	// Keep the concurrent RGBA budget near 64 MiB even for large targets.
+	width := batch.width
+	workers := min(count, 4, runtime.NumCPU(), max(1, (16<<20)/width/width))
+	jobs := make(chan *previewDecode)
+	ordered := make(chan *previewDecode, workers-1)
+	var readErr error
+	group.Go(func() {
+		defer close(jobs)
+		defer close(ordered)
+		for i := 0; i < count && ctx.Err() == nil; i++ {
+			frame, err := next()
+			if err != nil {
+				if err != io.EOF {
+					readErr = err
+				}
+				return
+			}
+			job := &previewDecode{frame: frame, ready: make(chan struct{})}
+			select {
+			case ordered <- job:
+			case <-ctx.Done():
+				return
+			}
+			jobs <- job
+		}
+	})
+	for range workers {
+		group.Go(func() {
+			for job := range jobs {
+				if job.err = ctx.Err(); job.err == nil {
+					job.thumb, job.err = job.frame.decode(ctx, width)
+				}
+				close(job.ready)
+			}
+		})
+	}
+	progress := 0.0
+	for job := range ordered {
+		<-job.ready
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		if job.err != nil {
+			return 0, fmt.Errorf("decode thumbnail: %w", job.err)
+		}
+		batch.frames = append(batch.frames, job.frame)
+		progress = float64(len(batch.frames)) / float64(count)
+		if duration > 0 {
+			progress = math.Min(1, math.Max(progress, job.frame.timestamp/duration))
+		}
+		onProgress([]model.Thumbnail{job.thumb}, progress)
+	}
+	return progress, readErr
 }
 
 // ExtractPoster fast-seeks a local media file and decodes a single scaled JPEG
 // preview frame suitable for library/recent cards, returning both the decoded
 // RGBA thumbnail and a single-frame ThumbnailBatch ready for ThumbnailCache.
 func (c *Controller) ExtractPoster(ctx context.Context, filePath string, width int, atSec float64) (model.Thumbnail, ThumbnailBatch, error) {
-	frame, err := c.posterFrame(ctx, filePath, width, atSec)
+	var thumb model.Thumbnail
+	frame, err := c.posterFrame(ctx, filePath, width, atSec, &thumb)
 	if err != nil {
 		return model.Thumbnail{}, ThumbnailBatch{}, err
 	}
-	thumb, err := frame.decode(ctx, width)
-	if err != nil {
-		return model.Thumbnail{}, ThumbnailBatch{}, fmt.Errorf("decode poster: %w", err)
+	if thumb.RGBA == nil {
+		thumb, err = frame.decode(ctx, width)
+		if err != nil {
+			return model.Thumbnail{}, ThumbnailBatch{}, fmt.Errorf("decode poster: %w", err)
+		}
 	}
 	return thumb, ThumbnailBatch{width: width, frames: []thumbnailFrame{frame}}, nil
 }
 
 // ExtractPosterJPEG returns the compressed frame without decoding it again.
 func (c *Controller) ExtractPosterJPEG(ctx context.Context, filePath string, width int, atSec float64) ([]byte, error) {
-	frame, err := c.posterFrame(ctx, filePath, width, atSec)
+	frame, err := c.posterFrame(ctx, filePath, width, atSec, nil)
 	return frame.data, err
 }
 
-func (c *Controller) posterFrame(ctx context.Context, filePath string, width int, atSec float64) (thumbnailFrame, error) {
+// ExtractStreamThumbnail seeks once in an HTTP playback stream. Input URLs
+// carrying provider access policies must be served by the playback proxy.
+func (c *Controller) ExtractStreamThumbnail(ctx context.Context, raw string, width int, atSec float64) (model.Thumbnail, error) {
+	if width <= 0 || width > 16384 || atSec < 0 || math.IsNaN(atSec) || math.IsInf(atSec, 0) {
+		return model.Thumbnail{}, errors.New("thumbnail width or position is out of range")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return model.Thumbnail{}, errors.New("thumbnail input must be an HTTP stream")
+	}
+	p, err := c.probe(ctx, raw)
+	if err != nil {
+		return model.Thumbnail{}, err
+	}
+	video, _, _ := p.tracks()
+	if video == nil {
+		return model.Thumbnail{}, ErrNoVideo
+	}
+	data, err := c.extractPosterJPEG(ctx, raw, width, atSec, video)
+	if err != nil {
+		return model.Thumbnail{}, err
+	}
+	if len(data) == 0 {
+		return model.Thumbnail{}, ErrNoVideo
+	}
+	return (thumbnailFrame{timestamp: atSec, data: data}).decode(ctx, width)
+}
+
+func (c *Controller) posterFrame(ctx context.Context, filePath string, width int, atSec float64, pixels *model.Thumbnail) (thumbnailFrame, error) {
 	if width <= 0 || width > 16384 {
 		return thumbnailFrame{}, errors.New("poster width is out of range")
 	}
@@ -729,11 +880,30 @@ func (c *Controller) posterFrame(ctx context.Context, filePath string, width int
 	if math.IsNaN(atSec) || math.IsInf(atSec, 0) || atSec < 0 {
 		atSec = 0
 	}
-	data, err := c.extractPosterJPEG(ctx, path, width, atSec)
+	p, err := c.localProbe(ctx, path)
+	if err != nil {
+		return thumbnailFrame{}, err
+	}
+	video, _, _ := p.tracks()
+	if video == nil {
+		return thumbnailFrame{}, ErrNoVideo
+	}
+	// Use the same explicit tone mapping as timeline thumbnails for HDR
+	// and Dolby Vision. Preserve caller-supplied tool selection.
+	if c.FFmpeg == "" && c.FFprobe == "" && p.Format.Name == isoFormat && !video.needsSDRConversion() {
+		seek := atSec
+		if d := p.duration(); d > 0 && seek >= d {
+			seek = 0
+		}
+		if frame, e := nativePoster(ctx, path, width, seek, pixels); !errors.Is(e, errNativeFallback) {
+			return frame, e
+		}
+	}
+	data, err := c.extractPosterJPEG(ctx, path, width, atSec, video)
 	seekUsed := atSec
 	if (err != nil || len(data) == 0) && atSec > 0 && ctx.Err() == nil {
 		seekUsed = 0
-		data, err = c.extractPosterJPEG(ctx, path, width, 0)
+		data, err = c.extractPosterJPEG(ctx, path, width, 0, video)
 	}
 	if err != nil {
 		return thumbnailFrame{}, err
@@ -744,7 +914,7 @@ func (c *Controller) posterFrame(ctx context.Context, filePath string, width int
 	return thumbnailFrame{timestamp: seekUsed, data: data}, nil
 }
 
-func (c *Controller) extractPosterJPEG(ctx context.Context, path string, width int, seekSec float64) ([]byte, error) {
+func (c *Controller) extractPosterJPEG(ctx context.Context, path string, width int, seekSec float64, video *stream) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -754,14 +924,6 @@ func (c *Controller) extractPosterJPEG(ctx context.Context, path string, width i
 		if bin, err = findExecutable("ffmpeg"); err != nil {
 			return nil, err
 		}
-	}
-	p, err := c.probe(ctx, path)
-	if err != nil {
-		return nil, err
-	}
-	video, _, _ := p.tracks()
-	if video == nil {
-		return nil, ErrNoVideo
 	}
 	colorFilter, colorArgs, err := c.thumbnailColorOptions(ctx, bin, video)
 	if err != nil {
@@ -777,6 +939,7 @@ func (c *Controller) extractPosterJPEG(ctx context.Context, path string, width i
 	if seekSec > 0 {
 		args = append(args, "-ss", strconv.FormatFloat(seekSec, 'f', 3, 64))
 	}
+	args = append(args, thumbnailInputOptions(path)...)
 	args = append(args, "-i", path, "-map", fmt.Sprintf("0:%d", video.Index), "-vf", filter,
 		"-frames:v", "1", "-c:v", "mjpeg", "-q:v", "3", "-qmin", "2", "-qmax", "4",
 		"-pix_fmt", "yuvj444p", "-threads:v", "1", "-f", "image2pipe", "pipe:1")
@@ -886,6 +1049,24 @@ func decodePixels(ctx context.Context, r io.ReadSeeker, maxDimension int) ([]byt
 	}
 	if rgba, ok := img.(*image.RGBA); ok && bounds.Min == (image.Point{}) && rgba.Stride == bounds.Dx()*4 && len(rgba.Pix) >= n {
 		return rgba.Pix[:n:n], bounds.Dx(), bounds.Dy(), ctx.Err()
+	}
+	if nrgba, ok := img.(*image.NRGBA); ok && bounds.Min == (image.Point{}) && nrgba.Stride == bounds.Dx()*4 && len(nrgba.Pix) >= n {
+		pix := nrgba.Pix[:n:n]
+		for i := 0; i < n; i += 4 {
+			a := pix[i+3]
+			if a == 255 {
+				continue
+			}
+			if a == 0 {
+				pix[i], pix[i+1], pix[i+2] = 0, 0, 0
+				continue
+			}
+			au := uint32(a)
+			pix[i] = uint8((uint32(pix[i]) * 0x101 * au / 0xff) >> 8)
+			pix[i+1] = uint8((uint32(pix[i+1]) * 0x101 * au / 0xff) >> 8)
+			pix[i+2] = uint8((uint32(pix[i+2]) * 0x101 * au / 0xff) >> 8)
+		}
+		return pix, bounds.Dx(), bounds.Dy(), ctx.Err()
 	}
 	rgba := image.NewRGBA(image.Rect(0, 0, bounds.Dx(), bounds.Dy()))
 	draw.Draw(rgba, rgba.Bounds(), img, bounds.Min, draw.Src)

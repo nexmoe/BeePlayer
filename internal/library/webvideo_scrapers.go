@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"io/fs"
 	"net/http"
@@ -130,8 +131,8 @@ func (s *YouTubeScraper) GetDetail(ctx context.Context, req DetailRequest) (Scra
 	}
 	art := firstText(webThumbnailURL(result.Thumbnail), "https://i.ytimg.com/vi/"+req.ExternalID+"/hqdefault.jpg")
 	return ScrapeDetail{
-		ScrapeCandidate: ScrapeCandidate{ExternalID: req.ExternalID, Title: result.Title, PosterURL: art},
-		Creator:         result.Author, Platform: YouTubeID, BackdropURL: art, ExternalIDs: map[string]string{YouTubeID: req.ExternalID},
+		ScrapeCandidate: ScrapeCandidate{ExternalID: req.ExternalID, Title: html.UnescapeString(result.Title), PosterURL: art},
+		Creator:         html.UnescapeString(result.Author), Platform: YouTubeID, BackdropURL: art, ExternalIDs: map[string]string{YouTubeID: req.ExternalID},
 	}, nil
 }
 
@@ -187,8 +188,8 @@ func (s *BilibiliScraper) GetDetail(ctx context.Context, req DetailRequest) (Scr
 		art = u.String()
 	}
 	return ScrapeDetail{
-		ScrapeCandidate: ScrapeCandidate{ExternalID: req.ExternalID, Title: data.Title, Overview: data.Desc, Year: year, PosterURL: art},
-		Creator:         data.Owner.Name, Platform: BilibiliID, BackdropURL: art, ExternalIDs: map[string]string{BilibiliID: req.ExternalID},
+		ScrapeCandidate: ScrapeCandidate{ExternalID: req.ExternalID, Title: html.UnescapeString(data.Title), Overview: html.UnescapeString(data.Desc), Year: year, PosterURL: art},
+		Creator:         html.UnescapeString(data.Owner.Name), Platform: BilibiliID, BackdropURL: art, ExternalIDs: map[string]string{BilibiliID: req.ExternalID},
 	}, nil
 }
 

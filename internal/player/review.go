@@ -125,6 +125,21 @@ func (c *Core) Review() *ReviewController {
 	return r
 }
 
+// DetachReview restores Cinema playback and removes the Studio listeners.
+func (c *Core) DetachReview() error {
+	existing, ok := reviewControllers.Load(c)
+	if !ok {
+		return nil
+	}
+	r := existing.(*ReviewController)
+	var err error
+	if r.Snapshot().WorkspaceMode == review.ModeStudio {
+		err = r.SetWorkspaceMode(review.ModeCinema)
+	}
+	r.close()
+	return err
+}
+
 func logReviewError(err error) {
 	if err != nil {
 		logger.Logf(logger.General, logger.LevelWarning, "review: %v", err)

@@ -2,11 +2,10 @@ package vfs
 
 import (
 	"context"
-	"fmt"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
+	"strconv"
 )
 
 type Local struct {
@@ -58,7 +57,12 @@ func (l *Local) List(ctx context.Context, name string) ([]Entry, error) {
 		if row.Type()&os.ModeSymlink != 0 {
 			continue
 		}
-		child := path.Join(clean, row.Name())
+		var child string
+		if clean == "" {
+			child = row.Name()
+		} else {
+			child = clean + "/" + row.Name()
+		}
 		info, err := row.Info()
 		if os.IsNotExist(err) {
 			continue
@@ -74,7 +78,12 @@ func (l *Local) List(ctx context.Context, name string) ([]Entry, error) {
 }
 
 func fileEntry(id, name string, info os.FileInfo) Entry {
-	return entry(id, name, info.IsDir(), info.Size(), info.ModTime(), fmt.Sprintf("stat:%d:%d", info.Size(), info.ModTime().UnixNano()))
+	var buf [48]byte
+	b := append(buf[:0], "stat:"...)
+	b = strconv.AppendInt(b, info.Size(), 10)
+	b = append(b, ':')
+	b = strconv.AppendInt(b, info.ModTime().UnixNano(), 10)
+	return entry(id, name, info.IsDir(), info.Size(), info.ModTime(), string(b))
 }
 
 func (l *Local) Stat(ctx context.Context, name string) (Entry, error) {

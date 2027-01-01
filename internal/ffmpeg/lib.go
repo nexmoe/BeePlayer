@@ -113,6 +113,9 @@ func mediaSearchDirs(exePath, cwd string) []string {
 var executablePaths sync.Map
 
 func findExecutable(name string) (string, error) {
+	if runtime.GOOS == "ios" || runtime.GOOS == "android" {
+		return "", fmt.Errorf("%s subprocess is unavailable on %s", name, runtime.GOOS)
+	}
 	// Packaged tools can also be resolved relative to the working directory.
 	cwd, _ := os.Getwd()
 	key := struct{ name, path, cwd string }{name, os.Getenv("PATH"), cwd}

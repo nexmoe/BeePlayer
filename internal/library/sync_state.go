@@ -178,7 +178,7 @@ func (r SyncRecord) canonical() (SyncRecord, error) {
 // ExportSyncState takes a single consistent database snapshot.
 func (d *DB) ExportSyncState(ctx context.Context) ([]SyncRecord, error) {
 	var state []SyncRecord
-	err := d.db.TransactionFunc(ctx, func(tx *sqlite.Tx) error {
+	err := d.reader().TransactionFunc(ctx, func(tx *sqlite.Tx) error {
 		sourceRows, err := tx.Query("SELECT " + strings.Join(sources.columns, ",") + ",sync_rev FROM sources")
 		if err != nil {
 			return err
@@ -288,7 +288,14 @@ func (d *DB) deleteSyncable(ctx context.Context, kind, key string) error {
 	if kind != SyncSource {
 		key = syncMediaKey(key)
 	}
-	return d.db.TransactionFunc(ctx, func(tx *sqlite.Tx) error {
+	mask := CatalogAll
+	switch kind {
+	case SyncWatch:
+		mask = CatalogProgress
+	case SyncFavorite:
+		mask = CatalogFavorites
+	}
+	return d.db.TransactionFuncTables(ctx, mask, func(tx *sqlite.Tx) error {
 		record := SyncRecord{Kind: kind, Key: key, Deleted: true}
 		if err := nextSyncStamp(tx, &record); err != nil {
 			return err
@@ -305,7 +312,7 @@ func (d *DB) SetFavorite(ctx context.Context, key string, favorite bool) error {
 	if !favorite {
 		return d.deleteSyncable(ctx, SyncFavorite, key)
 	}
-	return d.db.TransactionFunc(ctx, func(tx *sqlite.Tx) error {
+	return d.db.TransactionFuncTables(ctx, CatalogFavorites, func(tx *sqlite.Tx) error {
 		record := SyncRecord{Kind: SyncFavorite, Key: key}
 		if err := nextSyncStamp(tx, &record); err != nil {
 			return err
@@ -314,8 +321,13 @@ func (d *DB) SetFavorite(ctx context.Context, key string, favorite bool) error {
 	})
 }
 
+const listFavoritesSQL = "SELECT media_key FROM favorites ORDER BY updated_at DESC,media_key"
+
 func (d *DB) ListFavorites(ctx context.Context) ([]string, error) {
-	rows, err := d.db.Query(ctx, "SELECT media_key FROM favorites ORDER BY updated_at DESC,media_key")
+	return decodeFavorites(d.reader().Query(ctx, listFavoritesSQL))
+}
+
+func decodeFavorites(rows sqlite.Rows, err error) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}

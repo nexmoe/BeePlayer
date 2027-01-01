@@ -244,6 +244,25 @@ func DecodeTracks(v any) ([]model.Track, error) {
 	}
 	return r, nil
 }
+
+// FindPlaylistEntry looks up an mpv playlist ID, which remains stable across moves.
+func FindPlaylistEntry(v any, id int64) (int, string, bool) {
+	if id == 0 {
+		return 0, "", false
+	}
+	a, err := entries(v)
+	if err != nil {
+		return 0, "", false
+	}
+	for index, entry := range a {
+		m := obj(entry)
+		if entryID, _ := m["id"].(int64); entryID == id {
+			return index, str(m, "filename"), true
+		}
+	}
+	return 0, "", false
+}
+
 func DecodePlaylist(v any) ([]model.PlaylistItem, error) {
 	a, e := entries(v)
 	if e != nil {

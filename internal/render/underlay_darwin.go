@@ -1,4 +1,4 @@
-//go:build darwin
+//go:build darwin && !ios
 
 package render
 
@@ -171,7 +171,10 @@ func (h *macVKUnderlay) run(view objc.ID) {
 	for {
 		vo, err := h.ctrl.GetString("current-vo")
 		if err == nil && vo == "gpu-next" {
-			h.setActive(true)
+			if !h.Active() {
+				h.setActive(true)
+				ticker.Reset(2 * time.Second)
+			}
 		} else if time.Now().After(deadline) {
 			return
 		}

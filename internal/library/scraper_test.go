@@ -705,3 +705,59 @@ func TestScrapeSavesPerSeasonMetadataAndUpgradesCJKTitle(t *testing.T) {
 		t.Fatalf("expected localized CJK episode title + TMDB still, got %+v", gotEp)
 	}
 }
+
+func TestScrapeClearsPendingWhenAnotherProviderMatchesDespiteProviderError(t *testing.T) {
+	ctx := t.Context()
+	db, err := Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	service := NewService(db, nil, nil, nil, ScrapeQueueOptions{Interval: -1})
+	// Higher-priority provider fails with HTTP 400 while lower-priority provider succeeds.
+	if err := service.Scrapers.RegisterProvider(testScraper{
+		id: DoubanID, kind: "series",
+		search: func(ScrapeQuery) ([]ScrapeCandidate, error) {
+			return nil, scraperHTTPStatus(400)
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Scrapers.RegisterProvider(mergeTestScraper{
+		testScraper: testScraper{id: BangumiID, kind: "series", search: func(q ScrapeQuery) ([]ScrapeCandidate, error) {
+			return []ScrapeCandidate{{ExternalID: "309311", Title: "赛博朋克：边缘行者", Year: 2022}}, nil
+		}},
+		detail: ScrapeDetail{
+			ScrapeCandidate: ScrapeCandidate{ExternalID: "309311", Title: "赛博朋克：边缘行者", Year: 2022, Overview: "Bangumi简介"},
+			Rating:          8.3,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	item := MediaItem{ID: "edgerunners", Kind: "series", Title: "赛博朋克：边缘行者", Year: 2022, scrapePending: true}
+	if err := db.PutMediaItem(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+
+	err = service.ScrapeQueue.Run(ctx, item.ID)
+	if err == nil || !errors.Is(err, scraperHTTPStatus(400)) {
+		t.Fatalf("expected provider warning error to be reported, got %v", err)
+	}
+	got, err := db.GetMediaItem(ctx, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Overview != "Bangumi简介" || got.Rating != 8.3 {
+		t.Fatalf("expected Bangumi metadata to be saved, got %+v", got)
+	}
+	if got.ScrapePending() {
+		t.Fatalf("expected scrape_pending to be cleared once another provider matched, got %+v", got)
+	}
+	if err := service.ScrapePending(ctx, "", func(ScanProgress) {
+		t.Error("expected no pending items left to scrape on subsequent runs")
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

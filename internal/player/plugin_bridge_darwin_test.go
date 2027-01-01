@@ -52,9 +52,9 @@ func TestUserPluginControlsRealPlayerAndRegistersSubtitleProvider(t *testing.T) 
 	if err = os.WriteFile(wav, pcm, 0600); err != nil {
 		t.Fatal(err)
 	}
-	manifest := `{"name":"Demo","identifier":"org.example.demo","version":"1","author":{"name":"A"},"entry":"main.js","permissions":["show-osd","file-system"]}`
+	manifest := `{"beeplayerApiVersion":1,"name":"Demo","identifier":"org.example.demo","version":"1","author":{"name":"A"},"entry":"main.js","permissions":["show-osd","file-system"]}`
 	pathJSON, _ := json.Marshal(wav)
-	script := `iina.core.osd('ready'); iina.mpv.set('speed',1.25); iina.mpv.addHook('on_load',50,()=>{ iina.core.osd('hook'); }); iina.subtitle.registerProvider('demo',{search(){return [iina.subtitle.item({id:7},{name:'English'})]},download(){return []}}); iina.playlist.add(` + string(pathJSON) + `);`
+	script := `beeplayer.core.osd('ready'); beeplayer.mpv.set('speed',1.25); beeplayer.mpv.addHook('on_load',50,()=>{ beeplayer.core.osd('hook'); }); beeplayer.subtitle.registerProvider('demo',{search(){return [beeplayer.subtitle.item({id:7},{name:'English'})]},download(){return []}}); beeplayer.playlist.add(` + string(pathJSON) + `);`
 	if err = os.WriteFile(filepath.Join(root, "Info.json"), []byte(manifest), 0600); err != nil {
 		t.Fatal(err)
 	}

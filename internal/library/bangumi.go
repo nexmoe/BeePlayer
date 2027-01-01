@@ -559,7 +559,7 @@ func (b *Bangumi) resolveSeasonSubjectID(ctx context.Context, baseID string, sea
 }
 
 func (b *Bangumi) fetchEpisodes(ctx context.Context, id, language string) ([]ScrapeEpisode, error) {
-	const limit, maxPages = 100, 10
+	const limit, maxPages = 100, 30
 	params := url.Values{"subject_id": {id}, "type": {"0"}, "limit": {strconv.Itoa(limit)}}
 	var episodes []ScrapeEpisode
 	for page, offset := 0, 0; page < maxPages; page++ {

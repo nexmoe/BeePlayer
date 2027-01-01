@@ -18,10 +18,9 @@ import (
 
 const (
 	DoubanID             = "douban"
-	defaultDoubanBaseURL = "https://frodo.douban.com"
-	defaultDoubanAPIKey  = "0ac44ae016490db2204ce0a042db2916"
-	doubanUserAgent      = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.50(0x1800323d) NetType/WIFI Language/zh_CN"
-	doubanReferer        = "https://servicewechat.com/wx2f9b06c1de1ccfba/91/page-frame.html"
+	defaultDoubanBaseURL = "https://m.douban.com/rexxar"
+	doubanUserAgent      = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148"
+	doubanReferer        = "https://m.douban.com/movie/"
 )
 
 type DoubanOptions struct {
@@ -44,9 +43,6 @@ func NewDouban(opts DoubanOptions) (*Douban, error) {
 		return nil, err
 	}
 	apiKey := strings.TrimSpace(opts.APIKey)
-	if apiKey == "" {
-		apiKey = defaultDoubanAPIKey
-	}
 	minInterval := opts.MinInterval
 	if minInterval <= 0 {
 		minInterval = time.Second
@@ -194,13 +190,16 @@ func (s doubanSubject) candidate() ScrapeCandidate {
 	}
 }
 
+type doubanSearchItem struct {
+	Layout     string          `json:"layout"`
+	TargetType string          `json:"target_type"`
+	TypeName   string          `json:"type_name"`
+	Target     json.RawMessage `json:"target"`
+}
+
 type doubanSearchResponse struct {
-	Items []struct {
-		TargetType string        `json:"target_type"`
-		TypeName   string        `json:"type_name"`
-		Target     doubanSubject `json:"target"`
-	} `json:"items"`
-	Subjects []doubanSubject `json:"subjects"`
+	Items    []doubanSearchItem `json:"items"`
+	Subjects json.RawMessage    `json:"subjects"`
 }
 
 func doubanMatchesKind(kind, targetType string) bool {
@@ -266,11 +265,48 @@ func extractDoubanCandidates(resp doubanSearchResponse, kind string) []ScrapeCan
 			fallback = append(fallback, cand)
 		}
 	}
-	for _, item := range resp.Items {
-		appendCandidate(item.Target, item.TargetType)
+	appendItem := func(item doubanSearchItem) {
+		if layout := strings.ToLower(strings.TrimSpace(item.Layout)); layout != "" && layout != "subject" {
+			return
+		}
+		if tt := strings.ToLower(strings.TrimSpace(item.TargetType)); tt != "" {
+			switch tt {
+			case "movie", "tv", "series", "film":
+			default:
+				return
+			}
+		}
+		if len(bytes.TrimSpace(item.Target)) == 0 {
+			return
+		}
+		var sub doubanSubject
+		if err := json.Unmarshal(item.Target, &sub); err != nil {
+			return
+		}
+		appendCandidate(sub, item.TargetType)
 	}
-	for _, sub := range resp.Subjects {
-		appendCandidate(sub, sub.Type)
+	for _, item := range resp.Items {
+		appendItem(item)
+	}
+	if raw := bytes.TrimSpace(resp.Subjects); len(raw) > 0 {
+		switch raw[0] {
+		case '[':
+			var subs []doubanSubject
+			if err := json.Unmarshal(raw, &subs); err == nil {
+				for _, sub := range subs {
+					appendCandidate(sub, sub.Type)
+				}
+			}
+		case '{':
+			var wrapper struct {
+				Items []doubanSearchItem `json:"items"`
+			}
+			if err := json.Unmarshal(raw, &wrapper); err == nil {
+				for _, item := range wrapper.Items {
+					appendItem(item)
+				}
+			}
+		}
 	}
 	if len(matched) > 0 {
 		return matched
@@ -297,22 +333,25 @@ func (d *Douban) LookupExternalID(ctx context.Context, kind string, externalIDs 
 	if !doubanIMDbPattern.MatchString(imdbID) {
 		return "", nil
 	}
-	// Try direct IMDb lookup endpoint first (supported by Frodo and many mirrors).
-	var direct struct {
-		ID      string `json:"id"`
-		Subject struct {
-			ID string `json:"id"`
-		} `json:"subject"`
-	}
-	if err := d.get(ctx, "api/v2/movie/imdb/"+imdbID, nil, &direct); err == nil {
-		if id, err := metadataID(firstText(strings.TrimSpace(direct.ID), strings.TrimSpace(direct.Subject.ID))); err == nil {
-			return id, nil
+	// Try direct IMDb lookup endpoint on custom mirrors (m.douban.com/rexxar
+	// does not serve /api/v2/movie/imdb/{id} and resolves IMDb IDs via Search).
+	if !strings.EqualFold(d.base.Hostname(), "m.douban.com") {
+		var direct struct {
+			ID      string `json:"id"`
+			Subject struct {
+				ID string `json:"id"`
+			} `json:"subject"`
 		}
-	} else if ctx.Err() != nil {
-		return "", ctx.Err()
+		if err := d.get(ctx, "api/v2/movie/imdb/"+imdbID, nil, &direct); err == nil {
+			if id, err := metadataID(firstText(strings.TrimSpace(direct.ID), strings.TrimSpace(direct.Subject.ID))); err == nil {
+				return id, nil
+			}
+		} else if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
 	}
 
-	// Fallback: Douban Weixin search resolves IMDb IDs accurately.
+	// Search resolves IMDb IDs directly on both Rexxar and Frodo mirrors.
 	candidates, err := d.Search(ctx, ScrapeQuery{Kind: kind, Title: imdbID})
 	if err != nil {
 		return "", err

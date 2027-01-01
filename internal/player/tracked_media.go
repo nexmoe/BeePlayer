@@ -9,14 +9,15 @@ import (
 	"time"
 
 	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/hls"
 	"github.com/nexmoe/BeePlayer/internal/logger"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/mpv"
 )
 
 const (
-	trackedPlaylistHook    = "beeplayer:tracked-playlist"
-	trackedResolveTimeout  = 45 * time.Second
+	trackedPlaylistHook   = "beeplayer:tracked-playlist"
+	trackedResolveTimeout = 45 * time.Second
 )
 
 type TrackedSubtitle struct {
@@ -28,21 +29,30 @@ type TrackedSubtitle struct {
 // progress sink and optional scraped library metadata. Callbacks run on the
 // player event path and must return promptly.
 type TrackedMedia struct {
-	URL         string
-	PlaylistKey string
-	Title       string
-	Subtitle    string
-	ArtworkKey  string
-	SeriesID    string
-	EpisodeID   string
-	ScopeKey    string
-	Loopback     bool
-	DirectStream bool
-	HTTPHeaders  http.Header
-	OfflineCopy  bool
-	Resume      float64
-	Subtitles   []TrackedSubtitle
-	Segments    []model.MediaSegment
+	Routes          *SourceRoutes
+	routePaused     *bool // a source change continues the current playback state, ignoring pause-on-open
+	URL             string
+	PlaylistKey     string
+	Title           string
+	Subtitle        string
+	ArtworkKey      string
+	SeriesID        string
+	EpisodeID       string
+	ScopeKey        string
+	Loopback        bool
+	DirectStream    bool
+	HLS             bool
+	PreserveReferer bool
+	AdFilter        *hls.AdFilter
+	ExpiresAt       int64
+	preparedHLS     *hls.Session
+	AllowsStreamURL func(string) bool
+	Live            bool
+	HTTPHeaders     http.Header
+	OfflineCopy     bool
+	Resume          float64
+	Subtitles       []TrackedSubtitle
+	Segments        []model.MediaSegment
 	// LoadSegments runs once in the background after the file has loaded.
 	LoadSegments func() []model.MediaSegment
 	Progress     func(TrackedProgress)
@@ -70,6 +80,9 @@ type TrackedPlaylistItem struct {
 type TrackedProgress struct {
 	Position, Duration     float64
 	Paused, Watched, Final bool
+	Live                   bool
+	Started                bool // First checkpoint for the loaded file.
+	RecordedAt             time.Time
 }
 
 func (m *TrackedMedia) Close() {
@@ -114,13 +127,34 @@ func (c *Core) bindTrackedPlaylist() {
 	}
 	if id := c.MPV.AddHook(trackedPlaylistHook, "on_load", 0, func(done func()) {
 		defer done()
-		c.resolveTrackedPlaylistOnLoad()
+		media := c.resolveTrackedPlaylistOnLoad()
+		// The resolved path can differ from a library playlist key.
+		path, _ := c.MPV.GetString("stream-open-filename")
+		if path != "" && localPath(path) != "" {
+			c.applyShortBuffer()
+		} else {
+			c.beginQuickStart(path)
+			c.prepareHLS(path)
+			if media != nil && media.DirectStream {
+				// The app's HLS gateway handles its own headers. Do not send
+				// them to loopback or to a rejected manifest.
+				if target, err := c.MPV.GetString("stream-open-filename"); err == nil && target == media.URL {
+					c.applyPlaylistStreamOptions(media)
+				}
+			}
+		}
 	}); id == 0 {
 		logger.Logf(logger.General, logger.LevelWarning, "register tracked playlist on_load hook failed")
 	}
+	c.MPV.AddHook(trackedPlaylistHook, "on_unload", 0, func(done func()) {
+		defer done()
+		c.quickStart.Store(false)
+		c.hls.close(false)
+	})
 }
 
 func (c *Core) closeTrackedPlaylist() {
+	c.hls.close(true)
 	if c.MPV != nil {
 		c.MPV.RemoveHooks(trackedPlaylistHook)
 	}
@@ -143,6 +177,7 @@ func (c *Core) closeTrackedPlaylist() {
 }
 
 func (c *Core) clearTrackedPlaylist() {
+	c.cancelEpisodePreload()
 	c.trackedPlaylist.mu.Lock()
 	cancel := c.trackedPlaylist.cancelLoad
 	c.trackedPlaylist.cancelLoad = nil
@@ -178,9 +213,59 @@ func (c *Core) trackedTitle(location string) string {
 	return ""
 }
 
+func (c *Core) hasTrackedPlaylist() bool {
+	c.trackedPlaylist.mu.Lock()
+	has := len(c.trackedPlaylist.items) > 0 && !c.trackedPlaylist.closed
+	c.trackedPlaylist.mu.Unlock()
+	return has
+}
+
+func stripWorkingDir(p, wd string) string {
+	if p == "" || wd == "" || !strings.HasPrefix(p, wd) {
+		return ""
+	}
+	rest := p[len(wd):]
+	if rest != "" && (rest[0] == '/' || rest[0] == '\\') {
+		return rest[1:]
+	}
+	if strings.HasSuffix(wd, "/") || strings.HasSuffix(wd, "\\") {
+		return rest
+	}
+	return ""
+}
+
+func (c *Core) matchTrackedKey(candidate, wd string) string {
+	if candidate == "" {
+		return ""
+	}
+	if _, ok := c.trackedItemForKey(candidate); ok {
+		return candidate
+	}
+	if rel := stripWorkingDir(candidate, wd); rel != "" {
+		if _, ok := c.trackedItemForKey(rel); ok {
+			return rel
+		}
+	}
+	return ""
+}
+
 func (c *Core) currentPlaylistEntryFilename() string {
 	if c.MPV == nil {
 		return ""
+	}
+	if node, err := c.MPV.GetNode("playlist"); err == nil {
+		if items, err := mpv.DecodePlaylist(node); err == nil {
+			for _, it := range items {
+				if it.IsPlaying && it.Filename != "" {
+					return it.Filename
+				}
+			}
+			for _, it := range items {
+				if it.IsCurrent && it.Filename != "" {
+					return it.Filename
+				}
+			}
+		}
 	}
 	if pos, err := c.MPV.GetInt("playlist-pos"); err == nil && pos >= 0 {
 		if name, err := c.MPV.GetString("playlist/" + stringInt(int(pos)) + "/filename"); err == nil && name != "" {
@@ -190,31 +275,50 @@ func (c *Core) currentPlaylistEntryFilename() string {
 	return ""
 }
 
-func (c *Core) resolveTrackedPlaylistOnLoad() {
-	if c.MPV == nil {
-		return
+// currentTrackedPlaylistKey resolves the tracked playlist key for the file mpv
+// is currently loading or playing without racing concurrent playlist-move calls.
+// mpv resolves scheme-only keys like "beeplayer-file:..." against working-directory
+// when populating path/stream-open-filename, so strip working-directory before
+// falling back to an atomic playlist snapshot.
+func (c *Core) currentTrackedPlaylistKey() string {
+	if c.MPV == nil || !c.hasTrackedPlaylist() {
+		return ""
 	}
-	path := c.currentPlaylistEntryFilename()
-	if path == "" {
-		path, _ = c.MPV.GetString("path")
+	wd, _ := c.MPV.GetString("working-directory")
+	if p, err := c.MPV.GetString("path"); err == nil {
+		if key := c.matchTrackedKey(p, wd); key != "" {
+			return key
+		}
 	}
-	if path == "" {
-		path, _ = c.MPV.GetString("stream-open-filename")
+	if s, err := c.MPV.GetString("stream-open-filename"); err == nil {
+		if key := c.matchTrackedKey(s, wd); key != "" {
+			return key
+		}
 	}
+	if entry := c.currentPlaylistEntryFilename(); entry != "" {
+		if key := c.matchTrackedKey(entry, wd); key != "" {
+			return key
+		}
+	}
+	return ""
+}
+
+func (c *Core) resolveTrackedPlaylistOnLoad() *TrackedMedia {
+	path := c.currentTrackedPlaylistKey()
 	if path == "" {
-		return
+		return nil
 	}
 	id := mediaIdentity(path)
 
 	c.trackedPlaylist.mu.Lock()
 	if c.trackedPlaylist.closed {
 		c.trackedPlaylist.mu.Unlock()
-		return
+		return nil
 	}
 	item, ok := c.trackedPlaylist.items[id]
 	if !ok {
 		c.trackedPlaylist.mu.Unlock()
-		return
+		return nil
 	}
 	var pre *TrackedMedia
 	if c.trackedPlaylist.preResolved != nil {
@@ -234,23 +338,28 @@ func (c *Core) resolveTrackedPlaylistOnLoad() {
 		c.trackedPlaylist.mu.Unlock()
 	}()
 
+	if pre == nil {
+		pre = c.takeEpisodePreload(id)
+	} else {
+		c.cancelEpisodePreload()
+	}
 	var media TrackedMedia
 	if pre != nil {
 		media = *pre
 	} else {
 		if item.Resolve == nil {
-			return
+			return nil
 		}
 		resolved, err := item.Resolve(ctx)
 		if err != nil {
 			logger.Logf(logger.General, logger.LevelWarning, "resolve playlist episode %q: %v", item.Title, err)
-			return
+			return nil
 		}
 		media = resolved
 	}
 	if ctx.Err() != nil {
 		media.Close()
-		return
+		return nil
 	}
 	mergeTrackedItemMetadata(&media, item)
 
@@ -262,12 +371,32 @@ func (c *Core) resolveTrackedPlaylistOnLoad() {
 		if err := c.MPV.SetString("stream-open-filename", media.URL); err != nil {
 			logger.Logf(logger.General, logger.LevelWarning, "redirect playlist episode %q: %v", item.Title, err)
 			media.Close()
-			return
+			return nil
 		}
 	}
 
-	resolvedCopy := media
-	c.setPendingMedia(&resolvedCopy)
+	c.setPendingMedia(&media)
+	return &media
+}
+
+// A tracked playlist is loaded by its stable key. The direct target and
+// request headers are available only inside on_load, including after a jump.
+// File-local settings expire on unload and cannot follow us to another site.
+func (c *Core) applyPlaylistStreamOptions(media *TrackedMedia) {
+	set := func(name, value string) { _ = c.MPV.SetString("file-local-options/"+name, value) }
+	set("ytdl", "no")
+	set("network-timeout", "15")
+	if media.Live {
+		set("resume-playback", "no")
+	}
+	fields := trackedHeaderFields(media.HTTPHeaders, set)
+	if len(fields) != 0 {
+		list := make([]any, len(fields))
+		for i, field := range fields {
+			list[i] = field
+		}
+		_ = c.MPV.SetNode("file-local-options/http-header-fields", list)
+	}
 }
 
 func mergeTrackedItemMetadata(media *TrackedMedia, item TrackedPlaylistItem) {
@@ -312,10 +441,6 @@ func (c *Core) OpenTrackedPlaylist(items []TrackedPlaylistItem, startIndex int, 
 	if len(items) == 0 || startIndex < 0 || startIndex >= len(items) {
 		return errors.New("invalid tracked playlist")
 	}
-	if len(items) == 1 {
-		mergeTrackedItemMetadata(&initial, items[0])
-		return c.OpenTrackedMedia(initial)
-	}
 	if err := c.Start(); err != nil {
 		return err
 	}
@@ -324,6 +449,7 @@ func (c *Core) OpenTrackedPlaylist(items []TrackedPlaylistItem, startIndex int, 
 	c.behavior.openMu.Lock()
 	defer c.behavior.openMu.Unlock()
 
+	c.cancelEpisodePreload()
 	startItem := items[startIndex]
 	if startItem.PlaylistKey == "" {
 		return errors.New("empty playlist key")
@@ -378,14 +504,11 @@ func (c *Core) OpenTrackedPlaylist(items []TrackedPlaylistItem, startIndex int, 
 	c.Info.Update(func(s *Snapshot) {
 		s.CurrentURL = initial.URL
 		s.State = model.StateLoading
+		s.PlaybackFailure = nil
 		s.ActiveSegment = nil
 		s.resetNetworkStats()
 		s.IsNetworkResource = localPath(initial.URL) == ""
-		if strings.TrimSpace(initial.Title) != "" {
-			s.Title = initial.Title
-		} else {
-			s.Title = mediaFilename(initial.URL)
-		}
+		s.setPlaybackTitle(initial.URL, &initial)
 		s.MediaTitle = ""
 	})
 
@@ -407,7 +530,8 @@ func (c *Core) OpenTrackedPlaylist(items []TrackedPlaylistItem, startIndex int, 
 		}
 		c.Info.Update(func(s *Snapshot) {
 			s.CurrentURL = previous.CurrentURL
-			s.Title = previous.Title
+			s.PlaybackFailure = previous.PlaybackFailure
+			s.Title, s.catalogTitle = previous.Title, previous.catalogTitle
 			s.MediaTitle = previous.MediaTitle
 			s.IsNetworkResource = previous.IsNetworkResource
 			s.ActiveSegment = previous.ActiveSegment
@@ -415,39 +539,65 @@ func (c *Core) OpenTrackedPlaylist(items []TrackedPlaylistItem, startIndex int, 
 		return err
 	}
 
-	// Append subsequent episodes after startIndex, then prepend earlier episodes
-	// using playlist-move so mpv never starts loading episode 0 when opening episode N.
-	count := 1
-	for i := startIndex + 1; i < len(items); i++ {
-		key := items[i].PlaylistKey
-		if key == "" {
-			continue
-		}
-		if err := c.MPV.Command("loadfile", key, "append"); err == nil {
-			count++
-		}
-	}
-	insertAt := 0
-	for i := 0; i < startIndex; i++ {
-		key := items[i].PlaylistKey
-		if key == "" {
-			continue
-		}
-		if err := c.MPV.Command("loadfile", key, "append"); err != nil {
-			continue
-		}
-		if err := c.MPV.PlaylistMove(count, insertAt); err != nil {
-			break
-		}
-		insertAt++
-		count++
-	}
+	// Load the selected entry first. Starting from a whole playlist would
+	// briefly request episode 1 even when resuming a later episode.
+	count := 1 + c.addTrackedEntries(items[startIndex+1:], 0)
+	c.addTrackedEntries(items[:startIndex], count)
 
 	c.behavior.shuffleMu.Lock()
 	c.behavior.shuffleCount = 0
 	c.Info.Update(func(s *Snapshot) { s.Shuffle = false })
 	c.behavior.shuffleMu.Unlock()
 	return nil
+}
+
+// Add entries to the end (prependBefore == 0) or before the existing queue.
+// Internal keys are single opaque URIs. Batching them avoids thousands of
+// synchronous loadfile/playlist-move calls on the UI thread for long shows.
+func (c *Core) addTrackedEntries(items []TrackedPlaylistItem, prependBefore int) int {
+	if len(items) > 1 {
+		if list := trackedEntryList(items); list != "" {
+			args := []string{"loadlist", list, "append"}
+			if prependBefore != 0 {
+				args = []string{"loadlist", list, "insert-at", "0"}
+			}
+			if c.MPV.Command(args...) == nil {
+				return len(items)
+			}
+		}
+	}
+	// Mixed/local playlists and older mpv versions retain the per-file path.
+	added := 0
+	for _, item := range items {
+		if item.PlaylistKey == "" || c.MPV.Command("loadfile", item.PlaylistKey, "append") != nil {
+			continue
+		}
+		if prependBefore != 0 && c.MPV.PlaylistMove(prependBefore+added, added) != nil {
+			break
+		}
+		added++
+	}
+	return added
+}
+
+func trackedEntryList(items []TrackedPlaylistItem) string {
+	var list strings.Builder
+	list.WriteString("memory://#EXTM3U\n")
+	for _, item := range items {
+		key := item.PlaylistKey
+		if !strings.HasPrefix(key, "beeplayer-file:") && !strings.HasPrefix(key, "beeplayer-vfs:?") {
+			return ""
+		}
+		// Never interpret a local path, directive or second line as a URI.
+		for i := range len(key) {
+			if key[i] <= ' ' || key[i] >= 0x7f {
+				return ""
+			}
+		}
+		list.WriteString(key)
+		list.WriteByte('\n')
+	}
+	return list.String()
 }
 
 func (c *Core) seedTrackedPlaylistMeta(items []TrackedPlaylistItem) {

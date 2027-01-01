@@ -9,12 +9,14 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/diagnostics"
 	"github.com/nexmoe/BeePlayer/internal/logger"
 	"github.com/nexmoe/BeePlayer/internal/mpv"
 )
 
 // MPVRenderEngine adapts libmpv to MyGo's VideoEngine.
 type MPVRenderEngine struct {
+	framePacer                          *diagnostics.FramePacer
 	mu                                  sync.Mutex
 	ctrl                                *mpv.Controller
 	detach                              func()
@@ -43,7 +45,14 @@ type MPVRenderEngine struct {
 
 var _ ui.VideoEngine = (*MPVRenderEngine)(nil)
 
-func NewMPVRenderEngine() *MPVRenderEngine { return &MPVRenderEngine{state: ui.VideoLoading, scale: 1} }
+func NewMPVRenderEngine() *MPVRenderEngine {
+	return &MPVRenderEngine{state: ui.VideoLoading, scale: 1, framePacer: diagnostics.NewFramePacer()}
+}
+
+// FrameStats samples the rendering history without acquiring the surface lock.
+func (e *MPVRenderEngine) FrameStats() diagnostics.FramePacerSnapshot {
+	return e.framePacer.Snapshot()
+}
 
 // SetRenderMode records the requested strategy. The shared renderer remains
 // active until a native host has been initialized successfully.
@@ -130,9 +139,15 @@ func (e *MPVRenderEngine) Frame(_ time.Time) (ui.VideoPicture, bool, bool) {
 	started := time.Now()
 	defer func() {
 		elapsed := time.Since(started)
+		if e.framePacer != nil {
+			e.framePacer.Record(elapsed)
+		}
+		if elapsed <= 33*time.Millisecond {
+			return
+		}
 		now := time.Now().UnixNano()
 		last := e.lastSlowFrameLog.Load()
-		if elapsed > 33*time.Millisecond && now-last >= int64(5*time.Second) && e.lastSlowFrameLog.CompareAndSwap(last, now) {
+		if now-last >= int64(5*time.Second) && e.lastSlowFrameLog.CompareAndSwap(last, now) {
 			logger.Logf(logger.General, logger.LevelWarning, "slow video Frame: %s", elapsed.Round(time.Millisecond))
 		}
 	}()

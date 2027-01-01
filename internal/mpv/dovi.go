@@ -7,29 +7,119 @@ import (
 	"sort"
 )
 
-// DoviInfo is the best-effort identification of an HEVC Dolby Vision RPU.
-// Profile zero and an empty EL indicate that no supported RPU was found.
+// DoviInfo identifies a Dolby Vision configuration or HEVC RPU.
+// Profile zero and an empty EL indicate that no supported profile was found.
 // EL is "FEL", "MEL", or empty when the RPU does not contain enough data.
 type DoviInfo struct {
 	Profile int
 	EL      string
 }
 
-// ScanDovi reads at most limit bytes. Profile identification is inferred from
-// the RPU sequence header, not the container's authoritative configuration.
-// A truncated or unsupported RPU is ignored rather than treated as a match.
+// ScanDovi reads at most limit bytes and stops as soon as it can identify
+// the profile and, for profile 7, the enhancement layer. Preserve incomplete
+// headers and transport packets across reads, not the whole scan window.
 func ScanDovi(r io.Reader, limit int64) (DoviInfo, error) {
 	if r == nil || limit <= 0 {
 		return DoviInfo{}, errors.New("invalid Dolby Vision scan input or limit")
 	}
-	data, err := io.ReadAll(io.LimitReader(r, limit))
-	if err != nil {
-		return DoviInfo{}, err
+	const chunk = 64 << 10
+	buf := make([]byte, min(limit, chunk+maxRPUBytes+3))
+	var streams map[uint16]*doviTSStream
+	var config DoviInfo
+	var raw rpuScanner
+	packetSize, keep, skip := -1, 0, 0
+	emptyReads := 0
+	for {
+		n, err := r.Read(buf[keep : keep+int(min(limit, chunk))])
+		if n == 0 && err == nil {
+			emptyReads++
+			if emptyReads >= 100 {
+				return DoviInfo{}, io.ErrNoProgress
+			}
+			continue
+		}
+		emptyReads = 0
+		limit -= int64(n)
+		final := limit == 0 || err != nil
+		data := buf[:keep+n]
+		if packetSize < 0 {
+			// Detect TS/M2TS only once, after up to three sync bytes.
+			if len(data) < 3*192 && !final {
+				// Short reads can split even the four-byte M2TS prefix. If
+				// there is no possible sync byte yet, a complete raw header
+				// can still finish the scan without waiting for more data.
+				if bytes.IndexByte(data, 0x47) < 0 {
+					if info := scanDoviConfig(data); info.Profile != 0 && info.Profile != 7 {
+						return info, nil
+					}
+					var probe rpuScanner
+					if info, _ := probe.scan(data, false); info.Profile != 0 {
+						return info, nil
+					}
+				}
+				keep = len(data)
+				continue
+			}
+			var offset int
+			packetSize, offset = transportPacketSize(data)
+			if packetSize > 0 {
+				data = data[offset:]
+				streams = make(map[uint16]*doviTSStream)
+			}
+		}
+		var info DoviInfo
+		if packetSize > 0 {
+			info, data = scanTransport(data, packetSize, streams, final)
+		} else {
+			if config.Profile == 0 {
+				config = scanDoviConfig(data)
+				if config.Profile != 0 && config.Profile != 7 {
+					return config, nil
+				}
+			}
+			var tail []byte
+			info, tail = raw.scan(data[skip:], final)
+			// Retain a possible split configuration box independently of
+			// the RPU scanner, without counting old candidates a second time.
+			left := max(len(tail), min(len(data), 31))
+			skip = left - len(tail)
+			data = data[len(data)-left:]
+		}
+		if info.Profile != 0 {
+			if config.Profile != 0 && config.Profile != info.Profile {
+				return config, nil
+			}
+			return info, nil
+		}
+		if err != nil && err != io.EOF {
+			return DoviInfo{}, err
+		}
+		if final {
+			return config, nil
+		}
+		keep = copy(buf, data)
 	}
-	if size, offset := transportPacketSize(data); size != 0 {
-		return scanTransport(data, size, offset), nil
+}
+
+// A version 1 Dolby Vision configuration box has a 24-byte record after
+// the ISO BMFF box header. Only accept supported profiles with an RPU.
+func scanDoviConfig(data []byte) DoviInfo {
+	for len(data) >= 32 {
+		i := bytes.Index(data, []byte("\x00\x00\x00\x20dv"))
+		if i < 0 || len(data)-i < 32 {
+			break
+		}
+		box := data[i : i+32]
+		data = data[i+6:]
+		if (box[6] != 'c' && box[6] != 'v') || box[7] != 'C' || box[8] != 1 || box[9] != 0 || box[11]&4 == 0 {
+			continue
+		}
+		switch profile := int(box[10] >> 1); profile {
+		case 4, 5, 7, 8:
+			return DoviInfo{Profile: profile}
+		}
 	}
-	return scanRPU(data), nil
+	return DoviInfo{}
 }
 
 // HEVC RPU field layout and profile inference follow FFmpeg's LGPL-2.1+
@@ -74,43 +164,55 @@ func (b *doviBits) coeff(kind, denom int) uint64 {
 	return whole<<denom | b.bits(denom)
 }
 
-func scanRPU(data []byte) DoviInfo {
-	needle := []byte{0x7c, 0x01, 0x19}
-	// Limit work on hostile input containing a large number of fake markers.
-	for candidates := 0; len(data) >= len(needle) && candidates < 4096; candidates++ {
+const maxRPUBytes = 16384
+
+type rpuScanner struct{ candidates int }
+
+// scan returns only the suffix that might still form a complete RPU.
+func (s *rpuScanner) scan(data []byte, final bool) (DoviInfo, []byte) {
+	needle := []byte{0x7c, 1, 0x19}
+	for s.candidates < 4096 {
 		i := bytes.Index(data, needle)
 		if i < 0 {
-			break
+			return DoviInfo{}, data[max(0, len(data)-2):]
 		}
-		payload := data[i+3:]
-		// RPU metadata is small; bound malformed input work per candidate.
-		if len(payload) > 16384 {
-			payload = payload[:16384]
+		data = data[i:]
+		payload := data[3:min(len(data), 3+maxRPUBytes)]
+		info, truncated := decodeRPU(payload)
+		if truncated && !final && len(payload) < maxRPUBytes {
+			return DoviInfo{}, data
 		}
-		rbsp := make([]byte, 0, len(payload))
-		zeros := 0
-		for _, c := range payload {
-			if zeros >= 2 && c == 3 {
-				zeros = 0
-				continue
-			}
-			rbsp = append(rbsp, c)
-			if c == 0 {
-				zeros++
-			} else {
-				zeros = 0
-			}
+		s.candidates++
+		if info.Profile != 0 {
+			return info, nil
 		}
-		if info := parseRPU(rbsp); info.Profile != 0 {
-			return info
-		}
-		data = data[i+3:]
+		data = data[3:]
 	}
-	return DoviInfo{}
+	return DoviInfo{}, nil
 }
 
-func parseRPU(payload []byte) DoviInfo {
-	b := &doviBits{data: payload}
+func decodeRPU(payload []byte) (DoviInfo, bool) {
+	var rbsp [maxRPUBytes]byte
+	n, zeros := 0, 0
+	for _, c := range payload {
+		if zeros >= 2 && c == 3 {
+			zeros = 0
+			continue
+		}
+		rbsp[n] = c
+		n++
+		if c == 0 {
+			zeros++
+		} else {
+			zeros = 0
+		}
+	}
+	b := doviBits{data: rbsp[:n]}
+	info := b.parseRPU()
+	return info, b.err
+}
+
+func (b *doviBits) parseRPU() DoviInfo {
 	if b.bits(6) != 2 {
 		return DoviInfo{}
 	}
@@ -246,6 +348,7 @@ func transportPacketSize(data []byte) (int, int) {
 }
 
 type doviTSStream struct {
+	rpuScanner
 	data, header             []byte
 	continuity               byte
 	haveContinuity, inHeader bool
@@ -283,10 +386,10 @@ func (s *doviTSStream) appendPayload(payload []byte, start bool) {
 	s.data = append(s.data, payload...)
 }
 
-func scanTransport(data []byte, size, offset int) DoviInfo {
-	streams := make(map[uint16]*doviTSStream)
-	for pos := offset; pos+188 <= len(data); pos += size {
-		p := data[pos : pos+188]
+func scanTransport(data []byte, size int, streams map[uint16]*doviTSStream, final bool) (DoviInfo, []byte) {
+	for len(data) >= size || (final && len(data) >= 188) {
+		p := data[:188]
+		data = data[min(size, len(data)):]
 		if p[0] != 0x47 || p[1]&0x80 != 0 {
 			continue
 		}
@@ -316,8 +419,8 @@ func scanTransport(data []byte, size, offset int) DoviInfo {
 			discontinuity = continuity != (s.continuity+1)&15
 		}
 		if discontinuity {
-			if info := scanRPU(s.data); info.Profile != 0 {
-				return info
+			if info, _ := s.scan(s.data, true); info.Profile != 0 {
+				return info, nil
 			}
 			s.data, s.header, s.inHeader = nil, nil, false
 		}
@@ -330,9 +433,12 @@ func scanTransport(data []byte, size, offset int) DoviInfo {
 	}
 	sort.Ints(pids)
 	for _, pid := range pids {
-		if info := scanRPU(streams[uint16(pid)].data); info.Profile != 0 {
-			return info
+		s := streams[uint16(pid)]
+		info, tail := s.scan(s.data, final)
+		if info.Profile != 0 {
+			return info, nil
 		}
+		s.data = s.data[:copy(s.data, tail)]
 	}
-	return DoviInfo{}
+	return DoviInfo{}, data
 }

@@ -153,3 +153,66 @@ func TestTVmazeGetSeasonDetail(t *testing.T) {
 		t.Fatalf("unexpected TVmaze season detail: %+v", sc)
 	}
 }
+
+// Calendar seasons can restart their episode numbers every January. Isolate
+// ambiguous dates here because the live catalog changes every week.
+func TestCalendarEpisodeStills(t *testing.T) {
+	t.Run("user finds a translated series and gets only unambiguous episode images from the matching air dates", func(t *testing.T) {
+		// Given a translated series and a catalog using calendar years for seasons.
+		const show = `{"id":5429,"name":"Detective Conan","premiered":"1996-01-08"}`
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/search/shows":
+				io.WriteString(w, `[{"show":`+show+`}]`)
+			case "/shows/5429/akas":
+				io.WriteString(w, `[{"name":"名侦探柯南"}]`)
+			case "/shows/5429":
+				io.WriteString(w, show)
+			case "/shows/5429/episodes":
+				io.WriteString(w, `[
+			{"season":1996,"number":1,"airdate":"1996-01-08","image":{"original":"https://img.example/one.jpg"}},
+			{"season":1997,"number":1,"airdate":"1997-01-13","image":{"original":"https://img.example/forty-three.jpg"}},
+			{"season":1997,"number":2,"airdate":"1997-01-20","image":{"original":"https://img.example/a.jpg"}},
+			{"season":1997,"number":3,"airdate":"1997-01-20","image":{"original":"https://img.example/b.jpg"}}]`)
+			default:
+				io.WriteString(w, `[]`)
+			}
+		}))
+		defer server.Close()
+		ctx := t.Context()
+		db, err := Open(ctx, ":memory:")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		s := NewService(db, nil, nil, nil, ScrapeQueueOptions{Interval: -1})
+		p, err := NewTVmaze(TVmazeOptions{BaseURL: server.URL})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = s.Scrapers.RegisterProvider(p); err != nil {
+			t.Fatal(err)
+		}
+		if err = db.PutMediaItem(ctx, MediaItem{ID: "series", Kind: "series", Title: "名侦探柯南", LocalTitle: true, Year: 1996}); err != nil {
+			t.Fatal(err)
+		}
+		for _, ep := range []Episode{
+			{ID: "1", EpisodeNum: 1, AirDate: "1996-01-08"}, {ID: "43", EpisodeNum: 43, AirDate: "1997-01-13"},
+			{ID: "44", EpisodeNum: 44, AirDate: "1997-01-20"}, {ID: "45", EpisodeNum: 45},
+		} {
+			ep.SeriesID, ep.SeasonNum = "series", 1
+			if err = db.PutEpisode(ctx, ep); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// When the series is enriched.
+		if err = s.ScrapeQueue.Run(ctx, "series"); err != nil {
+			t.Fatal(err)
+		}
+		// Then year boundaries do not reset the number or assign an unrelated still.
+		rows, err := db.ListEpisodes(ctx, "series")
+		if err != nil || len(rows) != 4 || rows[0].StillKey != "https://img.example/one.jpg" || rows[1].StillKey != "https://img.example/forty-three.jpg" || rows[2].StillKey != "" || rows[3].StillKey != "" {
+			t.Fatalf("wrong episode artwork: %+v (%v)", rows, err)
+		}
+	})
+}

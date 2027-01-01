@@ -1,7 +1,10 @@
 package player
 
 import (
+	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -186,9 +189,9 @@ func TestPlaybackNaturalEOFCanTrashAndClose(t *testing.T) {
 func TestPlaybackFailurePolicy(t *testing.T) {
 	dir := t.TempDir()
 	valid := behaviorTestClip(t, filepath.Join(dir, "valid.wav"), "-f", "lavfi", "-i", "sine=d=5")
-	missing := filepath.Join(dir, "missing.wav")
 	for _, policy := range []string{config.PlaybackErrorShow, config.PlaybackErrorSkip, config.PlaybackErrorClose, config.PlaybackErrorIgnore} {
 		t.Run(policy, func(t *testing.T) {
+			missing := filepath.Join(t.TempDir(), "missing.wav")
 			m := behaviorTestManager(t)
 			setBehaviorPref(t, m, config.KeyOnPlaybackError, policy)
 			setBehaviorPref(t, m, config.KeyPauseWhenOpen, true)
@@ -211,13 +214,31 @@ func TestPlaybackFailurePolicy(t *testing.T) {
 					t.Fatal("failed playback did not request window close")
 				}
 			case config.PlaybackErrorShow:
+				waitBehavior(t, c, func(s Snapshot) bool { return s.PlaybackFailure != nil })
+				failed := c.Info.Snapshot()
+				if failed.PlaybackFailure.Title != "missing.wav" || !failed.PlaybackFailure.CanRetry() {
+					t.Fatalf("wrong failure handle: %+v", failed.PlaybackFailure)
+				}
+				if err := c.MovePlaylistItem(0, 1); err != nil {
+					t.Fatal(err)
+				}
+				data, err := os.ReadFile(valid)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(missing, data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := c.RetryPlaybackFailure(failed.PlaybackFailure); err != nil {
+					t.Fatal(err)
+				}
 				waitBehavior(t, c, func(s Snapshot) bool {
-					return s.LastOSD.Type == model.OSDCustom && s.LastOSD.Text == "Playback failed — missing.wav"
+					return s.State == model.StatePaused && s.CurrentURL == missing && s.PlaybackFailure == nil
 				})
 			case config.PlaybackErrorIgnore:
 				waitBehavior(t, c, func(s Snapshot) bool { return s.State == model.StateIdle })
-				if msg := c.Info.Snapshot().LastOSD; msg.Text != "" {
-					t.Fatalf("ignored error displayed %q", msg.Text)
+				if snap := c.Info.Snapshot(); snap.PlaybackFailure != nil || snap.LastOSD.Text != "" {
+					t.Fatal("ignored error was displayed")
 				}
 			}
 			if len(trash) != 0 {
@@ -225,6 +246,45 @@ func TestPlaybackFailurePolicy(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPlaybackFailureRetriesTrackedEpisode(t *testing.T) {
+	m := behaviorTestManager(t)
+	setBehaviorPref(t, m, config.KeyPauseWhenOpen, true)
+	setBehaviorPref(t, m, config.KeyAutoSearchOnlineSub, false)
+	clip := behaviorTestClip(t, filepath.Join(t.TempDir(), "episode.wav"), "-f", "lavfi", "-i", "sine=d=5")
+	mux := http.NewServeMux()
+	mux.HandleFunc("/fresh.wav", func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFile(w, r, clip)
+	})
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	const key = "beeplayer-file:retry-episode"
+	item := TrackedPlaylistItem{
+		PlaylistKey: key,
+		Title:       "Episode 6",
+		IsNetwork:   true,
+		Resolve: func(context.Context) (TrackedMedia, error) {
+			return TrackedMedia{URL: server.URL + "/fresh.wav", DirectStream: true}, nil
+		},
+	}
+	c := m.NewPlayerCoreWithOptions(map[string]string{"vo": "null", "ao": "null", "force-window": "no"})
+	initial := TrackedMedia{URL: server.URL + "/expired.wav", DirectStream: true}
+	if err := c.OpenTrackedPlaylist([]TrackedPlaylistItem{item}, 0, initial); err != nil {
+		t.Fatal(err)
+	}
+	waitBehavior(t, c, func(s Snapshot) bool { return s.PlaybackFailure != nil })
+	failure := c.Info.Snapshot().PlaybackFailure
+	if failure.Title != item.Title || !failure.Network {
+		t.Fatalf("wrong failed episode: %+v", failure)
+	}
+	if err := c.RetryPlaybackFailure(failure); err != nil {
+		t.Fatal(err)
+	}
+	waitBehavior(t, c, func(s Snapshot) bool {
+		return s.State == model.StatePaused && s.Title == item.Title &&
+			s.CurrentURL == server.URL+"/fresh.wav" && s.PlaybackFailure == nil
+	})
 }
 
 func TestPlaybackRecyclePreservesFileIfShellDeletesIt(t *testing.T) {

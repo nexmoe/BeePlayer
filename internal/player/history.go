@@ -11,6 +11,12 @@ import (
 
 const historyCheckpointInterval = 5 * time.Second
 
+type pendingHistorySave struct {
+	store *config.HistoryStore
+	entry model.HistoryEntry
+	add   bool
+}
+
 // playbackHistory keeps progress tied to the loaded file. CurrentURL can
 // already point at the next file by the time mpv reports the previous file ended.
 type playbackHistory struct {
@@ -22,6 +28,14 @@ type playbackHistory struct {
 	closed      bool
 	tracked     *TrackedMedia
 	watched     bool
+	live        bool
+
+	saveMu       sync.Mutex
+	saveCond     *sync.Cond
+	saveStarted  bool
+	saveStopping bool
+	saveInFlight bool
+	pending      []pendingHistorySave
 }
 
 func (c *Core) historyStore() *config.HistoryStore {
@@ -31,14 +45,41 @@ func (c *Core) historyStore() *config.HistoryStore {
 	return c.manager.Deps.History
 }
 
-func (c *Core) recordLoadedFile(location string, paused bool) *TrackedMedia {
+func (c *Core) beginLoadedFile(location string, paused *bool) *TrackedMedia {
 	store := c.historyStore()
 	c.behavior.openMu.Lock()
 	identity := mediaIdentity(location)
 	automatic := !c.behavior.manual[identity]
 	c.behavior.openMu.Unlock()
+	// openURLs publishes the tracked item before releasing openMu.
 	tracked := c.takePendingMedia(identity)
-	if store == nil && tracked == nil {
+	if tracked != nil && tracked.routePaused != nil && *paused != *tracked.routePaused {
+		if c.MPV.SetFlag("pause", *tracked.routePaused) == nil {
+			*paused = *tracked.routePaused
+		}
+	}
+	live, disabled := c.streamCapabilities(location, tracked)
+	if live {
+		c.applyShortBuffer()
+	}
+	c.Info.Update(func(s *Snapshot) {
+		s.Live, s.SeekDisabled = live, disabled
+		if live && disabled {
+			s.Duration = 0
+		}
+		if live {
+			for i := range s.Playlist {
+				item := &s.Playlist[i]
+				if item.IsCurrent || item.IsPlaying {
+					item.Duration, item.Progress, item.Watched = 0, 0, false
+				}
+			}
+		}
+	})
+	if tracked != nil && (live || disabled) {
+		tracked.Resume = 0
+	}
+	if store == nil && tracked == nil && !live {
 		return nil
 	}
 	h := &c.history
@@ -65,8 +106,14 @@ func (c *Core) recordLoadedFile(location string, paused bool) *TrackedMedia {
 		IsNetwork:             localPath(entryURL) == "",
 		AutomaticPlaylistItem: automatic,
 	}
-	h.paused, h.watched = paused, false
+	h.paused, h.watched = *paused, false
+	h.live = live
 	h.lastSaved = time.Time{}
+	if live {
+		// Keep one recent entry without persisting a moving timestamp or an EOF.
+		h.save(store, false, false)
+		return tracked
+	}
 	if seconds, err := c.MPV.GetDouble("duration"); err == nil {
 		h.entry.Duration, _ = historyTime(seconds)
 	}
@@ -90,7 +137,7 @@ func (c *Core) recordHistoryProperty(name string, value any) {
 	h := &c.history
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.entry.URL == "" {
+	if h.entry.URL == "" || h.live {
 		return
 	}
 	switch name {
@@ -127,7 +174,7 @@ func (c *Core) markCurrentHistoryWatched() {
 	h := &c.history
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.entry.URL == "" || h.watched {
+	if h.entry.URL == "" || h.watched || h.live {
 		return
 	}
 	h.watched = true
@@ -144,29 +191,33 @@ func (c *Core) finishHistoryFile(shuttingDown bool) {
 func (c *Core) finishHistoryFileWithReason(shuttingDown, completedEOF bool) bool {
 	h := &c.history
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	offline := h.tracked != nil && h.tracked.OfflineCopy
 	if h.entry.URL != "" {
 		if completedEOF && h.entry.Duration > 0 {
 			h.entry.Progress = h.entry.Duration
 		}
-		h.save(c.historyStore(), completedEOF || h.watched, true)
+		if !h.live {
+			h.save(c.historyStore(), completedEOF || h.watched, true)
+		}
 		if h.tracked != nil {
 			h.tracked.Close()
 			h.tracked = nil
 		}
 		h.playlistKey = ""
+		h.live = false
 		h.entry = model.HistoryEntry{}
 	}
 	h.closed = h.closed || shuttingDown
+	h.mu.Unlock()
+	h.drainSaves(shuttingDown)
 	return offline
 }
 
 func (h *playbackHistory) save(store *config.HistoryStore, watched, final bool) {
 	if h.tracked != nil {
 		if h.tracked.Progress != nil {
-			h.tracked.Progress(TrackedProgress{Position: h.entry.Progress.Seconds(), Duration: h.entry.Duration.Seconds(),
-				Paused: h.paused, Watched: watched, Final: final})
+			h.tracked.Progress(TrackedProgress{Live: h.live, Position: h.entry.Progress.Seconds(), Duration: h.entry.Duration.Seconds(),
+				Paused: h.paused, Watched: watched, Final: final, Started: h.lastSaved.IsZero(), RecordedAt: time.Now()})
 		}
 		h.lastSaved = time.Now()
 		return
@@ -174,14 +225,90 @@ func (h *playbackHistory) save(store *config.HistoryStore, watched, final bool) 
 	if store == nil {
 		return
 	}
-	var err error
-	if h.lastSaved.IsZero() {
-		err = store.Add(h.entry)
-	} else {
-		err = store.UpdateProgress(h.entry)
+	add := h.lastSaved.IsZero()
+	if add {
+		if err := store.Add(h.entry); err == nil {
+			h.lastSaved = time.Now()
+		}
+		return
 	}
-	if err == nil {
-		h.lastSaved = time.Now()
+	// Persist periodic and final UpdateProgress writes asynchronously so disk
+	// fsync never blocks mpv's event dispatch goroutine. finishHistoryFile
+	// drains the queue before returning so final checkpoints stay synchronous.
+	h.enqueueSave(pendingHistorySave{store: store, entry: h.entry})
+	h.lastSaved = time.Now()
+}
+
+func (h *playbackHistory) enqueueSave(item pendingHistorySave) {
+	h.saveMu.Lock()
+	if h.saveCond == nil {
+		h.saveCond = sync.NewCond(&h.saveMu)
+	}
+	if !h.saveStarted {
+		h.saveStarted = true
+		h.saveStopping = false
+		go h.runSaveWorker()
+	}
+	if n := len(h.pending); n > 0 {
+		last := &h.pending[n-1]
+		if last.store == item.store && last.entry.URL == item.entry.URL && last.entry.Date.Equal(item.entry.Date) && !last.add && !item.add {
+			last.entry = item.entry
+			h.saveCond.Signal()
+			h.saveMu.Unlock()
+			return
+		}
+	}
+	h.pending = append(h.pending, item)
+	h.saveCond.Signal()
+	h.saveMu.Unlock()
+}
+
+func (h *playbackHistory) runSaveWorker() {
+	for {
+		h.saveMu.Lock()
+		for len(h.pending) == 0 && !h.saveStopping {
+			h.saveCond.Wait()
+		}
+		if len(h.pending) == 0 && h.saveStopping {
+			h.saveStarted = false
+			h.saveCond.Broadcast()
+			h.saveMu.Unlock()
+			return
+		}
+		item := h.pending[0]
+		copy(h.pending, h.pending[1:])
+		h.pending[len(h.pending)-1] = pendingHistorySave{}
+		h.pending = h.pending[:len(h.pending)-1]
+		h.saveInFlight = true
+		h.saveMu.Unlock()
+
+		if item.add {
+			_ = item.store.Add(item.entry)
+		} else {
+			_ = item.store.UpdateProgress(item.entry)
+		}
+
+		h.saveMu.Lock()
+		h.saveInFlight = false
+		if len(h.pending) == 0 {
+			h.saveCond.Broadcast()
+		}
+		h.saveMu.Unlock()
+	}
+}
+
+func (h *playbackHistory) drainSaves(shutdown bool) {
+	h.saveMu.Lock()
+	defer h.saveMu.Unlock()
+	if !h.saveStarted && len(h.pending) == 0 && !h.saveInFlight {
+		return
+	}
+	if shutdown {
+		h.saveStopping = true
+		h.saveCond.Broadcast()
+	}
+	for len(h.pending) > 0 || h.saveInFlight || (shutdown && h.saveStarted) {
+		h.saveCond.Wait()
 	}
 }
 

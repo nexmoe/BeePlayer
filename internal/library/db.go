@@ -10,14 +10,167 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo/plugins/sqlite"
+	"github.com/nexmoe/BeePlayer/internal/vfs"
 )
 
-type DB struct{ db *sqlite.DB }
+// CatalogMask identifies subsets of the seven tables included in CatalogSnapshot.
+type CatalogMask uint8
+
+const (
+	CatalogItems CatalogMask = 1 << iota
+	CatalogFiles
+	CatalogEpisodes
+	CatalogProgress
+	CatalogSources
+	CatalogFavorites
+	CatalogDownloads
+
+	CatalogAll CatalogMask = CatalogItems | CatalogFiles | CatalogEpisodes |
+		CatalogProgress | CatalogSources | CatalogFavorites | CatalogDownloads
+)
+
+const catalogTableCount = 7
+
+// CatalogVersion extends SnapshotVersion with per-table write counters so
+// caches can reload only the catalog tables touched since their last snapshot.
+type CatalogVersion struct {
+	Seq     [2]int64
+	Tracked uint64
+	Tables  [catalogTableCount]uint64
+}
+
+// DirtyTables returns the subset of catalog tables modified between prev and
+// next. If an untagged or external write occurred, it conservatively returns
+// CatalogAll.
+func DirtyTables(prev, next CatalogVersion) CatalogMask {
+	if prev == next {
+		return 0
+	}
+	if next.Seq[0] <= prev.Seq[0] {
+		return CatalogAll
+	}
+	deltaSeq := uint64(next.Seq[0] - prev.Seq[0])
+	if next.Tracked < prev.Tracked || next.Tracked-prev.Tracked != deltaSeq {
+		return CatalogAll
+	}
+	var mask CatalogMask
+	for i := range next.Tables {
+		if next.Tables[i] != prev.Tables[i] {
+			mask |= 1 << i
+		}
+	}
+	return mask
+}
+
+type DB struct {
+	db            librarySQL
+	readDB        *sqlite.DB
+	writeSeq      atomic.Uint64
+	trackedWrites atomic.Uint64
+	tableSeqs     [catalogTableCount]atomic.Uint64
+
+	searchMu  sync.RWMutex
+	searchIdx *memSearchIndex
+}
+
+func (d *DB) recordTrackedWrite(mask CatalogMask) {
+	if mask != 0 {
+		for i := range d.tableSeqs {
+			if mask&(1<<i) != 0 {
+				d.tableSeqs[i].Add(1)
+			}
+		}
+	}
+	d.trackedWrites.Add(1)
+	d.writeSeq.Add(1)
+}
+
+// All library writes, including scanner batches and scraper transactions,
+// pass through this boundary. Bump the generation only after a successful
+// commit. Queries inside a write transaction continue to use its sqlite.Tx.
+type librarySQL struct {
+	writer *sqlite.DB
+	owner  *DB
+}
+
+func (s librarySQL) Query(ctx context.Context, query string, args ...any) (sqlite.Rows, error) {
+	return s.owner.reader().Query(ctx, query, args...)
+}
+
+func (s librarySQL) Execute(ctx context.Context, query string, args ...any) (sqlite.Result, error) {
+	result, err := s.writer.Execute(ctx, query, args...)
+	if err == nil {
+		s.owner.writeSeq.Add(1)
+	}
+	return result, err
+}
+
+func (s librarySQL) ExecuteTables(ctx context.Context, mask CatalogMask, query string, args ...any) (sqlite.Result, error) {
+	result, err := s.writer.Execute(ctx, query, args...)
+	if err == nil {
+		s.owner.recordTrackedWrite(mask)
+	}
+	return result, err
+}
+
+func (s librarySQL) Transaction(ctx context.Context, statements []sqlite.Statement) ([]sqlite.Result, error) {
+	results, err := s.writer.Transaction(ctx, statements)
+	if err == nil {
+		s.owner.writeSeq.Add(1)
+	}
+	return results, err
+}
+
+func (s librarySQL) TransactionTables(ctx context.Context, mask CatalogMask, statements []sqlite.Statement) ([]sqlite.Result, error) {
+	results, err := s.writer.Transaction(ctx, statements)
+	if err == nil {
+		s.owner.recordTrackedWrite(mask)
+	}
+	return results, err
+}
+
+func (s librarySQL) TransactionFunc(ctx context.Context, fn func(*sqlite.Tx) error) error {
+	err := s.writer.TransactionFunc(ctx, fn)
+	if err == nil {
+		s.owner.writeSeq.Add(1)
+	}
+	return err
+}
+
+func (s librarySQL) TransactionFuncTables(ctx context.Context, mask CatalogMask, fn func(*sqlite.Tx) error) error {
+	err := s.writer.TransactionFunc(ctx, fn)
+	if err == nil {
+		s.owner.recordTrackedWrite(mask)
+	}
+	return err
+}
+
+func (s librarySQL) TransactionFuncTablesDynamic(ctx context.Context, fn func(*sqlite.Tx) (CatalogMask, error)) error {
+	var mask CatalogMask
+	err := s.writer.TransactionFunc(ctx, func(tx *sqlite.Tx) error {
+		var err error
+		mask, err = fn(tx)
+		return err
+	})
+	if err == nil {
+		s.owner.recordTrackedWrite(mask)
+	}
+	return err
+}
+
+func (d *DB) reader() *sqlite.DB {
+	if d.readDB != nil {
+		return d.readDB
+	}
+	return d.db.writer
+}
 
 type Options struct {
 	// HistoryPath optionally imports an existing history.json on open.
@@ -37,9 +190,11 @@ func Open(ctx context.Context, filename string, options ...Options) (*DB, error)
 	if err != nil {
 		return nil, err
 	}
+	d := &DB{}
+	d.db = librarySQL{writer: database, owner: d}
 	defer func() {
 		if err != nil {
-			database.Close()
+			d.Close()
 		}
 	}()
 	if _, err = database.Query(ctx, `PRAGMA journal_mode=WAL`); err != nil {
@@ -48,21 +203,23 @@ func Open(ctx context.Context, filename string, options ...Options) (*DB, error)
 	if _, err = database.Execute(ctx, `PRAGMA foreign_keys=ON`); err != nil {
 		return nil, err
 	}
-	for _, pragma := range []string{
-		"PRAGMA synchronous=NORMAL",
-		"PRAGMA temp_store=MEMORY",
-		"PRAGMA cache_size=-32000",
-		"PRAGMA mmap_size=268435456",
-		"PRAGMA busy_timeout=5000",
-	} {
-		if _, err = database.Query(ctx, pragma); err != nil {
-			return nil, err
-		}
+	if err = configureConnection(ctx, database); err != nil {
+		return nil, err
 	}
 	if err = migrateSchema(ctx, database); err != nil {
 		return nil, err
 	}
-	d := &DB{database}
+	// MyGo serializes operations on each handle. A separate WAL reader can
+	// keep serving committed data while the scanner updates the FTS index.
+	if filename != ":memory:" {
+		d.readDB, err = sqlite.Open(ctx, filename, sqlite.OpenOptions{ReadOnly: true, BusyTimeout: 5 * time.Second})
+		if err != nil {
+			return nil, err
+		}
+		if err = configureConnection(ctx, d.readDB); err != nil {
+			return nil, err
+		}
+	}
 	if err = d.migrateSeriesSeasonMetadata(ctx); err != nil {
 		return nil, err
 	}
@@ -76,18 +233,71 @@ func Open(ctx context.Context, filename string, options ...Options) (*DB, error)
 	return d, nil
 }
 
-func (d *DB) Close() error { return d.db.Close() }
+func configureConnection(ctx context.Context, db *sqlite.DB) error {
+	for _, pragma := range []string{
+		"PRAGMA synchronous=NORMAL",
+		"PRAGMA temp_store=MEMORY",
+		"PRAGMA cache_size=-32000",
+		"PRAGMA mmap_size=268435456",
+		"PRAGMA busy_timeout=5000",
+	} {
+		if _, err := db.Query(ctx, pragma); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
-// SnapshotVersion covers writes on this connection (including triggers,
-// sync and scraper transactions) and commits from other connections. Only
-// compare versions obtained from the same DB.
+func (d *DB) Close() error {
+	d.searchMu.Lock()
+	d.searchIdx = nil
+	d.searchMu.Unlock()
+	var err error
+	if d.readDB != nil {
+		err = d.readDB.Close()
+	}
+	return errors.Join(err, d.db.writer.Close())
+}
+
+// SnapshotVersion is local to this DB. The WAL reader sees commits by both
+// our writer and external connections through its own data_version. A private
+// in-memory database cannot be modified externally and tracks every committed
+// write through writeSeq.
 func (d *DB) SnapshotVersion(ctx context.Context) ([2]int64, error) {
-	rows, err := d.db.Query(ctx, "SELECT total_changes(), data_version FROM pragma_data_version")
+	v, err := d.CatalogSnapshotVersion(ctx)
 	if err != nil {
 		return [2]int64{}, err
 	}
-	row := rows.Values[0]
-	return [2]int64{row[0].(int64), row[1].(int64)}, nil
+	return v.Seq, nil
+}
+
+// CatalogSnapshotVersion captures the database snapshot version along with
+// per-table write counters for incremental catalog reloads.
+func (d *DB) CatalogSnapshotVersion(ctx context.Context) (CatalogVersion, error) {
+	var v CatalogVersion
+	if d.readDB != nil {
+		seq := d.writeSeq.Load()
+		tracked := d.trackedWrites.Load()
+		for i := range d.tableSeqs {
+			v.Tables[i] = d.tableSeqs[i].Load()
+		}
+		rows, err := d.reader().Query(ctx, "PRAGMA data_version")
+		if err != nil {
+			return CatalogVersion{}, err
+		}
+		v.Seq = [2]int64{int64(seq), rows.Values[0][0].(int64)}
+		v.Tracked = tracked
+		return v, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return CatalogVersion{}, err
+	}
+	v.Seq = [2]int64{int64(d.writeSeq.Load()), 1}
+	v.Tracked = d.trackedWrites.Load()
+	for i := range d.tableSeqs {
+		v.Tables[i] = d.tableSeqs[i].Load()
+	}
+	return v, nil
 }
 
 type Source struct {
@@ -133,20 +343,27 @@ type SeasonMetadata struct {
 }
 
 type MediaMetadata struct {
-	Live        bool                   `json:"live,omitempty"`
-	Genres      []string               `json:"genres,omitempty"`
-	Status      string                 `json:"status,omitempty"`
-	Countries   []string               `json:"countries,omitempty"`
-	RuntimeSec  float64                `json:"runtimeSec,omitempty"`
-	Directors   []string               `json:"directors,omitempty"`
-	Cast        []string               `json:"cast,omitempty"`
-	CastMembers []CastMember           `json:"castMembers,omitempty"`
-	Tagline     string                 `json:"tagline,omitempty"`
-	Ratings     []MediaRating          `json:"ratings,omitempty"`
-	Seasons     map[int]SeasonMetadata `json:"seasons,omitempty"`
+	CatalogID     string                    `json:"catalogId,omitempty"`
+	PluginTitle   string                    `json:"pluginTitle,omitempty"`
+	PluginYear    int                       `json:"pluginYear,omitempty"`
+	PluginLibrary *vfs.PluginClassification `json:"pluginLibrary,omitempty"`
+	Live          bool                      `json:"live,omitempty"`
+	Genres        []string                  `json:"genres,omitempty"`
+	Status        string                    `json:"status,omitempty"`
+	Countries     []string                  `json:"countries,omitempty"`
+	RuntimeSec    float64                   `json:"runtimeSec,omitempty"`
+	Directors     []string                  `json:"directors,omitempty"`
+	Cast          []string                  `json:"cast,omitempty"`
+	CastMembers   []CastMember              `json:"castMembers,omitempty"`
+	Tagline       string                    `json:"tagline,omitempty"`
+	Ratings       []MediaRating             `json:"ratings,omitempty"`
+	Seasons       map[int]SeasonMetadata    `json:"seasons,omitempty"`
 }
 
 func DecodeMediaMetadata(raw string) MediaMetadata {
+	if len(raw) == 0 || raw == "{}" {
+		return MediaMetadata{}
+	}
 	if strings.TrimSpace(raw) == "" {
 		return MediaMetadata{}
 	}
@@ -156,7 +373,7 @@ func DecodeMediaMetadata(raw string) MediaMetadata {
 }
 
 func EncodeMediaMetadata(m MediaMetadata) string {
-	if !m.Live && len(m.Genres) == 0 && m.Status == "" && len(m.Countries) == 0 &&
+	if m.CatalogID == "" && m.PluginLibrary == nil && !m.Live && len(m.Genres) == 0 && m.Status == "" && len(m.Countries) == 0 &&
 		m.RuntimeSec <= 0 && len(m.Directors) == 0 && len(m.Cast) == 0 &&
 		len(m.CastMembers) == 0 && m.Tagline == "" && len(m.Ratings) == 0 &&
 		len(m.Seasons) == 0 {
@@ -254,17 +471,23 @@ func readText(value any) string {
 }
 
 type table[T any] struct {
-	name    string
-	columns []string
-	values  func(T) []any
-	decode  func([]any) T
+	name       string
+	columns    []string
+	selectCols []string
+	values     func(T) []any
+	decode     func([]any) T
 
 	selectPrefix, insertSQL, upsertSQL, deleteSQL, getSQL string
 	selects                                               sync.Map // static list/lookup suffix -> complete SQL
+	inserts                                               sync.Map // bounded scan batch size -> multi-row INSERT
 }
 
 func newTable[T any](t *table[T]) *table[T] {
+	if len(t.selectCols) == 0 {
+		t.selectCols = t.columns
+	}
 	columns := strings.Join(t.columns, ",")
+	selectColumns := strings.Join(t.selectCols, ",")
 	args := strings.TrimSuffix(strings.Repeat("?,", len(t.columns)), ",")
 	updates := make([]string, 0, len(t.columns)-1)
 	for _, column := range t.columns[1:] {
@@ -272,7 +495,7 @@ func newTable[T any](t *table[T]) *table[T] {
 	}
 	key := t.columns[0]
 	where := "WHERE " + key + "=?"
-	t.selectPrefix = "SELECT " + columns + " FROM " + t.name + " "
+	t.selectPrefix = "SELECT " + selectColumns + " FROM " + t.name + " "
 	t.getSQL = t.selectPrefix + where
 	t.selects.Store(where, t.getSQL)
 	t.deleteSQL = "DELETE FROM " + t.name + " " + where
@@ -283,6 +506,16 @@ func newTable[T any](t *table[T]) *table[T] {
 
 func (t *table[T]) upsert() string { return t.upsertSQL }
 func (t *table[T]) insert() string { return t.insertSQL }
+
+func (t *table[T]) insertMany(n int) string {
+	if query, ok := t.inserts.Load(n); ok {
+		return query.(string)
+	}
+	_, params, _ := strings.Cut(t.insertSQL, " VALUES ")
+	query := t.insertSQL + strings.Repeat(","+params, n-1)
+	t.inserts.Store(n, query)
+	return query
+}
 
 // Callers use constant suffixes and bind all variable data as arguments.
 func (t *table[T]) selectSQL(suffix string) string {
@@ -299,8 +532,21 @@ func (t *table[T]) put(ctx context.Context, d *DB, v T) error {
 	return err
 }
 
+func (t *table[T]) putTable(ctx context.Context, d *DB, mask CatalogMask, v T) error {
+	_, err := d.db.ExecuteTables(ctx, mask, t.upsert(), t.values(v)...)
+	return err
+}
+
+func (t *table[T]) removeTable(ctx context.Context, d *DB, mask CatalogMask, id string) error {
+	_, err := d.db.ExecuteTables(ctx, mask, t.deleteSQL, id)
+	return err
+}
+
 func (t *table[T]) list(ctx context.Context, d *DB, suffix string, args ...any) ([]T, error) {
-	rows, err := d.db.Query(ctx, t.selectSQL(suffix), args...)
+	return t.decodeRows(d.reader().Query(ctx, t.selectSQL(suffix), args...))
+}
+
+func (t *table[T]) decodeRows(rows sqlite.Rows, err error) ([]T, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -312,7 +558,7 @@ func (t *table[T]) list(ctx context.Context, d *DB, suffix string, args ...any) 
 }
 
 func (t *table[T]) get(ctx context.Context, d *DB, id string) (T, error) {
-	rows, err := d.db.Query(ctx, t.getSQL, id)
+	rows, err := d.reader().Query(ctx, t.getSQL, id)
 	if err == nil && len(rows.Values) > 0 {
 		return t.decode(rows.Values[0]), nil
 	}
@@ -343,8 +589,9 @@ var sources = newTable(&table[Source]{
 })
 
 var items = newTable(&table[MediaItem]{
-	name:    "media_items",
-	columns: strings.Fields("id kind title original_title sort_title year overview rating poster_key backdrop_key external_ids_json scrape_locked added_at updated_at pinyin_full pinyin_initials normalized grams derived_pinyin derived_initials local_title scrape_pending creator platform source_url metadata_json"),
+	name:       "media_items",
+	columns:    strings.Fields("id kind title original_title sort_title year overview rating poster_key backdrop_key external_ids_json scrape_locked added_at updated_at pinyin_full pinyin_initials normalized grams derived_pinyin derived_initials local_title scrape_pending creator platform source_url metadata_json"),
+	selectCols: strings.Fields("id kind title original_title sort_title year overview rating poster_key backdrop_key external_ids_json scrape_locked added_at updated_at pinyin_full pinyin_initials local_title scrape_pending creator platform source_url metadata_json"),
 	values: func(v MediaItem) []any {
 		full, initials, normalized, grams := itemIndex(v)
 		return []any{v.ID, v.Kind, v.Title, v.OriginalTitle, v.SortTitle, v.Year, v.Overview, v.Rating, v.PosterKey, v.BackdropKey, v.ExternalIDsJSON, v.ScrapeLocked, timeValue(v.AddedAt), timeValue(v.UpdatedAt), v.PinyinFull, v.PinyinInitials, normalized, grams, full, initials, v.LocalTitle, v.scrapePending, v.Creator, v.Platform, v.SourceURL, v.MetadataJSON}
@@ -354,8 +601,8 @@ var items = newTable(&table[MediaItem]{
 			ID: readText(r[0]), Kind: readText(r[1]), Title: readText(r[2]), OriginalTitle: readText(r[3]), SortTitle: readText(r[4]), Year: int(r[5].(int64)),
 			Overview: readText(r[6]), Rating: r[7].(float64), PosterKey: readText(r[8]), BackdropKey: readText(r[9]), ExternalIDsJSON: readText(r[10]),
 			ScrapeLocked: r[11].(int64) != 0, AddedAt: readTime(r[12].(int64)), UpdatedAt: readTime(r[13].(int64)),
-			PinyinFull: readText(r[14]), PinyinInitials: readText(r[15]), LocalTitle: r[20].(int64) != 0, scrapePending: r[21].(int64) != 0,
-			Creator: readText(r[22]), Platform: readText(r[23]), SourceURL: readText(r[24]), MetadataJSON: readText(r[25]),
+			PinyinFull: readText(r[14]), PinyinInitials: readText(r[15]), LocalTitle: r[16].(int64) != 0, scrapePending: r[17].(int64) != 0,
+			Creator: readText(r[18]), Platform: readText(r[19]), SourceURL: readText(r[20]), MetadataJSON: readText(r[21]),
 		}
 	},
 })
@@ -372,8 +619,9 @@ var episodes = newTable(&table[Episode]{
 })
 
 var files = newTable(&table[MediaFile]{
-	name:    "media_files",
-	columns: strings.Fields("id item_id episode_id source_id path size etag duration_sec codec_summary_json is_local_copy origin_file_id file_stem mtime_ns display_name scan_assets"),
+	name:       "media_files",
+	columns:    strings.Fields("id item_id episode_id source_id path size etag duration_sec codec_summary_json is_local_copy origin_file_id file_stem mtime_ns display_name scan_assets"),
+	selectCols: strings.Fields("id item_id episode_id source_id path size etag duration_sec codec_summary_json is_local_copy origin_file_id mtime_ns display_name scan_assets"),
 	values: func(v MediaFile) []any {
 		filename := firstText(v.DisplayName, path.Base(filepath.ToSlash(v.Path)))
 		stem := strings.TrimSuffix(filename, path.Ext(filename))
@@ -382,7 +630,7 @@ var files = newTable(&table[MediaFile]{
 	decode: func(r []any) MediaFile {
 		return MediaFile{
 			ID: readText(r[0]), ItemID: readText(r[1]), EpisodeID: readText(r[2]), SourceID: readText(r[3]), Path: readText(r[4]),
-			Size: r[5].(int64), ETag: readText(r[6]), DurationSec: r[7].(float64), CodecSummaryJSON: readText(r[8]), IsLocalCopy: r[9].(int64) != 0, OriginFileID: readText(r[10]), ModTime: readMtime(r[12].(int64)), DisplayName: readText(r[13]), scanAssets: readText(r[14]),
+			Size: r[5].(int64), ETag: readText(r[6]), DurationSec: r[7].(float64), CodecSummaryJSON: readText(r[8]), IsLocalCopy: r[9].(int64) != 0, OriginFileID: readText(r[10]), ModTime: readMtime(r[11].(int64)), DisplayName: readText(r[12]), scanAssets: readText(r[13]),
 		}
 	},
 })
@@ -416,6 +664,197 @@ var downloads = newTable(&table[Download]{
 	},
 })
 
+const (
+	itemsOrder     = "ORDER BY sort_title,title,id"
+	filesOrder     = "ORDER BY path,id"
+	episodesOrder  = "ORDER BY series_id, season_num, episode_num"
+	progressOrder  = "ORDER BY last_played_at DESC,media_key"
+	sourcesOrder   = "ORDER BY name,id"
+	downloadsOrder = "ORDER BY rowid"
+)
+
+// CatalogSnapshot contains the ordered rows needed to build the Welcome
+// index. All seven lists come from one committed version of the database.
+type CatalogSnapshot struct {
+	Items     []MediaItem
+	Files     []MediaFile
+	Episodes  []Episode
+	Progress  []WatchProgress
+	Sources   []Source
+	Favorites []string
+	Downloads []Download
+}
+
+const (
+	catalogItemsSQL = "SELECT id,kind,title,original_title,sort_title,year,overview,rating,poster_key,backdrop_key,external_ids_json,scrape_locked,added_at,scrape_pending,creator,platform,source_url,metadata_json FROM media_items"
+	catalogFilesSQL = "SELECT id,item_id,episode_id,source_id,path,size,duration_sec,codec_summary_json,is_local_copy,origin_file_id,mtime_ns,display_name FROM media_files"
+	catalogEpsSQL   = "SELECT id,series_id,season_num,episode_num,title,overview,still_key,runtime_sec,air_date FROM episodes"
+)
+
+func decodeCatalogItems(rows sqlite.Rows, err error) ([]MediaItem, error) {
+	if err != nil {
+		return nil, err
+	}
+	out := make([]MediaItem, len(rows.Values))
+	for i, r := range rows.Values {
+		out[i] = MediaItem{
+			ID: readText(r[0]), Kind: readText(r[1]), Title: readText(r[2]), OriginalTitle: readText(r[3]),
+			SortTitle: readText(r[4]), Year: int(r[5].(int64)), Overview: readText(r[6]), Rating: r[7].(float64),
+			PosterKey: readText(r[8]), BackdropKey: readText(r[9]), ExternalIDsJSON: readText(r[10]),
+			ScrapeLocked: r[11].(int64) != 0, AddedAt: readTime(r[12].(int64)), scrapePending: r[13].(int64) != 0,
+			Creator: readText(r[14]), Platform: readText(r[15]), SourceURL: readText(r[16]), MetadataJSON: readText(r[17]),
+		}
+	}
+	slices.SortFunc(out, func(a, b MediaItem) int {
+		if c := strings.Compare(a.SortTitle, b.SortTitle); c != 0 {
+			return c
+		}
+		if c := strings.Compare(a.Title, b.Title); c != 0 {
+			return c
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	return out, nil
+}
+
+func decodeCatalogFiles(rows sqlite.Rows, err error) ([]MediaFile, error) {
+	if err != nil {
+		return nil, err
+	}
+	out := make([]MediaFile, len(rows.Values))
+	for i, r := range rows.Values {
+		out[i] = MediaFile{
+			ID: readText(r[0]), ItemID: readText(r[1]), EpisodeID: readText(r[2]), SourceID: readText(r[3]),
+			Path: readText(r[4]), Size: r[5].(int64), DurationSec: r[6].(float64), CodecSummaryJSON: readText(r[7]),
+			IsLocalCopy: r[8].(int64) != 0, OriginFileID: readText(r[9]), ModTime: readMtime(r[10].(int64)),
+			DisplayName: readText(r[11]),
+		}
+	}
+	slices.SortFunc(out, func(a, b MediaFile) int {
+		if c := strings.Compare(a.Path, b.Path); c != 0 {
+			return c
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	return out, nil
+}
+
+func decodeCatalogEpisodes(rows sqlite.Rows, err error) ([]Episode, error) {
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Episode, len(rows.Values))
+	for i, r := range rows.Values {
+		out[i] = Episode{
+			ID: readText(r[0]), SeriesID: readText(r[1]), SeasonNum: int(r[2].(int64)), EpisodeNum: int(r[3].(int64)),
+			Title: readText(r[4]), Overview: readText(r[5]), StillKey: readText(r[6]), RuntimeSec: r[7].(float64),
+			AirDate: readText(r[8]),
+		}
+	}
+	slices.SortFunc(out, func(a, b Episode) int {
+		if c := strings.Compare(a.SeriesID, b.SeriesID); c != 0 {
+			return c
+		}
+		if a.SeasonNum != b.SeasonNum {
+			if a.SeasonNum < b.SeasonNum {
+				return -1
+			}
+			return 1
+		}
+		if a.EpisodeNum < b.EpisodeNum {
+			return -1
+		}
+		if a.EpisodeNum > b.EpisodeNum {
+			return 1
+		}
+		return 0
+	})
+	return out, nil
+}
+
+func (d *DB) ReadCatalog(ctx context.Context) (CatalogSnapshot, error) {
+	return d.ReadCatalogMasked(ctx, CatalogAll)
+}
+
+// ReadCatalogMasked loads only the tables selected by mask from a consistent
+// snapshot of the database.
+func (d *DB) ReadCatalogMasked(ctx context.Context, mask CatalogMask) (CatalogSnapshot, error) {
+	mask &= CatalogAll
+	if mask == 0 {
+		return CatalogSnapshot{}, ctx.Err()
+	}
+	var snapshot CatalogSnapshot
+	// Fast path: a single SELECT is already atomic in SQLite WAL mode and
+	// avoids BEGIN/COMMIT FFI round trips on hot incremental reloads.
+	if mask&(mask-1) == 0 {
+		r := d.reader()
+		var err error
+		switch mask {
+		case CatalogItems:
+			snapshot.Items, err = decodeCatalogItems(r.Query(ctx, catalogItemsSQL))
+		case CatalogFiles:
+			snapshot.Files, err = decodeCatalogFiles(r.Query(ctx, catalogFilesSQL))
+		case CatalogEpisodes:
+			snapshot.Episodes, err = decodeCatalogEpisodes(r.Query(ctx, catalogEpsSQL))
+		case CatalogProgress:
+			snapshot.Progress, err = progress.decodeRows(r.Query(ctx, progress.selectSQL(progressOrder)))
+		case CatalogSources:
+			snapshot.Sources, err = sources.decodeRows(r.Query(ctx, sources.selectSQL(sourcesOrder)))
+		case CatalogFavorites:
+			snapshot.Favorites, err = decodeFavorites(r.Query(ctx, listFavoritesSQL))
+		case CatalogDownloads:
+			snapshot.Downloads, err = downloads.decodeRows(r.Query(ctx, downloads.selectSQL(downloadsOrder)))
+		}
+		if err != nil {
+			return CatalogSnapshot{}, err
+		}
+		return snapshot, nil
+	}
+	err := d.reader().TransactionFunc(ctx, func(tx *sqlite.Tx) error {
+		var err error
+		// Sequential table scans + in-memory Go sorting avoid SQLite's multi-MB
+		// temp B-tree sorts and random secondary-index lookups on large catalogs.
+		if mask&CatalogItems != 0 {
+			if snapshot.Items, err = decodeCatalogItems(tx.Query(catalogItemsSQL)); err != nil {
+				return err
+			}
+		}
+		if mask&CatalogFiles != 0 {
+			if snapshot.Files, err = decodeCatalogFiles(tx.Query(catalogFilesSQL)); err != nil {
+				return err
+			}
+		}
+		if mask&CatalogEpisodes != 0 {
+			if snapshot.Episodes, err = decodeCatalogEpisodes(tx.Query(catalogEpsSQL)); err != nil {
+				return err
+			}
+		}
+		if mask&CatalogProgress != 0 {
+			if snapshot.Progress, err = progress.decodeRows(tx.Query(progress.selectSQL(progressOrder))); err != nil {
+				return err
+			}
+		}
+		if mask&CatalogSources != 0 {
+			if snapshot.Sources, err = sources.decodeRows(tx.Query(sources.selectSQL(sourcesOrder))); err != nil {
+				return err
+			}
+		}
+		if mask&CatalogFavorites != 0 {
+			if snapshot.Favorites, err = decodeFavorites(tx.Query(listFavoritesSQL)); err != nil {
+				return err
+			}
+		}
+		if mask&CatalogDownloads != 0 {
+			snapshot.Downloads, err = downloads.decodeRows(tx.Query(downloads.selectSQL(downloadsOrder)))
+		}
+		return err
+	})
+	if err != nil {
+		return CatalogSnapshot{}, err
+	}
+	return snapshot, nil
+}
+
 func (d *DB) PutSource(ctx context.Context, v Source) error {
 	// Protocol constructors accept credentials separately from public options.
 	// Reject credential-bearing URLs here as a second line of defense.
@@ -431,7 +870,7 @@ func (d *DB) PutSource(ctx context.Context, v Source) error {
 	if err := validateSourceConfig(v.ConfigJSON); err != nil {
 		return err
 	}
-	return d.db.TransactionFunc(ctx, func(tx *sqlite.Tx) error {
+	return d.db.TransactionFuncTables(ctx, CatalogSources, func(tx *sqlite.Tx) error {
 		record := SyncRecord{Kind: SyncSource, Key: v.ID, UpdatedAt: timeValue(v.UpdatedAt)}
 		if err := nextSyncStamp(tx, &record); err != nil {
 			return err
@@ -451,22 +890,26 @@ func (d *DB) GetSource(ctx context.Context, id string) (Source, error) {
 	return sources.get(ctx, d, id)
 }
 func (d *DB) ListSources(ctx context.Context) ([]Source, error) {
-	return sources.list(ctx, d, "ORDER BY name,id")
+	return sources.list(ctx, d, sourcesOrder)
 }
 func (d *DB) DeleteSource(ctx context.Context, id string) error {
 	return d.deleteSyncable(ctx, SyncSource, id)
 }
 
-func (d *DB) PutMediaItem(ctx context.Context, v MediaItem) error { return items.put(ctx, d, v) }
+func (d *DB) PutMediaItem(ctx context.Context, v MediaItem) error {
+	return items.putTable(ctx, d, CatalogItems, v)
+}
 func (d *DB) GetMediaItem(ctx context.Context, id string) (MediaItem, error) {
 	return items.get(ctx, d, id)
 }
 func (d *DB) ListMediaItems(ctx context.Context) ([]MediaItem, error) {
-	return items.list(ctx, d, "ORDER BY sort_title,title,id")
+	return items.list(ctx, d, itemsOrder)
 }
 func (d *DB) DeleteMediaItem(ctx context.Context, id string) error { return items.remove(ctx, d, id) }
 
-func (d *DB) PutEpisode(ctx context.Context, v Episode) error { return episodes.put(ctx, d, v) }
+func (d *DB) PutEpisode(ctx context.Context, v Episode) error {
+	return episodes.putTable(ctx, d, CatalogEpisodes, v)
+}
 func (d *DB) GetEpisode(ctx context.Context, id string) (Episode, error) {
 	return episodes.get(ctx, d, id)
 }
@@ -476,18 +919,20 @@ func (d *DB) ListEpisodes(ctx context.Context, seriesID string) ([]Episode, erro
 
 // ListAllEpisodes returns episodes grouped by series and in playback order.
 func (d *DB) ListAllEpisodes(ctx context.Context) ([]Episode, error) {
-	return episodes.list(ctx, d, "ORDER BY series_id, season_num, episode_num")
+	return episodes.list(ctx, d, episodesOrder)
 }
 func (d *DB) DeleteEpisode(ctx context.Context, id string) error { return episodes.remove(ctx, d, id) }
 
-func (d *DB) PutMediaFile(ctx context.Context, v MediaFile) error { return files.put(ctx, d, v) }
+func (d *DB) PutMediaFile(ctx context.Context, v MediaFile) error {
+	return files.putTable(ctx, d, CatalogFiles, v)
+}
 
 var rememberFileSQL = files.insert() + " ON CONFLICT DO NOTHING"
 
 // RememberMediaFile gives an unscanned entry a progress key without
 // overwriting metadata if a scanner indexes it concurrently.
 func (d *DB) RememberMediaFile(ctx context.Context, v MediaFile) error {
-	_, err := d.db.Execute(ctx, rememberFileSQL, files.values(v)...)
+	_, err := d.db.ExecuteTables(ctx, CatalogFiles, rememberFileSQL, files.values(v)...)
 	return err
 }
 
@@ -508,7 +953,21 @@ func (d *DB) ListMediaFiles(ctx context.Context, sourceID string) ([]MediaFile, 
 	return files.list(ctx, d, "WHERE source_id=? ORDER BY path", sourceID)
 }
 func (d *DB) ListAllMediaFiles(ctx context.Context) ([]MediaFile, error) {
-	return files.list(ctx, d, "ORDER BY path,id")
+	return files.list(ctx, d, filesOrder)
+}
+
+// CountMediaFilesBySource counts originals without decoding individual files.
+// Sources with no originals have the map's zero value.
+func (d *DB) CountMediaFilesBySource(ctx context.Context) (map[string]int, error) {
+	rows, err := d.reader().Query(ctx, "SELECT source_id, COUNT(*) FROM media_files WHERE is_local_copy=0 GROUP BY source_id")
+	if err != nil {
+		return nil, err
+	}
+	counts := make(map[string]int, len(rows.Values))
+	for _, row := range rows.Values {
+		counts[row[0].(string)] = int(row[1].(int64))
+	}
+	return counts, nil
 }
 
 func (d *DB) ListSeriesMediaFiles(ctx context.Context, seriesID string) ([]MediaFile, error) {
@@ -521,40 +980,46 @@ func (d *DB) ListLocalCopies(ctx context.Context, originID string) ([]MediaFile,
 func (d *DB) DeleteMediaFile(ctx context.Context, id string) error { return files.remove(ctx, d, id) }
 
 func (d *DB) PutWatchProgress(ctx context.Context, v WatchProgress) error {
-	return d.db.TransactionFunc(ctx, func(tx *sqlite.Tx) error {
-		record := watchRecord(v)
-		if err := nextSyncStamp(tx, &record); err != nil {
-			return err
-		}
-		record, err := record.canonical()
-		if err != nil {
-			return err
-		}
-		return applyLiveSync(tx, record)
+	return d.db.TransactionFuncTables(ctx, CatalogProgress, func(tx *sqlite.Tx) error {
+		return putWatchProgress(tx, v)
 	})
+}
+
+func putWatchProgress(tx *sqlite.Tx, v WatchProgress) error {
+	record := watchRecord(v)
+	if err := nextSyncStamp(tx, &record); err != nil {
+		return err
+	}
+	record, err := record.canonical()
+	if err != nil {
+		return err
+	}
+	return applyLiveSync(tx, record)
 }
 func (d *DB) GetWatchProgress(ctx context.Context, key string) (WatchProgress, error) {
 	return progress.get(ctx, d, key)
 }
 func (d *DB) ListWatchProgress(ctx context.Context) ([]WatchProgress, error) {
-	return progress.list(ctx, d, "ORDER BY last_played_at DESC,media_key")
+	return progress.list(ctx, d, progressOrder)
 }
 func (d *DB) DeleteWatchProgress(ctx context.Context, key string) error {
 	return d.deleteSyncable(ctx, SyncWatch, key)
 }
 
-func (d *DB) PutDownload(ctx context.Context, v Download) error { return downloads.put(ctx, d, v) }
+func (d *DB) PutDownload(ctx context.Context, v Download) error {
+	return downloads.putTable(ctx, d, CatalogDownloads, v)
+}
 func (d *DB) GetDownload(ctx context.Context, id string) (Download, error) {
 	return downloads.get(ctx, d, id)
 }
 func (d *DB) ListDownloads(ctx context.Context) ([]Download, error) {
-	return downloads.list(ctx, d, "ORDER BY rowid")
+	return downloads.list(ctx, d, downloadsOrder)
 }
 func (d *DB) ListDownloadChildren(ctx context.Context, id string) ([]Download, error) {
 	return downloads.list(ctx, d, "WHERE parent_id=? ORDER BY rowid", id)
 }
 func (d *DB) DeleteDownload(ctx context.Context, id string) error {
-	return downloads.remove(ctx, d, id)
+	return downloads.removeTable(ctx, d, CatalogDownloads, id)
 }
 
 // InsertDownloads atomically enqueues a batch, preserving the parent-before-child order.
@@ -563,7 +1028,7 @@ func (d *DB) InsertDownloads(ctx context.Context, batch []Download) error {
 	for _, v := range batch {
 		statements = append(statements, sqlite.Statement{SQL: downloads.insert(), Args: downloads.values(v)})
 	}
-	_, err := d.db.Transaction(ctx, statements)
+	_, err := d.db.TransactionTables(ctx, CatalogDownloads, statements)
 	return err
 }
 
@@ -577,15 +1042,17 @@ func (d *DB) CompletedDownloads(ctx context.Context, sourceID, name, originID st
 // CompleteDownload commits the task and its optional library mapping together.
 func (d *DB) CompleteDownload(ctx context.Context, task Download, copy *MediaFile) error {
 	batch := []sqlite.Statement{{SQL: downloads.upsert(), Args: downloads.values(task)}}
+	mask := CatalogDownloads
 	if copy != nil {
 		batch = append(batch, sqlite.Statement{SQL: files.upsert(), Args: files.values(*copy)})
+		mask |= CatalogFiles
 	}
-	_, err := d.db.Transaction(ctx, batch)
+	_, err := d.db.TransactionTables(ctx, mask, batch)
 	return err
 }
 
 func (d *DB) RemoveDownloadCopy(ctx context.Context, id, copyID string) error {
-	_, err := d.db.Transaction(ctx, []sqlite.Statement{
+	_, err := d.db.TransactionTables(ctx, CatalogDownloads|CatalogFiles, []sqlite.Statement{
 		{SQL: "DELETE FROM media_files WHERE id=? AND is_local_copy=1", Args: []any{copyID}},
 		{SQL: "DELETE FROM downloads WHERE id=?", Args: []any{id}},
 	})
@@ -624,4 +1091,8 @@ func txGet[T any](tx *sqlite.Tx, t *table[T], suffix string, args ...any) (T, er
 		return zero, fs.ErrNotExist
 	}
 	return t.decode(rows.Values[0]), nil
+}
+
+func txList[T any](tx *sqlite.Tx, t *table[T], suffix string, args ...any) ([]T, error) {
+	return t.decodeRows(tx.Query(t.selectSQL(suffix), args...))
 }

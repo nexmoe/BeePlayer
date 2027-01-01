@@ -32,9 +32,11 @@ import (
 )
 
 const (
-	artworkMemoryLimit = 32 << 20
-	maxArtworkBytes    = 24 << 20
-	maxArtworkPixels   = 32_000_000
+	artworkMemoryLimit     = 32 << 20
+	maxArtworkBytes        = 24 << 20
+	maxArtworkPixels       = 32_000_000
+	doubanArtworkReferer   = "https://movie.douban.com/"
+	doubanArtworkUserAgent = "Mozilla/5.0"
 )
 
 type ArtworkLevel string
@@ -50,18 +52,24 @@ type ArtworkOptions struct {
 	QuotaBytes     int64
 	Sources        *vfs.Registry
 	Client         *http.Client
+	PluginLoader   ArtworkLoader
 	EmbeddedLoader ArtworkLoader
 	FrameLoader    ArtworkLoader
 }
 
 type ArtworkLoader func(ctx context.Context, sourceID, name string) ([]byte, error)
 
+type artworkRefKey struct {
+	level ArtworkLevel
+	ref   string
+}
+
 type ArtworkCache struct {
-	dir                         string
-	quota                       int64
-	sources                     *vfs.Registry
-	client                      *http.Client
-	embeddedLoader, frameLoader ArtworkLoader
+	dir                                       string
+	quota                                     int64
+	sources                                   *vfs.Registry
+	client                                    *http.Client
+	embeddedLoader, frameLoader, pluginLoader ArtworkLoader
 
 	// Disk readers can run concurrently. Writers and Clear take diskMu
 	// exclusively. When both locks are needed, always take diskMu first.
@@ -69,6 +77,7 @@ type ArtworkCache struct {
 	mu                      sync.Mutex
 	flights                 map[string]*artworkFlight
 	entries                 map[string]*artworkEntry
+	memByRef                map[artworkRefKey]*artworkEntry
 	memory, disk            list.List // most recently used at the front
 	memoryBytes, totalBytes int64
 	indexed                 bool
@@ -76,6 +85,7 @@ type ArtworkCache struct {
 
 type artworkEntry struct {
 	path         string
+	refKey       artworkRefKey
 	size         int64
 	touched      time.Time
 	memory, disk *list.Element
@@ -116,14 +126,17 @@ func OpenArtworkCache(opts ArtworkOptions) (*ArtworkCache, error) {
 		if bilibiliCDN {
 			setBilibiliArtworkHeaders(req)
 		}
+		if isDoubanArtwork(req.URL) {
+			req.Header.Set("Referer", doubanArtworkReferer)
+		}
 		if client.CheckRedirect != nil {
 			return client.CheckRedirect(req, via)
 		}
 		return nil
 	}
 	cache := &ArtworkCache{dir: opts.Directory, quota: opts.QuotaBytes, sources: opts.Sources, client: &copy,
-		embeddedLoader: opts.EmbeddedLoader, frameLoader: opts.FrameLoader, flights: make(map[string]*artworkFlight),
-		entries: make(map[string]*artworkEntry)}
+		pluginLoader: opts.PluginLoader, embeddedLoader: opts.EmbeddedLoader, frameLoader: opts.FrameLoader, flights: make(map[string]*artworkFlight),
+		entries: make(map[string]*artworkEntry), memByRef: make(map[artworkRefKey]*artworkEntry)}
 	return cache, nil
 }
 
@@ -180,6 +193,7 @@ func (c *ArtworkCache) Clear() error {
 	c.mu.Lock()
 	clear(c.flights) // pre-clear fetches may finish but cannot repopulate the cache
 	clear(c.entries)
+	clear(c.memByRef)
 	c.memory.Init()
 	c.disk.Init()
 	c.memoryBytes, c.totalBytes, c.indexed = 0, 0, false
@@ -208,13 +222,65 @@ func (c *ArtworkCache) Clear() error {
 // edge of 960 pixels (Retina 2x cards); Preview images have a maximum edge of
 // 480 pixels. All levels share a disk quota.
 func (c *ArtworkCache) Get(ctx context.Context, reference string, level ArtworkLevel) ([]byte, error) {
+	if level == ArtworkCard {
+		if large := largeDoubanPosterURL(reference); large != reference {
+			// Cache the large and thumbnail variants separately so existing
+			// thumbnail entries can still serve as the fallback.
+			if data, err := c.get(ctx, large, level); err == nil {
+				return data, nil
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return c.get(ctx, reference, level)
+}
+
+func largeDoubanPosterURL(reference string) string {
+	u, err := url.Parse(reference)
+	if err != nil || !isDoubanArtwork(u) || u.User != nil || u.Fragment != "" {
+		return reference
+	}
+	const prefix = "/view/photo/"
+	path, ok := strings.CutPrefix(u.EscapedPath(), prefix)
+	if !ok {
+		return reference
+	}
+	size, photo, _ := strings.Cut(path, "/")
+	if (size == "s_ratio_poster" || size == "m_ratio_poster") && strings.HasPrefix(photo, "public/") {
+		u.RawPath = prefix + "l/" + photo
+		u.Path = strings.Replace(u.Path, prefix+size+"/", prefix+"l/", 1)
+		return u.String()
+	}
+	return reference
+}
+
+func (c *ArtworkCache) get(ctx context.Context, reference string, level ArtworkLevel) ([]byte, error) {
 	if reference == "" || (level != ArtworkOriginal && level != ArtworkCard && level != ArtworkPreview) {
 		return nil, fs.ErrInvalid
 	}
+	rk := artworkRefKey{level: level, ref: reference}
+	c.mu.Lock()
+	if entry := c.memByRef[rk]; entry != nil && entry.memory != nil {
+		c.memory.MoveToFront(entry.memory)
+		c.disk.MoveToFront(entry.disk)
+		data := entry.data
+		c.mu.Unlock()
+		return bytes.Clone(data), nil
+	}
+	c.mu.Unlock()
+
 	sum := sha256.Sum256([]byte(reference))
-	filename := filepath.Join(c.dir, string(level), hex.EncodeToString(sum[:]))
+	var encoded [sha256.Size * 2]byte
+	hex.Encode(encoded[:], sum[:])
+	filename := filepath.Join(c.dir, string(level), string(encoded[:]))
 	c.mu.Lock()
 	if entry := c.entries[filename]; entry != nil && entry.memory != nil {
+		if entry.refKey.ref == "" {
+			entry.refKey = rk
+			c.memByRef[rk] = entry
+		}
 		c.memory.MoveToFront(entry.memory)
 		c.disk.MoveToFront(entry.disk)
 		data := entry.data
@@ -240,7 +306,7 @@ func (c *ArtworkCache) Get(ctx context.Context, reference string, level ArtworkL
 	c.flights[filename] = flight
 	c.mu.Unlock()
 
-	data, err := c.load(ctx, reference, level, filename, flight)
+	data, err := c.load(ctx, reference, level, filename, rk, flight)
 	c.mu.Lock()
 	flight.data, flight.err = data, err
 	if c.flights[filename] == flight {
@@ -251,7 +317,7 @@ func (c *ArtworkCache) Get(ctx context.Context, reference string, level ArtworkL
 	return bytes.Clone(data), err
 }
 
-func (c *ArtworkCache) load(ctx context.Context, reference string, level ArtworkLevel, filename string, flight *artworkFlight) ([]byte, error) {
+func (c *ArtworkCache) load(ctx context.Context, reference string, level ArtworkLevel, filename string, rk artworkRefKey, flight *artworkFlight) ([]byte, error) {
 	// Coalesce cold disk hits as well as remote fetches, without blocking
 	// the memory fast path on filesystem I/O.
 	c.diskMu.RLock()
@@ -259,7 +325,7 @@ func (c *ArtworkCache) load(ctx context.Context, reference string, level Artwork
 	if err == nil {
 		now := time.Now()
 		c.mu.Lock()
-		entry := c.remember(filename, data)
+		entry := c.rememberWithRef(filename, rk, data)
 		touch := now.Sub(entry.touched) >= time.Minute
 		if touch {
 			entry.touched = now
@@ -270,8 +336,11 @@ func (c *ArtworkCache) load(ctx context.Context, reference string, level Artwork
 		}
 	}
 	c.diskMu.RUnlock()
+	if err == nil {
+		return data, nil
+	}
 	if !errors.Is(err, fs.ErrNotExist) {
-		return data, err
+		return nil, err
 	}
 
 	if level == ArtworkOriginal {
@@ -283,9 +352,9 @@ func (c *ArtworkCache) load(ctx context.Context, reference string, level Artwork
 		data, err = c.Get(ctx, reference, ArtworkOriginal)
 		if err == nil {
 			if level == ArtworkCard {
-				data, err = resizeArtworkTo(data, 960, 90)
+				data, err = resizeArtworkForCache(data, 960, 90, c.quota)
 			} else {
-				data, err = resizeArtworkTo(data, 480, 84)
+				data, err = resizeArtworkForCache(data, 480, 84, c.quota)
 			}
 		}
 	}
@@ -311,14 +380,14 @@ func (c *ArtworkCache) load(ctx context.Context, reference string, level Artwork
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.remember(filename, data).touched = time.Now()
+	c.rememberWithRef(filename, rk, data).touched = time.Now()
 	return data, c.evict(filename)
 }
 
 func (c *ArtworkCache) fetch(ctx context.Context, reference string) ([]byte, error) {
 	scheme, ref, _ := strings.Cut(reference, ":")
 	switch scheme {
-	case "vfs", "embedded", "frame":
+	case "vfs", "embedded", "frame", "plugin-art":
 		ref, _, _ = strings.Cut(ref, "?")
 		id, filename, found := strings.Cut(ref, "/")
 		sourceID, idErr := url.PathUnescape(id)
@@ -329,7 +398,9 @@ func (c *ArtworkCache) fetch(ctx context.Context, reference string) ([]byte, err
 		}
 		if scheme != "vfs" {
 			loader := c.embeddedLoader
-			if scheme == "frame" {
+			if scheme == "plugin-art" {
+				loader = c.pluginLoader
+			} else if scheme == "frame" {
 				loader = c.frameLoader
 			}
 			if loader == nil {
@@ -369,6 +440,11 @@ func setBilibiliArtworkHeaders(req *http.Request) {
 	req.Header.Set("User-Agent", bilibiliUserAgent)
 }
 
+func isDoubanArtwork(u *url.URL) bool {
+	return u.Scheme == "https" && (u.Port() == "" || u.Port() == "443") &&
+		onDomain(strings.ToLower(u.Hostname()), "doubanio.com")
+}
+
 func (c *ArtworkCache) fetchRemote(ctx context.Context, reference string) ([]byte, error) {
 	u, err := url.Parse(reference)
 	if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" || (u.Scheme != "https" && u.Scheme != "http") {
@@ -381,7 +457,19 @@ func (c *ArtworkCache) fetchRemote(ctx context.Context, reference string) ([]byt
 	if isBilibiliArtwork(u) {
 		setBilibiliArtworkHeaders(req)
 	}
+	douban := isDoubanArtwork(u)
+	if douban {
+		req.Header.Set("Referer", doubanArtworkReferer)
+	}
 	resp, err := c.client.Do(req)
+	if err == nil && douban && resp.StatusCode == http.StatusForbidden {
+		// Some Douban nodes reject Go's default User-Agent. Others return
+		// HTML to browser clients, so keep the image request as the first try.
+		resp.Body.Close()
+		retry := req.Clone(ctx)
+		retry.Header.Set("User-Agent", doubanArtworkUserAgent)
+		resp, err = c.client.Do(retry)
+	}
 	if err != nil {
 		var remote *url.Error
 		if errors.As(err, &remote) {
@@ -420,6 +508,10 @@ func artworkDimensions(data []byte) (image.Config, error) {
 }
 
 func resizeArtworkTo(data []byte, edge, quality int) ([]byte, error) {
+	return resizeArtworkForCache(data, edge, quality, 0)
+}
+
+func resizeArtworkForCache(data []byte, edge, quality int, quota int64) ([]byte, error) {
 	config, err := artworkDimensions(data)
 	if err != nil {
 		return nil, err
@@ -428,6 +520,21 @@ func resizeArtworkTo(data []byte, edge, quality int) ([]byte, error) {
 	if long <= edge {
 		return data, nil
 	}
+	if resized, ok := resizeArtworkNative(data, edge, quality); ok {
+		// A highly compressible PNG can yield a larger JPEG in ImageIO.
+		// Only try the portable encoder if it could save the cached original.
+		if int64(len(data)) < quota && int64(len(data)+len(resized)) > quota && bytes.HasPrefix(data, []byte("\x89PNG")) {
+			if smaller, err := resizeArtworkGo(data, config, edge, quality); err == nil && len(smaller) < len(resized) {
+				return smaller, nil
+			}
+		}
+		return resized, nil
+	}
+	return resizeArtworkGo(data, config, edge, quality)
+}
+
+func resizeArtworkGo(data []byte, config image.Config, edge, quality int) ([]byte, error) {
+	long := max(config.Width, config.Height)
 	src, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
 		return nil, err
@@ -463,6 +570,10 @@ func cacheArtworkFile(filename string, data []byte) error {
 
 // remember records a successful disk hit or write. Caller holds mu.
 func (c *ArtworkCache) remember(filename string, data []byte) *artworkEntry {
+	return c.rememberWithRef(filename, artworkRefKey{}, data)
+}
+
+func (c *ArtworkCache) rememberWithRef(filename string, rk artworkRefKey, data []byte) *artworkEntry {
 	entry := c.entries[filename]
 	if entry == nil {
 		entry = &artworkEntry{path: filename}
@@ -476,7 +587,11 @@ func (c *ArtworkCache) remember(filename string, data []byte) *artworkEntry {
 	entry.size = int64(len(data))
 	if len(data) > 0 && cap(data) <= artworkMemoryLimit {
 		entry.data = data
+		entry.refKey = rk
 		entry.memory = c.memory.PushFront(entry)
+		if rk.ref != "" {
+			c.memByRef[rk] = entry
+		}
 		c.memoryBytes += int64(cap(data))
 		for c.memoryBytes > artworkMemoryLimit {
 			c.dropMemory(c.memory.Back().Value.(*artworkEntry))
@@ -489,6 +604,12 @@ func (c *ArtworkCache) dropMemory(entry *artworkEntry) {
 	if entry.memory != nil {
 		c.memory.Remove(entry.memory)
 		c.memoryBytes -= int64(cap(entry.data))
+		if entry.refKey.ref != "" {
+			if c.memByRef[entry.refKey] == entry {
+				delete(c.memByRef, entry.refKey)
+			}
+			entry.refKey = artworkRefKey{}
+		}
 		entry.data, entry.memory = nil, nil
 	}
 }

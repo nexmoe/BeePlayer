@@ -29,15 +29,19 @@ const (
 )
 
 type Entry struct {
+	CatalogID            string `json:"catalogId,omitempty"`
 	SourceID, Path, Name string
 	IsDir                bool
 	Size                 int64
 	ModTime              time.Time
 	ETag, MediaKind      string
-	Live                 bool   `json:"live,omitempty"`
-	Scrape               *bool  `json:"scrape,omitempty"`
-	ArtworkURL           string `json:"artworkUrl,omitempty"`
-	Subtitle             string `json:"subtitle,omitempty"`
+	Live                 bool                  `json:"live,omitempty"`
+	Scrape               *bool                 `json:"scrape,omitempty"`
+	ArtworkURL           string                `json:"artworkUrl,omitempty"`
+	Subtitle             string                `json:"subtitle,omitempty"`
+	Categories           []string              `json:"categories,omitempty"`
+	Filters              map[string][]string   `json:"filters,omitempty"`
+	Classification       *PluginClassification `json:"-"`
 	Meta                 map[string]string
 }
 
@@ -177,21 +181,67 @@ func (r *Registry) Close() error {
 // CleanPath normalizes paths relative to the source root. Reject traversal
 // components before cleaning so they can never be interpreted by a server.
 func CleanPath(name string) (string, error) {
-	if strings.ContainsAny(name, "\\\x00") {
-		return "", fs.ErrInvalid
+	if name == "" {
+		return "", nil
 	}
-	for part := range strings.SplitSeq(name, "/") {
-		if part == ".." {
-			return "", fs.ErrPermission
+	clean := name[0] != '/' && name[len(name)-1] != '/'
+	segStart := 0
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if c == '\\' || c == 0 {
+			return "", fs.ErrInvalid
+		}
+		if c == '/' {
+			seg := name[segStart:i]
+			if seg == ".." {
+				return "", fs.ErrPermission
+			}
+			if seg == "" || seg == "." {
+				clean = false
+			}
+			segStart = i + 1
 		}
 	}
+	last := name[segStart:]
+	if last == ".." {
+		return "", fs.ErrPermission
+	}
+	if last == "." {
+		clean = false
+	}
+	if clean {
+		return name, nil
+	}
 	return strings.TrimPrefix(path.Clean("/"+name), "/"), nil
+}
+
+func lowerExtASCII(name string) string {
+	ext := path.Ext(name)
+	if len(ext) == 0 || len(ext) > 12 {
+		return strings.ToLower(ext)
+	}
+	var buf [12]byte
+	changed := false
+	for i := 0; i < len(ext); i++ {
+		c := ext[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+			changed = true
+		} else if c >= 0x80 {
+			return strings.ToLower(ext)
+		}
+		buf[i] = c
+	}
+	if !changed {
+		return ext
+	}
+	return string(buf[:len(ext)])
 }
 
 func entry(id, name string, dir bool, size int64, modified time.Time, etag string) Entry {
 	e := Entry{SourceID: id, Path: name, Name: path.Base(name), IsDir: dir, Size: size, ModTime: modified, ETag: etag}
 	if !dir {
-		switch strings.ToLower(path.Ext(name)) {
+		switch lowerExtASCII(name) {
 		case ".ass", ".srt", ".vtt", ".ssa", ".sup", ".sub":
 			e.MediaKind = "subtitle"
 		case ".mkv", ".mp4", ".mov", ".avi", ".m2ts", ".ts", ".webm", ".m4v", ".strm", ".mpg", ".mpeg", ".wmv":

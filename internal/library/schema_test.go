@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io/fs"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/plugins/sqlite"
@@ -177,5 +178,155 @@ func TestMigrateVersionThreeAddsMetadataJSON(t *testing.T) {
 	meta := DecodeMediaMetadata(reloaded.MetadataJSON)
 	if meta.Status != "Returning Series" || len(meta.Genres) != 2 || len(meta.Countries) != 1 || meta.Countries[0] != "BR" || meta.RuntimeSec != 56*60 {
 		t.Fatalf("metadata round-trip mismatch: %+v", meta)
+	}
+}
+
+func TestMigrateVersionFourAddsSourceCopyIndex(t *testing.T) {
+	ctx := t.Context()
+	filename := filepath.Join(t.TempDir(), "library_v4.db")
+	legacy, err := sqlite.Open(ctx, filename, sqlite.OpenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = legacy.TransactionFunc(ctx, func(tx *sqlite.Tx) error {
+		for _, query := range schema {
+			if strings.Contains(query, "media_files_source_copy") {
+				continue
+			}
+			if _, err := tx.Execute(query); err != nil {
+				return err
+			}
+		}
+		if err := migrateLibraryIndex(tx); err != nil {
+			return err
+		}
+		if err := createFTSTriggers(tx); err != nil {
+			return err
+		}
+		for _, stmt := range []string{
+			`ALTER TABLE media_items ADD COLUMN creator TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE media_items ADD COLUMN platform TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE media_items ADD COLUMN source_url TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE media_items ADD COLUMN metadata_json TEXT NOT NULL DEFAULT ''`,
+			`CREATE TABLE schema_versions(version INTEGER PRIMARY KEY NOT NULL)`,
+			`INSERT INTO schema_versions VALUES (4)`,
+		} {
+			if _, err := tx.Execute(stmt); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err = errors.Join(err, legacy.Close()); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := Open(ctx, filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	rows, err := db.reader().Query(ctx, "EXPLAIN QUERY PLAN SELECT source_id, COUNT(*) FROM media_files WHERE is_local_copy=0 GROUP BY source_id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plan strings.Builder
+	for _, row := range rows.Values {
+		for _, col := range row {
+			if s, ok := col.(string); ok {
+				plan.WriteString(s)
+				plan.WriteByte('\n')
+			}
+		}
+	}
+	if !strings.Contains(plan.String(), "media_files_source_copy") {
+		t.Fatalf("expected CountMediaFilesBySource to use covering index media_files_source_copy, plan:\n%s", plan.String())
+	}
+}
+
+func TestMigrateVersionFiveUpgradesFTSTriggers(t *testing.T) {
+	ctx := t.Context()
+	filename := filepath.Join(t.TempDir(), "library_v5.db")
+	legacy, err := sqlite.Open(ctx, filename, sqlite.OpenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = legacy.TransactionFunc(ctx, func(tx *sqlite.Tx) error {
+		for _, query := range schema {
+			if _, err := tx.Execute(query); err != nil {
+				return err
+			}
+		}
+		if err := migrateLibraryIndex(tx); err != nil {
+			return err
+		}
+		for _, stmt := range []string{
+			`ALTER TABLE media_items ADD COLUMN creator TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE media_items ADD COLUMN platform TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE media_items ADD COLUMN source_url TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE media_items ADD COLUMN metadata_json TEXT NOT NULL DEFAULT ''`,
+			`CREATE TRIGGER fts_episodes_INSERT AFTER INSERT ON episodes BEGIN SELECT 1; END`,
+			`CREATE TRIGGER fts_episodes_UPDATE AFTER UPDATE ON episodes BEGIN SELECT 1; END`,
+			`CREATE TABLE schema_versions(version INTEGER PRIMARY KEY NOT NULL)`,
+			`INSERT INTO schema_versions VALUES (5)`,
+		} {
+			if _, err := tx.Execute(stmt); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err = errors.Join(err, legacy.Close()); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := Open(ctx, filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	rows, err := db.reader().Query(ctx, "SELECT name, sql FROM sqlite_master WHERE type='trigger' AND name LIKE 'fts_%'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	triggers := make(map[string]string, len(rows.Values))
+	for _, r := range rows.Values {
+		triggers[readText(r[0])] = readText(r[1])
+	}
+	if _, exists := triggers["fts_episodes_INSERT"]; exists {
+		t.Fatalf("expected v6 migration to drop fts_episodes_INSERT trigger")
+	}
+	if sql := triggers["fts_episodes_UPDATE"]; !strings.Contains(sql, "OF series_id") {
+		t.Fatalf("expected v6 fts_episodes_UPDATE to guard on OF series_id, got: %s", sql)
+	}
+	if sql := triggers["fts_media_items_UPDATE"]; !strings.Contains(sql, "WHEN ") {
+		t.Fatalf("expected v6 fts_media_items_UPDATE to guard with WHEN clause, got: %s", sql)
+	}
+
+	// Verify FTS search still updates accurately on title changes and file renames.
+	if err := db.PutSource(ctx, Source{ID: "s1", Kind: "local", Name: "Local"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.PutMediaItem(ctx, MediaItem{ID: "ser-1", Kind: "series", Title: "Initial Show", Year: 2024}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.PutEpisode(ctx, Episode{ID: "ep-1", SeriesID: "ser-1", SeasonNum: 1, EpisodeNum: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.PutMediaFile(ctx, MediaFile{ID: "f-1", EpisodeID: "ep-1", SourceID: "s1", Path: "PilotEpisode.mkv"}); err != nil {
+		t.Fatal(err)
+	}
+	hits, err := db.Search(ctx, "PilotEpisode", 5)
+	if err != nil || len(hits) != 1 || hits[0].Item.ID != "ser-1" {
+		t.Fatalf("expected FTS hit for episode file stem, got %+v, %v", hits, err)
+	}
+	if err := db.PutMediaItem(ctx, MediaItem{ID: "ser-1", Kind: "series", Title: "Renamed Masterpiece", Year: 2024}); err != nil {
+		t.Fatal(err)
+	}
+	hits, err = db.Search(ctx, "Renamed Masterpiece", 5)
+	if err != nil || len(hits) != 1 || hits[0].Item.ID != "ser-1" {
+		t.Fatalf("expected FTS hit after title update, got %+v, %v", hits, err)
 	}
 }

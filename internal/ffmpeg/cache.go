@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -68,7 +70,17 @@ func (key CacheKey) name() (string, error) {
 	if key.FileHash == "" || key.Width <= 0 || uint64(key.Width) > math.MaxUint32 {
 		return "", errors.New("invalid thumbnail cache key")
 	}
-	return fmt.Sprintf("%x%s", sha256.Sum256([]byte(fmt.Sprintf("%s:%d:%s", cacheVersion, key.Width, key.FileHash))), cacheSuffix), nil
+	var inBuf [160]byte
+	b := append(inBuf[:0], cacheVersion...)
+	b = append(b, ':')
+	b = strconv.AppendInt(b, int64(key.Width), 10)
+	b = append(b, ':')
+	b = append(b, key.FileHash...)
+	sum := sha256.Sum256(b)
+	var out [sha256.Size*2 + len(cacheSuffix)]byte
+	hex.Encode(out[:], sum[:])
+	copy(out[sha256.Size*2:], cacheSuffix)
+	return string(out[:]), nil
 }
 
 // ThumbnailCache stores validated entries on disk and keeps a bounded subset
@@ -135,11 +147,19 @@ func NewThumbnailCache(dir string, maxMB int) (*ThumbnailCache, error) {
 // NewConfiguredThumbnailCache shares one cache across consumers and resolves
 // the selected temporary folder again before each disk operation.
 func NewConfiguredThumbnailCache(cfg *config.Store) (*ThumbnailCache, error) {
-	cache, err := NewThumbnailCache(thumbnailStorageDir(cfg), thumbnailCacheLimitMB)
-	if err == nil {
-		cache.cfg = cfg
+	dir, err := filepath.Abs(thumbnailStorageDir(cfg))
+	if err != nil {
+		return nil, err
 	}
-	return cache, err
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, err
+	}
+	return &ThumbnailCache{
+		cfg:    cfg,
+		dir:    dir,
+		limit:  int64(thumbnailCacheLimitMB) << 20,
+		memory: make(map[string]memoryEntry),
+	}, nil
 }
 
 func thumbnailStorageDir(cfg *config.Store) string {
@@ -254,45 +274,51 @@ func (c *ThumbnailCache) LookupContext(ctx context.Context, key CacheKey) ([]mod
 		return nil, false, err
 	}
 	thumbs := make([]model.Thumbnail, len(entry.frames))
-	ok := decodeTimeline(ctx, entry.frames, key.Width, thumbs)
-	if hit, err := c.finishLookup(ctx, name, entry, ok); !hit {
+	workers := 1
+	if len(entry.frames) > 1 {
+		workers = min(runtime.NumCPU(), 8)
+	}
+	decodeErr := processFrames(len(entry.frames), workers, func(i int) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		thumb, err := entry.frames[i].decode(ctx, key.Width)
+		thumbs[i] = thumb
+		return err
+	})
+	if hit, err := c.finishLookup(ctx, name, entry, decodeErr == nil); !hit {
 		return nil, false, err
 	}
 	return thumbs, true, nil
 }
 
-// Each worker owns its output slots. Stop assigning work on cancellation or
-// corruption and join all workers before returning to the caller.
-func decodeTimeline(ctx context.Context, frames []thumbnailFrame, width int, thumbs []model.Thumbnail) bool {
-	workers := min(len(frames), runtime.NumCPU())
-	if workers == 1 {
-		for i, frame := range frames {
-			if ctx.Err() != nil {
-				return false
+// Each worker owns its output slots. Stop assigning work after the first
+// failure and always join outstanding workers before publishing results.
+func processFrames(count, workers int, fn func(int) error) error {
+	workers = min(count, workers)
+	if workers <= 1 {
+		for i := range count {
+			if err := fn(i); err != nil {
+				return err
 			}
-			thumb, err := frame.decode(ctx, width)
-			if err != nil {
-				return false
-			}
-			thumbs[i] = thumb
 		}
-		return true
+		return nil
 	}
 	var next atomic.Int64
-	var failed atomic.Bool
+	var first error
+	var once sync.Once
 	var wg sync.WaitGroup
 	work := func() {
-		for ctx.Err() == nil && !failed.Load() {
+		for {
 			i := int(next.Add(1) - 1)
-			if i >= len(frames) {
+			if i >= count {
 				return
 			}
-			thumb, err := frames[i].decode(ctx, width)
-			if err != nil {
-				failed.Store(true)
+			if err := fn(i); err != nil {
+				next.Store(int64(count))
+				once.Do(func() { first = err })
 				return
 			}
-			thumbs[i] = thumb
 		}
 	}
 	for i := 1; i < workers; i++ {
@@ -300,7 +326,7 @@ func decodeTimeline(ctx context.Context, frames []thumbnailFrame, width int, thu
 	}
 	work()
 	wg.Wait()
-	return !failed.Load()
+	return first
 }
 
 // LookupFrame decodes a single representative frame from a cached thumbnail
@@ -336,6 +362,9 @@ func (c *ThumbnailCache) loadFrames(ctx context.Context, name string) (memoryEnt
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		c.dropMemory(name)
+		if c.diskSizes[name] > 0 {
+			c.dirInfo = nil
+		}
 		return memoryEntry{}, nil
 	}
 	if err != nil {
@@ -371,6 +400,13 @@ func (c *ThumbnailCache) finishLookup(ctx context.Context, name string, entry me
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
+	// Consecutive hits on the newest revision need no writes. A/B/A still
+	// updates the timestamp even when all three requests land within a second.
+	if decoded && c.lastName == name && entry.info.ModTime().Equal(c.lastAccess) && time.Since(c.lastAccess) < time.Second {
+		if current, ok := c.memory[name]; ok && sameRevision(current.info, entry.info) {
+			return true, nil
+		}
+	}
 	path := filepath.Join(c.dir, name)
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) || err == nil && !sameRevision(info, entry.info) {
@@ -384,15 +420,11 @@ func (c *ThumbnailCache) finishLookup(ctx context.Context, name string, entry me
 	if !decoded {
 		return false, c.discardCorruptLocked(name, path)
 	}
-	// Only skip consecutive hits on the newest entry, so even rapid A/B/A
-	// accesses preserve the on-disk eviction order.
-	if c.lastName != name || !info.ModTime().Equal(c.lastAccess) || time.Since(c.lastAccess) >= time.Second {
-		info, err = c.touch(path)
-		if err != nil {
-			return false, err
-		}
-		c.lastName = name
+	info, err = c.touch(path)
+	if err != nil {
+		return false, err
 	}
+	c.lastName = name
 	c.keepMemory(name, entry.frames, info)
 	return true, nil
 }
@@ -429,10 +461,331 @@ func selectCacheFrame(frames []thumbnailFrame, targetSec float64) thumbnailFrame
 	return frames[idx]
 }
 
-var thumbnailWriters = sync.Pool{New: func() any {
-	w, _ := zlib.NewWriterLevel(io.Discard, zlib.BestSpeed)
-	return w
-}}
+const (
+	thumbCodecRawRGB24       byte = 0x01
+	thumbCodecLZ4DeltaRGB24  byte = 0x02
+	thumbCodecRawRGBA32      byte = 0x03
+	thumbCodecLZ4RGBA32      byte = 0x04
+)
+
+type thumbScratch struct {
+	packed []byte
+	comp   []byte
+	table  [4096]uint32
+}
+
+var thumbScratchPool = sync.Pool{New: func() any { return new(thumbScratch) }}
+
+// packOpaqueDeltaRGB24 checks if every pixel has alpha=255 and writes
+// horizontal-delta RGB24 (R,G,B minus previous pixel's R,G,B) into dst.
+func packOpaqueDeltaRGB24(dst, rgba []byte) ([]byte, bool) {
+	n := len(rgba)
+	if n == 0 || n%4 != 0 {
+		return nil, false
+	}
+	rgbLen := (n / 4) * 3
+	if cap(dst) < rgbLen {
+		dst = make([]byte, rgbLen)
+	} else {
+		dst = dst[:rgbLen]
+	}
+	var pr, pg, pb byte
+	j := 0
+	for i := 0; i < n; i += 4 {
+		if rgba[i+3] != 255 {
+			return nil, false
+		}
+		r, g, b := rgba[i], rgba[i+1], rgba[i+2]
+		dst[j] = r - pr
+		dst[j+1] = g - pg
+		dst[j+2] = b - pb
+		pr, pg, pb = r, g, b
+		j += 3
+	}
+	return dst, true
+}
+
+func unpackOpaqueDeltaRGB24(rgba, delta []byte) {
+	var pr, pg, pb byte
+	j := 0
+	for i := 0; i < len(rgba); i += 4 {
+		pr += delta[j]
+		pg += delta[j+1]
+		pb += delta[j+2]
+		rgba[i] = pr
+		rgba[i+1] = pg
+		rgba[i+2] = pb
+		rgba[i+3] = 255
+		j += 3
+	}
+}
+
+func packOpaqueRawRGB24(dst, rgba []byte) {
+	j := 0
+	for i := 0; i < len(rgba); i += 4 {
+		dst[j] = rgba[i]
+		dst[j+1] = rgba[i+1]
+		dst[j+2] = rgba[i+2]
+		j += 3
+	}
+}
+
+func unpackOpaqueRGB24(rgba, rgb []byte) {
+	j := 0
+	for i := 0; i < len(rgba); i += 4 {
+		rgba[i] = rgb[j]
+		rgba[i+1] = rgb[j+1]
+		rgba[i+2] = rgb[j+2]
+		rgba[i+3] = 255
+		j += 3
+	}
+}
+
+// lz4CompressBlock writes an LZ4-format block into dst[1:], returning false if
+// compressed output is not smaller than src.
+func lz4CompressBlock(dst, src []byte, table *[4096]uint32) ([]byte, bool) {
+	n := len(src)
+	if n < 32 {
+		return nil, false
+	}
+	maxOut := n - 1
+	if cap(dst) < maxOut+1 {
+		dst = make([]byte, maxOut+1)
+	} else {
+		dst = dst[:maxOut+1]
+	}
+	clear(table[:])
+
+	s := 0
+	anchor := 0
+	d := 1
+	limit := n - 12
+	mflimit := n - 5
+
+	for s < limit {
+		v := binary.LittleEndian.Uint32(src[s:])
+		h := (v * 2654435761) >> (32 - 12)
+		ref := int(table[h]) - 1
+		table[h] = uint32(s + 1)
+
+		if ref < 0 || s-ref > 65535 || binary.LittleEndian.Uint32(src[ref:]) != v {
+			s += 1 + ((s - anchor) >> 6)
+			continue
+		}
+
+		// Emit literals [anchor:s]
+		litLen := s - anchor
+		matchOff := s - ref
+
+		// Extend match forward.
+		s += 4
+		ref += 4
+		for s < mflimit && src[s] == src[ref] {
+			s++
+			ref++
+		}
+		matchLen := (s - anchor - litLen) - 4
+
+		// Ensure space for token + literal len + literals + offset + match len.
+		need := 1 + litLen/255 + 1 + litLen + 2 + matchLen/255 + 1
+		if d+need > maxOut {
+			return nil, false
+		}
+		tokPos := d
+		d++
+		var tok byte
+		if litLen >= 15 {
+			tok = 0xF0
+			rem := litLen - 15
+			for rem >= 255 {
+				dst[d] = 255
+				d++
+				rem -= 255
+			}
+			dst[d] = byte(rem)
+			d++
+		} else {
+			tok = byte(litLen << 4)
+		}
+		copy(dst[d:], src[anchor:anchor+litLen])
+		d += litLen
+
+		binary.LittleEndian.PutUint16(dst[d:], uint16(matchOff))
+		d += 2
+
+		if matchLen >= 15 {
+			tok |= 0x0F
+			rem := matchLen - 15
+			for rem >= 255 {
+				dst[d] = 255
+				d++
+				rem -= 255
+			}
+			dst[d] = byte(rem)
+			d++
+		} else {
+			tok |= byte(matchLen)
+		}
+		dst[tokPos] = tok
+		anchor = s
+	}
+
+	// Trailing literals.
+	litLen := n - anchor
+	need := 1 + litLen/255 + 1 + litLen
+	if d+need > maxOut {
+		return nil, false
+	}
+	if litLen >= 15 {
+		dst[d] = 0xF0
+		d++
+		rem := litLen - 15
+		for rem >= 255 {
+			dst[d] = 255
+			d++
+			rem -= 255
+		}
+		dst[d] = byte(rem)
+		d++
+	} else {
+		dst[d] = byte(litLen << 4)
+		d++
+	}
+	copy(dst[d:], src[anchor:])
+	d += litLen
+	return dst[:d], true
+}
+
+func lz4DecompressBlock(dst, src []byte) bool {
+	si, di := 0, 0
+	sn, dn := len(src), len(dst)
+	for si < sn {
+		tok := src[si]
+		si++
+		litLen := int(tok >> 4)
+		if litLen == 15 {
+			for {
+				if si >= sn {
+					return false
+				}
+				b := int(src[si])
+				si++
+				litLen += b
+				if b != 255 {
+					break
+				}
+				if litLen > dn-di {
+					return false
+				}
+			}
+		}
+		if si+litLen > sn || di+litLen > dn {
+			return false
+		}
+		copy(dst[di:], src[si:si+litLen])
+		si += litLen
+		di += litLen
+		if si == sn {
+			return di == dn
+		}
+		if si+2 > sn {
+			return false
+		}
+		off := int(binary.LittleEndian.Uint16(src[si:]))
+		si += 2
+		if off == 0 || off > di {
+			return false
+		}
+		matchLen := int(tok&0x0F) + 4
+		if matchLen == 19 {
+			for {
+				if si >= sn {
+					return false
+				}
+				b := int(src[si])
+				si++
+				matchLen += b
+				if b != 255 {
+					break
+				}
+				if matchLen > dn-di {
+					return false
+				}
+			}
+		}
+		if di+matchLen > dn {
+			return false
+		}
+		ref := di - off
+		if off >= matchLen {
+			copy(dst[di:di+matchLen], dst[ref:ref+matchLen])
+			di += matchLen
+		} else if off == 3 {
+			b0, b1, b2 := dst[ref], dst[ref+1], dst[ref+2]
+			end := di + matchLen
+			for ; di+3 <= end; di += 3 {
+				dst[di] = b0
+				dst[di+1] = b1
+				dst[di+2] = b2
+			}
+			for k := 0; di < end; di, k = di+1, k+1 {
+				dst[di] = dst[ref+k]
+			}
+		} else if off == 1 {
+			b0 := dst[ref]
+			end := di + matchLen
+			for ; di < end; di++ {
+				dst[di] = b0
+			}
+		} else {
+			// Double copy length exponentially once copied prefix grows.
+			copied := off
+			copy(dst[di:di+off], dst[ref:ref+off])
+			for copied < matchLen {
+				step := min(copied, matchLen-copied)
+				copy(dst[di+copied:di+copied+step], dst[di:di+step])
+				copied += step
+			}
+			di += matchLen
+		}
+	}
+	return di == dn
+}
+
+func encodeThumbnail(t model.Thumbnail) (thumbnailFrame, error) {
+	s := thumbScratchPool.Get().(*thumbScratch)
+	var data []byte
+	if deltaRGB, opaque := packOpaqueDeltaRGB24(s.packed, t.RGBA); opaque {
+		s.packed = deltaRGB
+		if comp, ok := lz4CompressBlock(s.comp, deltaRGB, &s.table); ok {
+			s.comp = comp
+			comp[0] = thumbCodecLZ4DeltaRGB24
+			data = bytes.Clone(comp)
+		} else {
+			data = make([]byte, 1+len(deltaRGB))
+			data[0] = thumbCodecRawRGB24
+			packOpaqueRawRGB24(data[1:], t.RGBA)
+		}
+	} else {
+		if comp, ok := lz4CompressBlock(s.comp, t.RGBA, &s.table); ok {
+			s.comp = comp
+			comp[0] = thumbCodecLZ4RGBA32
+			data = bytes.Clone(comp)
+		} else {
+			data = make([]byte, 1+len(t.RGBA))
+			data[0] = thumbCodecRawRGBA32
+			copy(data[1:], t.RGBA)
+		}
+	}
+	if cap(s.packed) > 1<<20 {
+		s.packed = nil
+	}
+	if cap(s.comp) > 1<<20 {
+		s.comp = nil
+	}
+	thumbScratchPool.Put(s)
+	return thumbnailFrame{timestamp: t.RealTime, data: data, width: t.Width, height: t.Height}, nil
+}
 
 // Store caches caller-supplied RGBA previews losslessly. For previews from
 // FFmpeg, StoreBatch keeps its original JPEGs without a second encode.
@@ -454,22 +807,19 @@ func (c *ThumbnailCache) Store(key CacheKey, thumbs []model.Thumbnail) error {
 	if disabled {
 		return nil
 	}
-	batch := ThumbnailBatch{width: key.Width, frames: make([]thumbnailFrame, 0, len(thumbs))}
-	w := thumbnailWriters.Get().(*zlib.Writer)
-	defer func() {
-		w.Reset(io.Discard)
-		thumbnailWriters.Put(w)
-	}()
-	for _, thumb := range thumbs {
-		var data bytes.Buffer
-		w.Reset(&data)
-		_, err := w.Write(thumb.RGBA)
-		if err := errors.Join(err, w.Close()); err != nil {
-			return err
-		}
-		batch.frames = append(batch.frames, thumbnailFrame{
-			timestamp: thumb.RealTime, data: data.Bytes(), width: thumb.Width, height: thumb.Height,
-		})
+	batch := ThumbnailBatch{width: key.Width, frames: make([]thumbnailFrame, len(thumbs))}
+	// Deflate workspaces are much larger than readers. Limit the number
+	// of simultaneous encoders and avoid spawning workers for tiny frames.
+	workers := 1
+	if len(thumbs[0].RGBA) >= 32<<10 {
+		workers = min(runtime.NumCPU(), 8)
+	}
+	if err := processFrames(len(thumbs), workers, func(i int) error {
+		frame, err := encodeThumbnail(thumbs[i])
+		batch.frames[i] = frame
+		return err
+	}); err != nil {
+		return err
 	}
 	return c.StoreBatch(key, batch)
 }
@@ -513,7 +863,7 @@ func (c *ThumbnailCache) StoreBatch(key CacheKey, batch ThumbnailBatch) error {
 		return err
 	}
 	defer os.Remove(f.Name())
-	writer := bufio.NewWriter(f)
+	writer := bufio.NewWriterSize(f, 64<<10)
 	err = writeCache(writer, frames)
 	if err == nil {
 		err = writer.Flush()
@@ -661,16 +1011,81 @@ func validTimestamp(timestamp float64) bool {
 	return timestamp >= 0 && !math.IsInf(timestamp, 0)
 }
 
+type thumbnailDecoder struct {
+	src    bytes.Reader
+	reader io.ReadCloser
+}
+
+var thumbnailReaders = sync.Pool{New: func() any { return new(thumbnailDecoder) }}
+
 func (f thumbnailFrame) decodeRGBA(target int) (model.Thumbnail, error) {
 	n, ok := pixelBytes(f.width, f.height)
-	if !ok || f.width != target {
+	if !ok || f.width != target || len(f.data) == 0 {
 		return model.Thumbnail{}, errInvalidCache
 	}
-	r, err := zlib.NewReader(bytes.NewReader(f.data))
+	switch f.data[0] {
+	case thumbCodecRawRGB24:
+		rgbLen := (n / 4) * 3
+		if len(f.data) != 1+rgbLen {
+			return model.Thumbnail{}, errInvalidCache
+		}
+		rgba := make([]byte, n)
+		unpackOpaqueRGB24(rgba, f.data[1:])
+		return model.Thumbnail{RealTime: f.timestamp, Width: f.width, Height: f.height, RGBA: rgba}, nil
+	case thumbCodecLZ4DeltaRGB24:
+		rgbLen := (n / 4) * 3
+		s := thumbScratchPool.Get().(*thumbScratch)
+		if cap(s.packed) < rgbLen {
+			s.packed = make([]byte, rgbLen)
+		}
+		rgb := s.packed[:rgbLen]
+		ok := lz4DecompressBlock(rgb, f.data[1:])
+		if !ok {
+			if cap(s.packed) > 1<<20 {
+				s.packed = nil
+			}
+			thumbScratchPool.Put(s)
+			return model.Thumbnail{}, errInvalidCache
+		}
+		rgba := make([]byte, n)
+		unpackOpaqueDeltaRGB24(rgba, rgb)
+		if cap(s.packed) > 1<<20 {
+			s.packed = nil
+		}
+		thumbScratchPool.Put(s)
+		return model.Thumbnail{RealTime: f.timestamp, Width: f.width, Height: f.height, RGBA: rgba}, nil
+	case thumbCodecRawRGBA32:
+		if len(f.data) != 1+n {
+			return model.Thumbnail{}, errInvalidCache
+		}
+		rgba := bytes.Clone(f.data[1:])
+		return model.Thumbnail{RealTime: f.timestamp, Width: f.width, Height: f.height, RGBA: rgba}, nil
+	case thumbCodecLZ4RGBA32:
+		rgba := make([]byte, n)
+		if !lz4DecompressBlock(rgba, f.data[1:]) {
+			return model.Thumbnail{}, errInvalidCache
+		}
+		return model.Thumbnail{RealTime: f.timestamp, Width: f.width, Height: f.height, RGBA: rgba}, nil
+	}
+
+	// Backward-compatible fallback for existing zlib-encoded BEETHMB v2 entries.
+	d := thumbnailReaders.Get().(*thumbnailDecoder)
+	d.src.Reset(f.data)
+	var err error
+	if d.reader == nil {
+		d.reader, err = zlib.NewReader(&d.src)
+	} else {
+		err = d.reader.(zlib.Resetter).Reset(&d.src, nil)
+	}
 	if err != nil {
 		return model.Thumbnail{}, err
 	}
-	defer r.Close()
+	r := d.reader
+	defer func() {
+		r.Close()
+		d.src.Reset(nil)
+		thumbnailReaders.Put(d)
+	}()
 	rgba := make([]byte, n)
 	if _, err := io.ReadFull(r, rgba); err != nil {
 		return model.Thumbnail{}, err

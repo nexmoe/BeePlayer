@@ -21,8 +21,23 @@ def relocate(source, destination):
     if not libraries or len(set(libraries.values())) != len(libraries):
         raise ValueError("missing or ambiguous dylib install IDs")
 
+    # mpv is opened by name. Vulkan also loads a driver through an ICD
+    # manifest, which build_lgpl_macos.sh rewrites after relocation.
+    by_name = {name: real for real, name in libraries.items()}
+    pending = ["libmpv.2.dylib"]
+    if any((directory / "MoltenVK_icd.json").is_file() for directory in (
+        source.parent / "etc/vulkan/icd.d", source, destination
+    )):
+        pending.extend(name for name in by_name if name.startswith(("libMoltenVK", "libvulkan")))
+
     swift_sdk = Path(os.environ["SDKROOT"]) / "usr/lib/swift"
-    for real, name in libraries.items():
+    seen = set()
+    while pending:
+        name = pending.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        real = by_name[name]
         target = destination / name
         shutil.copyfile(real, target)
         changes = ["-id", f"@rpath/{name}"]
@@ -48,9 +63,11 @@ def relocate(source, destination):
             sibling = libraries.get(path.resolve()) if path.is_absolute() else None
             if sibling is None:
                 raise ValueError(f"{name} imports a library outside the pinned build: {library}")
+            pending.append(sibling)
             changes.extend(("-change", library, f"@loader_path/{sibling}"))
 
         subprocess.run(["install_name_tool", *changes, str(target)], check=True)
+        subprocess.run(["strip", "-x", str(target)], check=True)
         subprocess.run(["codesign", "--force", "--sign", "-", str(target)], check=True)
 
 

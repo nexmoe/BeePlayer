@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"debug/macho"
 	"encoding/json"
 	"errors"
@@ -32,11 +33,12 @@ const (
 func main() {
 	out := flag.String("out", "build/BeePlayer.app", "output app bundle")
 	arch := flag.String("arch", runtime.GOARCH, "target architecture (arm64 or amd64)")
-	version := flag.String("version", "0.1.0", "BeePlayer version")
+	version := flag.String("version", "1.0.0", "BeePlayer version")
 	requireLGPL := flag.Bool("require-lgpl", false, "require LGPL verification when packaging (enable for release and Store builds)")
 	verifyLGPL := flag.Bool("verify-lgpl", false, "verify the target media libraries or the Frameworks of a supplied .app without building")
+	stageMedia := flag.String("stage-media", "", "stage media in an existing MyGo .app before signing")
 	flag.Parse()
-	if flag.NArg() > 1 || (flag.NArg() == 1 && !*verifyLGPL) {
+	if flag.NArg() > 1 || (flag.NArg() == 1 && !*verifyLGPL) || (*stageMedia != "" && *verifyLGPL) {
 		fmt.Fprintln(os.Stderr, "unexpected positional arguments")
 		os.Exit(2)
 	}
@@ -53,6 +55,14 @@ func main() {
 		err = medialicense.Verify(dir, "darwin")
 		if err == nil {
 			fmt.Printf("LGPL verification passed for %s\n", dir)
+		}
+	} else if *stageMedia != "" {
+		contents := filepath.Join(*stageMedia, "Contents")
+		if _, err = os.Stat(filepath.Join(contents, "MacOS", "BeePlayer")); err == nil {
+			err = stageLibraries(filepath.Join("deps", "darwin-"+*arch), filepath.Join(contents, "Frameworks"), *arch, true)
+		}
+		if err == nil {
+			err = compressLog(filepath.Join(contents, "Resources"))
 		}
 	} else {
 		err = buildBundle(*out, *arch, *version, *requireLGPL)
@@ -86,17 +96,6 @@ func buildBundle(out, arch, version string, requireLGPL bool) error {
 		return err
 	}
 	mediaDir := filepath.Join("deps", "darwin-"+arch)
-	deps, err := mediaLibraries(mediaDir)
-	if err != nil {
-		return err
-	}
-
-	if requireLGPL {
-		if err := medialicense.Verify(mediaDir, "darwin"); err != nil {
-			return err
-		}
-	}
-
 	parent := filepath.Dir(out)
 	if err := os.MkdirAll(parent, 0755); err != nil {
 		return err
@@ -118,7 +117,7 @@ func buildBundle(out, arch, version string, requireLGPL bool) error {
 	bin := filepath.Join(contents, "MacOS")
 	frameworks := filepath.Join(contents, "Frameworks")
 	resources := filepath.Join(contents, "Resources")
-	for _, dir := range []string{bin, frameworks, resources} {
+	for _, dir := range []string{bin, resources} {
 		if err := os.MkdirAll(dir, 0755); err != nil {
 			return err
 		}
@@ -129,45 +128,30 @@ func buildBundle(out, arch, version string, requireLGPL bool) error {
 		commit = strings.TrimSpace(string(rev))
 	}
 	date := time.Now().UTC().Format(time.RFC3339)
-	appFlags := func(pkg string) string {
-		return fmt.Sprintf("-X %s.Version=%s -X %s.Commit=%s -X %s.BuildDate=%s",
-			pkg, version, pkg, commit, pkg, date)
+	flags := fmt.Sprintf("-s -w -X main.Version=%s -X main.Commit=%s -X main.BuildDate=%s", version, commit, date)
+	executable := filepath.Join(bin, "BeePlayer")
+	fmt.Println("Building BeePlayer")
+	if err := runGo(arch, "build", "-mod=readonly", "-trimpath", "-ldflags", flags, "-o", executable, "./cmd/beeplayer"); err != nil {
+		return fmt.Errorf("compile BeePlayer: %w", err)
 	}
-	// The desktop entry point assigns its main package values to internal/app.
-	targets := []struct{ name, pkg, flags string }{
-		{"BeePlayer", "./cmd/beeplayer", appFlags("github.com/nexmoe/BeePlayer/internal/app") + " " + appFlags("main")},
-		{"beeplayer-cli", "./cmd/beeplayer-cli", "-X main.version=" + version},
-		{"beeplayer-plugin", "./cmd/beeplayer-plugin", ""},
-	}
-	for _, target := range targets {
-		fmt.Println("Building", target.name)
-		if err := runGo(arch, "build", "-mod=readonly", "-ldflags", target.flags, "-o", filepath.Join(bin, target.name), target.pkg); err != nil {
-			return fmt.Errorf("compile %s: %w", target.name, err)
+	for _, name := range []string{"beeplayer-cli", "beeplayer-plugin"} {
+		if err := os.Symlink("BeePlayer", filepath.Join(bin, name)); err != nil {
+			return err
 		}
 	}
 
 	fmt.Println("Packaging media libraries, icon, and bundle metadata")
-	for _, src := range deps {
-		dst := filepath.Join(frameworks, filepath.Base(src))
-		if err := copyLibrary(src, dst, arch); err != nil {
-			return fmt.Errorf("package %s: %w", filepath.Base(src), err)
-		}
-		if err := command(exec.Command("codesign", "--force", "--sign", "-", dst)); err != nil {
-			return fmt.Errorf("sign %s: %w", filepath.Base(dst), err)
-		}
-	}
-	if requireLGPL {
-		if err := medialicense.Verify(frameworks, "darwin"); err != nil {
-			return err
-		}
-	}
-	icd := "MoltenVK_icd.json"
-	if data, err := os.ReadFile(filepath.Join(mediaDir, icd)); err == nil {
-		if err := os.WriteFile(filepath.Join(frameworks, icd), data, 0644); err != nil {
-			return err
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	if err := stageLibraries(mediaDir, frameworks, arch, requireLGPL); err != nil {
 		return err
+	}
+	libs, err := filepath.Glob(filepath.Join(frameworks, "*.dylib"))
+	if err != nil {
+		return err
+	}
+	for _, lib := range libs {
+		if err := command(exec.Command("codesign", "--force", "--sign", "-", lib)); err != nil {
+			return fmt.Errorf("sign %s: %w", filepath.Base(lib), err)
+		}
 	}
 	if err := copyNotices(resources, mediaDir); err != nil {
 		return err
@@ -186,7 +170,10 @@ func buildBundle(out, arch, version string, requireLGPL bool) error {
 	if err := os.WriteFile(filepath.Join(contents, "Info.plist"), plist.Bytes(), 0644); err != nil {
 		return err
 	}
-	if err := command(exec.Command("codesign", "--force", "--deep", "--sign", "-", bundle)); err != nil {
+	if err := command(exec.Command("codesign", "--force", "--sign", "-", executable)); err != nil {
+		return fmt.Errorf("sign executable: %w", err)
+	}
+	if err := command(exec.Command("codesign", "--force", "--sign", "-", bundle)); err != nil {
 		return fmt.Errorf("sign app bundle: %w", err)
 	}
 	if err := command(exec.Command("codesign", "--verify", "--deep", "--strict", bundle)); err != nil {
@@ -214,14 +201,69 @@ func command(cmd *exec.Cmd) error {
 	return nil
 }
 
-func mediaLibraries(dir string) ([]string, error) {
-	mpv := filepath.Join(dir, "libmpv.2.dylib")
-	if _, err := os.Stat(mpv); errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("missing %s: run scripts/build_lgpl_macos.sh on Apple Silicon or supply matching libraries", mpv)
-	} else if err != nil {
-		return nil, err
+// stageLibraries is shared by the local builder and the MyGo signing hook.
+// libmpv is opened dynamically. The Vulkan loader and driver are additional
+// dynamic roots only when a Vulkan ICD manifest is present.
+func stageLibraries(dir, frameworks, arch string, requireLGPL bool) error {
+	if requireLGPL {
+		if err := medialicense.Verify(dir, "darwin"); err != nil {
+			return err
+		}
 	}
-	return filepath.Glob(filepath.Join(dir, "*.dylib"))
+	if err := os.MkdirAll(frameworks, 0755); err != nil {
+		return err
+	}
+	queue := []string{"libmpv.2.dylib"}
+	const icd = "MoltenVK_icd.json"
+	if data, err := os.ReadFile(filepath.Join(dir, icd)); err == nil {
+		if err := os.WriteFile(filepath.Join(frameworks, icd), data, 0644); err != nil {
+			return err
+		}
+		for _, pattern := range []string{"libMoltenVK*.dylib", "libvulkan*.dylib"} {
+			paths, err := filepath.Glob(filepath.Join(dir, pattern))
+			if err != nil {
+				return err
+			}
+			for _, path := range paths {
+				queue = append(queue, filepath.Base(path))
+			}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+
+	seen := make(map[string]bool)
+	for len(queue) > 0 {
+		name := queue[0]
+		queue = queue[1:]
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		dst := filepath.Join(frameworks, name)
+		imports, err := copyLibrary(filepath.Join(dir, name), dst, arch)
+		if err != nil {
+			return fmt.Errorf("package %s: %w", name, err)
+		}
+		for _, dep := range imports {
+			if !strings.HasPrefix(dep, "@rpath/") && !strings.HasPrefix(dep, "@loader_path/") {
+				continue
+			}
+			// The pinned media build is flat. Never follow an import outside it.
+			_, sibling, _ := strings.Cut(dep, "/")
+			if filepath.Base(sibling) != sibling || !strings.HasSuffix(sibling, ".dylib") {
+				return fmt.Errorf("%s has unsupported sibling import %q", name, dep)
+			}
+			queue = append(queue, sibling)
+		}
+		if err := command(exec.Command("strip", "-x", dst)); err != nil {
+			return fmt.Errorf("strip %s: %w", name, err)
+		}
+	}
+	if requireLGPL {
+		return medialicense.Verify(frameworks, "darwin")
+	}
+	return nil
 }
 
 func copyNotices(resources, mediaDir string) error {
@@ -241,13 +283,40 @@ func copyNotices(resources, mediaDir string) error {
 	} else if err != nil {
 		return err
 	}
-	return os.CopyFS(filepath.Join(resources, folder), os.DirFS(source))
+	if err := os.CopyFS(filepath.Join(resources, folder), os.DirFS(source)); err != nil {
+		return err
+	}
+	return compressLog(resources)
 }
 
-func copyLibrary(src, dst, arch string) error {
-	in, err := os.Open(src)
+// Older media builds have a plain log. Newer builds already ship config.log.gz.
+func compressLog(resources string) error {
+	path := filepath.Join(resources, "MediaNotices", "ffmpeg", "config.log")
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
 	if err != nil {
 		return err
+	}
+	var compressed bytes.Buffer
+	z := gzip.NewWriter(&compressed)
+	if _, err := z.Write(data); err != nil {
+		return err
+	}
+	if err := z.Close(); err != nil {
+		return err
+	}
+	if err := os.WriteFile(path+".gz", compressed.Bytes(), 0644); err != nil {
+		return err
+	}
+	return os.Remove(path)
+}
+
+func copyLibrary(src, dst, arch string) ([]string, error) {
+	in, err := os.Open(src)
+	if err != nil {
+		return nil, err
 	}
 	defer in.Close()
 	cpu := macho.CpuArm64
@@ -269,39 +338,53 @@ func copyLibrary(src, dst, arch string) error {
 	case errors.Is(err, macho.ErrNotFat):
 		file, err = macho.NewFile(in)
 		if err != nil {
-			return err
+			return nil, err
 		}
 	default:
-		return err
+		return nil, err
 	}
 	if file == nil || file.Cpu != cpu {
-		return fmt.Errorf("missing darwin/%s slice. Provide matching media libraries", arch)
+		return nil, fmt.Errorf("missing darwin/%s slice. Provide matching media libraries", arch)
 	}
-	out, err := os.Create(dst)
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	_, err = io.Copy(out, data)
 	if err := errors.Join(err, out.Close()); err != nil {
-		return err
+		return nil, err
 	}
 
 	// Resolve sibling dependencies even when a library is opened via dlopen.
+	var imports []string
+	var hasLoaderPath, needsLoaderPath bool
 	for _, load := range file.Loads {
 		if rpath, ok := load.(*macho.Rpath); ok && rpath.Path == "@loader_path" {
-			return nil
+			hasLoaderPath = true
+		}
+		// Include weak, re-exported, lazy and upward loads as in medialicense.
+		// debug/macho.ImportedLibraries only returns LC_LOAD_DYLIB.
+		raw := load.Raw()
+		switch file.ByteOrder.Uint32(raw[:4]) {
+		case uint32(macho.LoadCmdDylib), 0x80000018, 0x8000001f, 0x20, 0x80000023:
+			if len(raw) < 24 {
+				return nil, errors.New("truncated Mach-O dylib load command")
+			}
+			offset := file.ByteOrder.Uint32(raw[8:12])
+			if offset < 24 || uint64(offset) >= uint64(len(raw)) {
+				return nil, errors.New("invalid Mach-O dylib name offset")
+			}
+			name, _, _ := bytes.Cut(raw[offset:], []byte{0})
+			imports = append(imports, string(name))
+			needsLoaderPath = needsLoaderPath || bytes.HasPrefix(name, []byte("@rpath/"))
 		}
 	}
-	imports, err := file.ImportedLibraries()
-	if err != nil {
-		return err
-	}
-	for _, name := range imports {
-		if strings.HasPrefix(name, "@rpath/") {
-			return command(exec.Command("install_name_tool", "-add_rpath", "@loader_path", dst))
+	if needsLoaderPath && !hasLoaderPath {
+		if err := command(exec.Command("install_name_tool", "-add_rpath", "@loader_path", dst)); err != nil {
+			return nil, err
 		}
 	}
-	return nil
+	return imports, nil
 }
 
 func publishBundle(bundle, out, backup string) error {
@@ -459,11 +542,6 @@ var infoPlist = template.Must(template.New("Info.plist").Parse(`<?xml version="1
       <key>CFBundleURLName</key><string>{{.Identifier}}.beeplayer</string>
       <key>CFBundleTypeRole</key><string>Viewer</string>
       <key>CFBundleURLSchemes</key><array><string>beeplayer</string></array>
-    </dict>
-    <dict>
-      <key>CFBundleURLName</key><string>{{.Identifier}}.iina</string>
-      <key>CFBundleTypeRole</key><string>Viewer</string>
-      <key>CFBundleURLSchemes</key><array><string>iina</string></array>
     </dict>
   </array>
   <key>CFBundleDocumentTypes</key>

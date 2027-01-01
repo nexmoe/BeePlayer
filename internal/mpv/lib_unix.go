@@ -32,18 +32,33 @@ func LoadLibrary(searchDirs ...string) (*Library, error) {
 }
 
 func librarySearchPaths(searchDirs []string, exePath, cwd string) []string {
-	names := []string{"libmpv.so.2", "libmpv.so"}
-	if runtime.GOOS == "darwin" {
+	var names []string
+	switch runtime.GOOS {
+	case "ios":
+		names = []string{
+			"libmpv.framework/libmpv",
+			"Libmpv.framework/Libmpv",
+			"libmpv.2.dylib",
+			"libmpv.dylib",
+		}
+	case "darwin":
 		names = []string{"libmpv.2.dylib", "libmpv.dylib"}
+	case "android":
+		names = []string{"libmpv.so", "libmpv.so.2"}
+	default:
+		names = []string{"libmpv.so.2", "libmpv.so"}
 	}
 	var paths []string
 	seen := make(map[string]bool)
 	addPath := func(path string) {
-		// Bare names use the dynamic loader's search path.
-		if cwd != "" && !filepath.IsAbs(path) && strings.ContainsRune(path, filepath.Separator) {
+		// Bare names and @rpath entries use the dynamic loader's search path.
+		if !strings.HasPrefix(path, "@") && cwd != "" && !filepath.IsAbs(path) && strings.ContainsRune(path, filepath.Separator) {
 			path = filepath.Join(cwd, path)
 		}
-		key := filepath.Clean(path)
+		key := path
+		if !strings.HasPrefix(path, "@") {
+			key = filepath.Clean(path)
+		}
 		if !seen[key] {
 			seen[key] = true
 			paths = append(paths, path)
@@ -55,7 +70,7 @@ func librarySearchPaths(searchDirs []string, exePath, cwd string) []string {
 		}
 	}
 	for _, dir := range searchDirs {
-		if strings.HasSuffix(dir, ".dylib") || strings.Contains(filepath.Base(dir), ".so") {
+		if strings.HasSuffix(dir, ".dylib") || strings.Contains(filepath.Base(dir), ".so") || strings.Contains(dir, ".framework/") {
 			addPath(dir)
 		} else {
 			addDir(dir)
@@ -63,6 +78,12 @@ func librarySearchPaths(searchDirs []string, exePath, cwd string) []string {
 	}
 	if exePath != "" {
 		dir := filepath.Dir(exePath)
+		if runtime.GOOS == "ios" {
+			// iOS app bundles place embedded frameworks directly under <App>.app/Frameworks/.
+			addDir(filepath.Join(dir, "Frameworks"))
+			addPath("@rpath/libmpv.framework/libmpv")
+			addPath("@rpath/Libmpv.framework/Libmpv")
+		}
 		addDir(filepath.Join(dir, "..", "Frameworks"))
 		addDir(dir)
 	}
@@ -99,6 +120,10 @@ func librarySearchPaths(searchDirs []string, exePath, cwd string) []string {
 		addDir("/opt/homebrew/lib")
 		addDir("/usr/local/lib")
 	}
+	if runtime.GOOS == "ios" {
+		addPath("@rpath/libmpv.framework/libmpv")
+		addPath("@rpath/Libmpv.framework/Libmpv")
+	}
 	for _, name := range names {
 		addPath(name)
 	}
@@ -115,6 +140,7 @@ func openLibrary(path string) (*Library, error) {
 	if err != nil {
 		return nil, err
 	}
+	bindAndroidJavaVM(handle)
 	lib, err := bindLibrary(func(name string) (uintptr, error) { return purego.Dlsym(handle, name) })
 	if err != nil {
 		purego.Dlclose(handle)

@@ -3,6 +3,7 @@ package library
 import (
 	"encoding/json"
 	"errors"
+	"html"
 	"io"
 	"net/url"
 	"path"
@@ -53,6 +54,11 @@ func ParseYTDLPInfo(r io.Reader) (YTDLPInfo, error) {
 	if info == nil {
 		return YTDLPInfo{}, errors.New("expected a yt-dlp info JSON object")
 	}
+	info.Title = html.UnescapeString(info.Title)
+	info.Description = html.UnescapeString(info.Description)
+	info.Uploader = html.UnescapeString(info.Uploader)
+	info.Channel = html.UnescapeString(info.Channel)
+	info.Creator = html.UnescapeString(info.Creator)
 	return *info, nil
 }
 

@@ -161,6 +161,9 @@ func (c *Core) activePlaylistLocation(snap Snapshot) string {
 // Core's in-session cache and snapshot.Playlist so the departing item retains exact progress.
 func (c *Core) flushCurrentPlaylistProgress(markWatched bool) {
 	snap := c.Info.Snapshot()
+	if snap.Live {
+		return
+	}
 	loc := c.activePlaylistLocation(snap)
 	if loc == "" {
 		return

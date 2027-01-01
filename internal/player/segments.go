@@ -106,7 +106,7 @@ func keyForSegment(seg model.MediaSegment) segmentKey {
 
 // refreshActiveSegment runs with the PlaybackInfo lock held.
 func (c *Core) refreshActiveSegment(s *Snapshot) *seekRequest {
-	if segmentPlaybackReady(s) && !s.segmentsPending {
+	if segmentPlaybackReady(s) && s.CanSeek() && !s.segmentsPending {
 		for _, seg := range s.Segments {
 			if !segmentContains(seg, s.Position) || slices.Contains(s.handledSegments, keyForSegment(seg)) {
 				continue

@@ -45,32 +45,40 @@ func (c *Core) enqueueSeek(req seekRequest) error {
 		c.seekWake = make(chan struct{}, 1)
 		go c.runSeekWorker(c.seekWake)
 	}
-	if len(c.seekPending) > 0 && req.pause == nil && req.playback == nil {
-		last := len(c.seekPending) - 1
-		old := c.seekPending[last]
-		if old.pause == nil && old.playback == nil {
-			if strings.HasPrefix(req.mode, "relative") {
-				req.seconds += old.seconds
-				if strings.HasPrefix(old.mode, "absolute") {
-					req.mode = strings.Replace(req.mode, "relative", "absolute", 1)
+	n := len(c.seekPending)
+	plain := req.pause == nil && req.playback == nil
+	if plain && n > 0 && c.seekPending[n-1].pause == nil && c.seekPending[n-1].playback == nil {
+		old := &c.seekPending[n-1]
+		if strings.HasPrefix(req.mode, "relative") {
+			req.seconds += old.seconds
+			if strings.HasPrefix(old.mode, "absolute") {
+				switch req.mode {
+				case "relative+exact":
+					req.mode = "absolute+exact"
+				case "relative+keyframes":
+					req.mode = "absolute+keyframes"
+				default:
+					req.mode = "absolute" + req.mode[len("relative"):]
 				}
 			}
-			c.seekPending[last] = req
-		} else {
-			c.seekPending = append(c.seekPending, req)
 		}
+		*old = req
 	} else {
 		c.seekPending = append(c.seekPending, req)
 	}
-
-	if req.pause == nil && req.playback == nil && strings.HasPrefix(req.mode, "absolute") {
-		notify = c.Info.beginSeek(req.seconds, nil)
-	} else if req.pause == nil && req.playback == nil {
-		c.Info.clearPendingSeek()
+	if plain {
+		if strings.HasPrefix(req.mode, "absolute") {
+			notify = c.Info.beginSeek(req.seconds, nil)
+		} else {
+			c.Info.clearPendingSeek()
+		}
 	}
-	select {
-	case c.seekWake <- struct{}{}:
-	default:
+	// A non-empty queue already has a wake pending or a worker taking the lock.
+	if n == 0 {
+		select {
+		case c.seekWake <- struct{}{}:
+		default:
+		}
 	}
 	c.seekMu.Unlock()
 	if notify != nil {
@@ -85,7 +93,12 @@ func (c *Core) runSeekWorker(wake <-chan struct{}) {
 		var req *seekRequest
 		if len(c.seekPending) > 0 {
 			r := c.seekPending[0]
-			c.seekPending = c.seekPending[1:]
+			c.seekPending[0] = seekRequest{}
+			if len(c.seekPending) == 1 {
+				c.seekPending = c.seekPending[:0]
+			} else {
+				c.seekPending = c.seekPending[1:]
+			}
 			req = &r
 		}
 		if len(c.seekPending) > 0 {

@@ -1,8 +1,10 @@
 package player
 
 import (
+	"bytes"
 	"sync"
 	"time"
+	"unsafe"
 
 	"github.com/egoist/mygo"
 	"github.com/nexmoe/BeePlayer/internal/config"
@@ -18,15 +20,22 @@ type NowPlayingController interface {
 	OnCommand(func(mygo.MediaCommand, time.Duration)) func()
 }
 type SystemSync struct {
-	mu       sync.Mutex
-	manager  *Manager
-	power    PowerController
-	now      NowPlayingController
-	release  func()
-	display  bool
-	offs     []func()
-	coreOffs map[*Core]func()
-	closed   bool
+	mu          sync.Mutex
+	manager     *Manager
+	power       PowerController
+	now         NowPlayingController
+	release     func()
+	display     bool
+	hasNow      bool
+	nowShowing  bool
+	nowSnapshot mygo.NowPlayingInfo
+	nowAt       time.Time
+	offs        []func()
+	coreOffs    map[*Core]func()
+	syncing     bool
+	dirty       bool
+	scheduled   bool
+	closed      bool
 }
 
 func NewSystemSync(m *Manager, p PowerController, n NowPlayingController) *SystemSync {
@@ -73,56 +82,265 @@ func (s *SystemSync) watch(c *Core) {
 		s.mu.Unlock()
 		return
 	}
+	if _, exists := s.coreOffs[c]; exists {
+		s.mu.Unlock()
+		return
+	}
 	s.coreOffs[c] = c.Info.OnChange(s.Sync)
 	s.mu.Unlock()
 	s.Sync()
 }
+
 func (s *SystemSync) Sync() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
+	if mygo.App.IsReady() {
+		awake, display := s.desiredPower()
+		info, show := s.desiredNowPlaying()
+		now := time.Now()
+		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			return
+		}
+		powerChanged := (s.release != nil) != awake || (awake && s.display != display)
+		nowChanged := nowPlayingNeedsUpdate(s.nowSnapshot, s.nowAt, s.nowShowing, s.hasNow, info, show, now)
+		if !powerChanged && !nowChanged && !s.syncing && !s.scheduled {
+			s.mu.Unlock()
+			return
+		}
+		if s.scheduled {
+			s.dirty = true
+			s.mu.Unlock()
+			return
+		}
+		s.scheduled = true
+		s.mu.Unlock()
+		mygo.App.WhenReady(func() {
+			s.mu.Lock()
+			s.scheduled = false
+			s.mu.Unlock()
+			s.syncNow()
+		})
 		return
 	}
-	prevent := s.manager.Deps.Config.Bool(config.KeyPreventScreenSaver)
-	awake, display := false, false
-	if prevent {
-		for _, c := range s.manager.NonIdle() {
-			v := c.Info.Snapshot()
-			if v.State == model.StatePlaying {
-				awake = true
-				if v.IsAudioOnly != model.MediaIsAudio || !s.manager.Deps.Config.Bool(config.KeyAllowScreenSaverForAudio) {
-					display = true
-				}
+	s.syncNow()
+}
+
+// syncNow serializes OS power/NowPlaying updates without holding s.mu across
+// external calls. mygo.Power.KeepAwake and its release callback synchronously
+// dispatch onto the main thread (mygo.onMain), so holding s.mu across them
+// deadlocks whenever the main thread concurrently invokes Sync.
+func (s *SystemSync) syncNow() {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	if s.syncing {
+		s.dirty = true
+		s.mu.Unlock()
+		return
+	}
+	s.syncing = true
+	s.dirty = false
+	s.mu.Unlock()
+
+	for {
+		s.syncOnce()
+
+		s.mu.Lock()
+		if s.closed {
+			release := s.release
+			s.release = nil
+			s.display = false
+			s.syncing = false
+			s.dirty = false
+			s.mu.Unlock()
+			if release != nil {
+				release()
+			}
+			s.now.Clear()
+			return
+		}
+		if !s.dirty {
+			s.syncing = false
+			s.mu.Unlock()
+			return
+		}
+		s.dirty = false
+		s.mu.Unlock()
+	}
+}
+
+func (s *SystemSync) desiredPower() (awake, display bool) {
+	if !s.manager.Deps.Config.Bool(config.KeyPreventScreenSaver) {
+		return false, false
+	}
+	for _, c := range s.manager.NonIdle() {
+		v := c.Info.published()
+		if v.State == model.StatePlaying {
+			awake = true
+			if v.IsAudioOnly != model.MediaIsAudio || !s.manager.Deps.Config.Bool(config.KeyAllowScreenSaverForAudio) {
+				display = true
 			}
 		}
 	}
-	if s.release != nil && (!awake || display != s.display) {
-		s.release()
-		s.release = nil
-	}
-	if awake && s.release == nil {
-		s.release = s.power.KeepAwake("BeePlayer playback", display)
-		s.display = display
-	}
+	return awake, display
+}
+
+func (s *SystemSync) desiredNowPlaying() (mygo.NowPlayingInfo, bool) {
 	c := s.manager.LastActive()
 	if !s.manager.Deps.Config.Bool(config.KeyUseMediaKeys) || c == nil {
-		s.now.Clear()
-		return
+		return mygo.NowPlayingInfo{}, false
 	}
-	v := c.Info.Snapshot()
+	v := c.Info.published()
 	if v.State != model.StatePlaying && v.State != model.StatePaused {
-		s.now.Clear()
-		return
+		return mygo.NowPlayingInfo{}, false
 	}
 	state := mygo.PlaybackPaused
 	if v.State == model.StatePlaying {
 		state = mygo.PlaybackPlaying
 	}
-	title := v.MediaTitle
-	if title == "" {
-		title = v.Title
+	info := mygo.NowPlayingInfo{
+		Title:    v.DisplayTitle(true),
+		Artist:   v.Artist,
+		Album:    v.Album,
+		Artwork:  v.Artwork,
+		Rate:     v.Speed,
+		State:    state,
+		Commands: mygo.MediaPlay | mygo.MediaPause | mygo.MediaNext | mygo.MediaPrevious,
 	}
-	s.now.Set(mygo.NowPlayingInfo{Title: title, Artist: v.Artist, Album: v.Album, Artwork: v.Artwork, Duration: time.Duration(v.Duration * float64(time.Second)), Position: time.Duration(v.Position * float64(time.Second)), Rate: v.Speed, State: state, Commands: mygo.MediaPlay | mygo.MediaPause | mygo.MediaNext | mygo.MediaPrevious | mygo.MediaSeek})
+	if v.CanSeek() {
+		info.Commands |= mygo.MediaSeek
+		info.Duration = time.Duration(v.Duration * float64(time.Second))
+		info.Position = time.Duration(v.Position * float64(time.Second))
+	}
+	return info, true
+}
+
+func absDuration(d time.Duration) time.Duration {
+	if d < 0 {
+		return -d
+	}
+	return d
+}
+
+// nowPlayingNeedsUpdate avoids pushing redundant MPNowPlayingInfoCenter updates
+// (which re-decode Artwork into NSImage on the main thread on macOS) during
+// steady playback when the OS already advances elapsed time at Rate.
+func nowPlayingNeedsUpdate(prev mygo.NowPlayingInfo, prevAt time.Time, prevShowing, hasPrev bool, next mygo.NowPlayingInfo, nextShow bool, now time.Time) bool {
+	if !nextShow {
+		return !hasPrev || prevShowing
+	}
+	if !hasPrev || !prevShowing {
+		return true
+	}
+	if prev.Title != next.Title ||
+		prev.Artist != next.Artist ||
+		prev.Album != next.Album ||
+		prev.Duration != next.Duration ||
+		prev.Rate != next.Rate ||
+		prev.State != next.State ||
+		prev.Commands != next.Commands {
+		return true
+	}
+	if len(prev.Artwork) != len(next.Artwork) {
+		return true
+	}
+	if len(prev.Artwork) > 0 &&
+		unsafe.SliceData(prev.Artwork) != unsafe.SliceData(next.Artwork) &&
+		!bytes.Equal(prev.Artwork, next.Artwork) {
+		return true
+	}
+	if next.State == mygo.PlaybackPaused {
+		return absDuration(next.Position-prev.Position) >= 250*time.Millisecond
+	}
+	if next.State == mygo.PlaybackPlaying {
+		rate := prev.Rate
+		if rate <= 0 {
+			rate = 1
+		}
+		expected := prev.Position + time.Duration(float64(now.Sub(prevAt))*rate)
+		if prev.Duration > 0 && expected > prev.Duration {
+			expected = prev.Duration
+		}
+		return absDuration(next.Position-expected) >= 1500*time.Millisecond
+	}
+	return next.Position != prev.Position
+}
+
+func (s *SystemSync) syncOnce() {
+	awake, display := s.desiredPower()
+
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	var releaseOld func()
+	if s.release != nil && (!awake || display != s.display) {
+		releaseOld = s.release
+		s.release = nil
+		s.display = false
+	}
+	needAcquire := awake && s.release == nil
+	s.mu.Unlock()
+
+	if releaseOld != nil {
+		releaseOld()
+	}
+
+	if needAcquire {
+		s.mu.Lock()
+		closed := s.closed
+		s.mu.Unlock()
+		if closed {
+			return
+		}
+		rel := s.power.KeepAwake("BeePlayer playback", display)
+		if rel != nil {
+			s.mu.Lock()
+			if s.closed {
+				s.mu.Unlock()
+				rel()
+				return
+			}
+			prev := s.release
+			s.release = rel
+			s.display = display
+			s.mu.Unlock()
+			if prev != nil {
+				prev()
+			}
+		}
+	}
+
+	info, show := s.desiredNowPlaying()
+	now := time.Now()
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	if !nowPlayingNeedsUpdate(s.nowSnapshot, s.nowAt, s.nowShowing, s.hasNow, info, show, now) {
+		s.mu.Unlock()
+		return
+	}
+	s.hasNow = true
+	s.nowShowing = show
+	if show {
+		s.nowSnapshot = info
+		s.nowAt = now
+	} else {
+		s.nowSnapshot = mygo.NowPlayingInfo{}
+		s.nowAt = time.Time{}
+	}
+	s.mu.Unlock()
+
+	if !show {
+		s.now.Clear()
+		return
+	}
+	s.now.Set(info)
 }
 func (s *SystemSync) command(cmd mygo.MediaCommand, pos time.Duration) {
 	c := s.manager.LastActive()
@@ -149,12 +367,18 @@ func (s *SystemSync) Close() {
 		return
 	}
 	s.closed = true
+	s.dirty = false
 	offs := append([]func(){}, s.offs...)
 	for _, off := range s.coreOffs {
 		offs = append(offs, off)
 	}
 	release := s.release
 	s.release = nil
+	s.display = false
+	s.hasNow = false
+	s.nowShowing = false
+	s.nowSnapshot = mygo.NowPlayingInfo{}
+	s.nowAt = time.Time{}
 	s.mu.Unlock()
 	for _, off := range offs {
 		off()

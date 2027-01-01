@@ -228,12 +228,9 @@ func (c *Core) ReadInspector(watch ...string) InspectorSnapshot {
 	out.DroppedFrames = integer("frame-drop-count")
 	out.DecoderDroppedFrames = integer("decoder-frame-drop-count")
 	out.MistimedFrames = integer("mistimed-frame-count")
-	out.CacheBytes = integer("demuxer-cache-state/total-bytes")
-	if out.CacheBytes == 0 {
-		out.CacheBytes = integer("demuxer-cache-state/fw-bytes")
-	}
-	out.CacheSpeed = integer("demuxer-cache-state/raw-input-rate")
-	out.DemuxCacheDuration = number("demuxer-cache-state/cache-duration")
+	cache := c.readNetworkCache()
+	out.CacheBytes, out.CacheSpeed = cache.bytes, cache.rate
+	out.DemuxCacheDuration = number("demuxer-cache-duration")
 
 	if len(watch) != 0 {
 		out.Watched = make(map[string]string, len(watch))

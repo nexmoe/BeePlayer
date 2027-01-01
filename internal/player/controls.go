@@ -1,6 +1,7 @@
 package player
 
 import (
+	"errors"
 	"math"
 	"strconv"
 
@@ -19,7 +20,9 @@ func (c *Core) Resume() error {
 			c.flushCurrentPlaylistProgress(true)
 			return c.MPV.PlaylistNext()
 		}
-		_ = c.MPV.SeekAbsolute(0)
+		if c.Info.canSeek() {
+			_ = c.MPV.SeekAbsolute(0)
+		}
 	}
 	return c.setPaused(false, model.StatePaused, model.OSDResume)
 }
@@ -72,9 +75,14 @@ func (c *Core) SeekFromSlider(sec float64) error {
 	return c.SeekAbsolute(sec, sliderUsesExactSeek(c.deps.Config))
 }
 
+var ErrNotSeekable = errors.New("stream has no seekable timeline")
+
 func (c *Core) seek(sec float64, mode string, exact bool) error {
 	if err := c.requireMPV(); err != nil {
 		return err
+	}
+	if !c.Info.canSeek() {
+		return ErrNotSeekable
 	}
 	if exact {
 		mode += "+exact"

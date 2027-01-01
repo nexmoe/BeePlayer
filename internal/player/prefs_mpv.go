@@ -480,12 +480,17 @@ func (c *Core) startMPVPreferences() {
 	}
 	p.off = append(p.off, p.cfg.Subscribe(config.KeyRenderMode, applyRenderMode))
 	applyRenderMode(config.KeyRenderMode, nil)
-	p.unavailable = make(map[string]bool)
+	// Initial video property events can already trigger a crop sync. Publish
+	// the complete capability map under the same lock as syncOptions readers.
+	unavailable := make(map[string]bool)
 	for _, name := range optionalMPVPreferences {
 		if _, err := c.MPV.GetString("option-info/" + name + "/type"); err != nil {
-			p.unavailable[name] = true
+			unavailable[name] = true
 		}
 	}
+	p.mu.Lock()
+	p.unavailable = unavailable
+	p.mu.Unlock()
 	keys := []config.Key{
 		config.KeyVideoCrop, config.KeyVideoFlipHorizontal, config.KeyVideoFlipVertical,
 		config.KeyAudioEQPreset, config.KeyAudioEQGains,

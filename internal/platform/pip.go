@@ -424,6 +424,8 @@ type PIPHUDProps struct {
 	// the compact monospace cinema time readout (M:SS / M:SS).
 	Position func() float64
 	Duration func() float64
+	// StreamStatus replaces the seek bar and timestamps when nonempty.
+	StreamStatus func() string
 
 	// OnTogglePlay toggles play/pause (bottom Play/Pause button and Space key).
 	OnTogglePlay func()
@@ -726,6 +728,12 @@ func RenderPIPHUD(props PIPHUDProps) {
 	hudHidden := func() bool { return !hudVisible.Get() }
 
 	hasSeekBar := props.Progress != nil || (props.Position != nil && props.Duration != nil)
+	streamStatus := ui.NewMemo(func() string {
+		if props.StreamStatus != nil {
+			return props.StreamStatus()
+		}
+		return ""
+	})
 	currentProgress := func() float64 {
 		if scrubbing.Get() {
 			return clampPIPRatio(scrubRatio.Get())
@@ -916,7 +924,7 @@ func RenderPIPHUD(props PIPHUDProps) {
 							)
 						})).
 						Children(func() {
-							if hasSeekBar {
+							ui.Show(func() bool { return hasSeekBar && streamStatus.Get() == "" }, func() {
 								seekEl := ui.Box().
 									Label(i18n.T("pip.controls")+" Timeline").
 									Style(
@@ -977,7 +985,7 @@ func RenderPIPHUD(props PIPHUDProps) {
 										paintPIPCinemaSlider(p, r, currentProgress(), false, false)
 									})
 								}
-							}
+							})
 
 							// Row 2: Play/Pause -> Mute/Volume -> compact time readout.
 							ui.Row().
@@ -1063,12 +1071,15 @@ func RenderPIPHUD(props PIPHUDProps) {
 											})
 									}
 
+									ui.Show(func() bool { return streamStatus.Get() != "" }, func() {
+										ui.Text(streamStatus.Get).Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(s.RGBA(255, 255, 255, 0.94)))
+									})
 									if props.Position != nil && props.Duration != nil {
 										posFn := props.Position
 										durFn := props.Duration
 										ui.Show(func() bool {
 											w := winSize.Get().Width
-											return w == 0 || w >= pipHUDTimeMinWidth
+											return streamStatus.Get() == "" && (w == 0 || w >= pipHUDTimeMinWidth)
 										}, func() {
 											ui.Row().
 												PassThrough(true).

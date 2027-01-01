@@ -5,7 +5,9 @@ import (
 	"math"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
+	"unsafe"
 
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/platform"
@@ -13,12 +15,17 @@ import (
 
 // Snapshot is an immutable-in-practice copy of a player's observable state.
 type Snapshot struct {
+	Quality                                                 StreamQuality
 	RecordingKind                                           RecordKind
 	PlaybackGeneration                                      uint64
+	SourceRevision                                          uint64 // current file's available routes or switching state changed
 	State                                                   model.PlayerState
+	PlaybackFailure                                         *PlaybackFailure
 	CurrentURL, Title, MediaTitle, Artist, Album            string
+	catalogTitle                                            string
 	Artwork                                                 []byte
 	Position, Duration, Remaining, CacheUsed, CacheDuration float64
+	CacheForwardBytes                                       int64
 	Buffering, PausedForCache, Seeking                      bool
 	Volume                                                  float64
 	Muted                                                   bool
@@ -59,6 +66,7 @@ type Snapshot struct {
 	ThumbnailCount                                          int
 	ThumbnailsProgress                                      float64
 	IsNetworkResource                                       bool
+	Live, SeekDisabled                                      bool
 	IsAudioOnly                                             model.MediaAudioStatus
 	InMiniPlayer, IsFullScreen, IsOnTop                     bool
 	PIPStatus                                               platform.PIPStatus
@@ -78,10 +86,17 @@ type Snapshot struct {
 	handledSegments                                         []segmentKey
 }
 
+// CanSeek distinguishes a real timeline (including a seekable live window)
+// from an unknown or growing duration reported by a network demuxer.
+func (s Snapshot) CanSeek() bool {
+	return !s.SeekDisabled && (!s.IsNetworkResource || s.Duration > 0 && !math.IsInf(s.Duration, 0))
+}
+
 // PlaybackInfo serializes updates and delivers callbacks without holding its lock.
 type PlaybackInfo struct {
 	onStateChange  func() // bound before a core is published
 	mu             sync.RWMutex
+	pub            atomic.Pointer[Snapshot]
 	state          Snapshot
 	pendingSeek    *optimisticSeek
 	thumbnails     []model.Thumbnail
@@ -129,6 +144,8 @@ func (p *PlaybackInfo) beginSeek(target float64, playback *segmentPlayback) func
 	if active := p.state.ActiveSegment; active != nil && !segmentContains(*active, target) {
 		p.state.ActiveSegment = nil
 	}
+	pubSnap := p.state
+	p.pub.Store(&pubSnap)
 	callbacks := make([]func(), 0, len(p.listeners))
 	for _, f := range p.listeners {
 		callbacks = append(callbacks, f)
@@ -176,7 +193,14 @@ func (p *PlaybackInfo) updatePositionAndSegments(pos float64, now time.Time, seg
 	}
 	active := p.state.ActiveSegment
 	if segments != nil {
+		// Copy handledSegments before mutating so any concurrently published
+		// Snapshot in p.pub cannot race with an append or write.
+		p.state.handledSegments = slices.Clone(p.state.handledSegments)
 		segments(&p.state)
+		if p.state.ActiveSegment != nil && p.state.ActiveSegment != active {
+			seg := *p.state.ActiveSegment
+			p.state.ActiveSegment = &seg
+		}
 	}
 	if !moved && active == p.state.ActiveSegment {
 		p.state.Position = previous
@@ -184,9 +208,14 @@ func (p *PlaybackInfo) updatePositionAndSegments(pos float64, now time.Time, seg
 		return
 	}
 	p.state.Remaining = math.Max(0, p.state.Duration-pos)
-	callbacks := make([]func(), 0, len(p.listeners))
-	for _, f := range p.listeners {
-		callbacks = append(callbacks, f)
+	pubSnap := p.state
+	p.pub.Store(&pubSnap)
+	var callbacks []func()
+	if len(p.listeners) > 0 {
+		callbacks = make([]func(), 0, len(p.listeners))
+		for _, f := range p.listeners {
+			callbacks = append(callbacks, f)
+		}
 	}
 	p.mu.Unlock()
 	for _, f := range callbacks {
@@ -195,7 +224,10 @@ func (p *PlaybackInfo) updatePositionAndSegments(pos float64, now time.Time, seg
 }
 
 func NewPlaybackInfo() *PlaybackInfo {
-	return &PlaybackInfo{state: Snapshot{Speed: 1, Volume: 100, SubScale: 1, SecondSubScale: 1, SubVisible: true, SecondSubVisible: true, CurrentPlaylistIndex: -1, CurrentChapterIndex: -1}}
+	p := &PlaybackInfo{state: Snapshot{Speed: 1, Volume: 100, SubScale: 1, SecondSubScale: 1, SubVisible: true, SecondSubVisible: true, CurrentPlaylistIndex: -1, CurrentChapterIndex: -1}}
+	initSnap := p.state
+	p.pub.Store(&initSnap)
+	return p
 }
 func cloneFilters(in []model.Filter) []model.Filter {
 	out := slices.Clone(in)
@@ -234,24 +266,31 @@ func cloneSnapshot(s Snapshot) Snapshot {
 	s.LastOSD.ScreenshotRGBA = nil
 	return s
 }
-func (p *PlaybackInfo) Snapshot() Snapshot {
+func (p *PlaybackInfo) published() *Snapshot {
+	if s := p.pub.Load(); s != nil {
+		return s
+	}
 	p.mu.RLock()
-	defer p.mu.RUnlock()
-	return cloneSnapshot(p.state)
+	snap := p.state
+	p.mu.RUnlock()
+	return &snap
+}
+
+func (p *PlaybackInfo) Snapshot() Snapshot {
+	return cloneSnapshot(*p.published())
 }
 
 func (p *PlaybackInfo) State() model.PlayerState {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	return p.state.State
+	return p.published().State
+}
+
+func (p *PlaybackInfo) canSeek() bool {
+	return p.published().CanSeek()
 }
 
 func (p *PlaybackInfo) currentMediaMetrics() (url string, dur float64) {
-	p.mu.RLock()
-	url = p.state.CurrentURL
-	dur = p.state.Duration
-	p.mu.RUnlock()
-	return url, dur
+	s := p.published()
+	return s.CurrentURL, s.Duration
 }
 
 // SetThumbnails replaces the timeline previews. Pixel buffers are copied only
@@ -286,9 +325,14 @@ func (p *PlaybackInfo) updateThumbnails(thumbs []model.Thumbnail, progress float
 	}
 	p.state.ThumbnailCount = len(p.thumbnails)
 	p.state.ThumbnailsProgress = math.Max(0, math.Min(1, progress))
-	callbacks := make([]func(), 0, len(p.listeners))
-	for _, f := range p.listeners {
-		callbacks = append(callbacks, f)
+	pubSnap := p.state
+	p.pub.Store(&pubSnap)
+	var callbacks []func()
+	if len(p.listeners) > 0 {
+		callbacks = make([]func(), 0, len(p.listeners))
+		for _, f := range p.listeners {
+			callbacks = append(callbacks, f)
+		}
 	}
 	p.mu.Unlock()
 	for _, f := range callbacks {
@@ -306,6 +350,52 @@ func (p *PlaybackInfo) Update(fn func(*Snapshot)) bool {
 	return true
 }
 
+func detachReplacedSlices(next, prev *Snapshot) {
+	if unsafe.SliceData(next.Artwork) != unsafe.SliceData(prev.Artwork) {
+		next.Artwork = slices.Clone(next.Artwork)
+	}
+	if unsafe.SliceData(next.VideoTracks) != unsafe.SliceData(prev.VideoTracks) {
+		next.VideoTracks = slices.Clone(next.VideoTracks)
+	}
+	if unsafe.SliceData(next.AudioTracks) != unsafe.SliceData(prev.AudioTracks) {
+		next.AudioTracks = slices.Clone(next.AudioTracks)
+	}
+	if unsafe.SliceData(next.SubTracks) != unsafe.SliceData(prev.SubTracks) {
+		next.SubTracks = slices.Clone(next.SubTracks)
+	}
+	if unsafe.SliceData(next.SecondSubTracks) != unsafe.SliceData(prev.SecondSubTracks) {
+		next.SecondSubTracks = slices.Clone(next.SecondSubTracks)
+	}
+	if unsafe.SliceData(next.Playlist) != unsafe.SliceData(prev.Playlist) {
+		next.Playlist = slices.Clone(next.Playlist)
+	}
+	if unsafe.SliceData(next.Chapters) != unsafe.SliceData(prev.Chapters) {
+		next.Chapters = slices.Clone(next.Chapters)
+	}
+	if unsafe.SliceData(next.Segments) != unsafe.SliceData(prev.Segments) {
+		next.Segments = slices.Clone(next.Segments)
+	}
+	if unsafe.SliceData(next.handledSegments) != unsafe.SliceData(prev.handledSegments) {
+		next.handledSegments = slices.Clone(next.handledSegments)
+	}
+	if next.ActiveSegment != nil && next.ActiveSegment != prev.ActiveSegment {
+		seg := *next.ActiveSegment
+		next.ActiveSegment = &seg
+	}
+	if unsafe.SliceData(next.AudioDevices) != unsafe.SliceData(prev.AudioDevices) {
+		next.AudioDevices = slices.Clone(next.AudioDevices)
+	}
+	if unsafe.SliceData(next.VideoFilters) != unsafe.SliceData(prev.VideoFilters) {
+		next.VideoFilters = cloneFilters(next.VideoFilters)
+	}
+	if unsafe.SliceData(next.AudioFilters) != unsafe.SliceData(prev.AudioFilters) {
+		next.AudioFilters = cloneFilters(next.AudioFilters)
+	}
+	next.LastOSD.ScreenshotRGBA = nil
+}
+
+var noopNotify = func() {}
+
 // update commits state and returns the notification to invoke outside caller locks.
 func (p *PlaybackInfo) update(fn func(*Snapshot)) func() {
 	if fn == nil {
@@ -313,6 +403,7 @@ func (p *PlaybackInfo) update(fn func(*Snapshot)) func() {
 	}
 	p.mu.Lock()
 	next := cloneSnapshot(p.state)
+	before := next
 	fn(&next)
 	if !p.state.State.CanTransitionTo(next.State) {
 		p.mu.Unlock()
@@ -321,14 +412,22 @@ func (p *PlaybackInfo) update(fn func(*Snapshot)) func() {
 	next.Remaining = math.Max(0, next.Duration-next.Position)
 	next.ThumbnailsProgress = math.Max(0, math.Min(1, next.ThumbnailsProgress))
 	changed := p.state.State != next.State
-	p.state = cloneSnapshot(next)
+	detachReplacedSlices(&next, &before)
+	p.state = next
+	pubSnap := next
+	p.pub.Store(&pubSnap)
+	hasStateHook := changed && p.onStateChange != nil
+	if len(p.listeners) == 0 && !hasStateHook {
+		p.mu.Unlock()
+		return noopNotify
+	}
 	callbacks := make([]func(), 0, len(p.listeners))
 	for _, f := range p.listeners {
 		callbacks = append(callbacks, f)
 	}
 	p.mu.Unlock()
 	return func() {
-		if changed && p.onStateChange != nil {
+		if hasStateHook {
 			p.onStateChange()
 		}
 		for _, f := range callbacks {
@@ -404,7 +503,9 @@ func (p *PlaybackInfo) ThumbnailAt(sec float64) *model.Thumbnail {
 
 // A new stream must not inherit telemetry from the preceding playlist item.
 func (s *Snapshot) resetNetworkStats() {
+	s.Quality = StreamQuality{}
 	s.CacheUsed, s.CacheSpeed, s.CacheBufferingState = 0, 0, 0
+	s.CacheForwardBytes = 0
 	s.CacheDuration, s.DemuxCacheDuration = 0, 0
 	s.PausedForCache, s.Buffering = false, false
 	s.AudioBitrate, s.VideoBitrate, s.FileFormat = 0, 0, ""

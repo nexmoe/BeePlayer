@@ -27,6 +27,91 @@ func (f artworkRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, erro
 	return f(req)
 }
 
+func TestArtworkCardPrefersLargeDoubanPoster(t *testing.T) {
+	var thumb, large bytes.Buffer
+	for dst, width := range map[*bytes.Buffer]int{&thumb: 100, &large: 600} {
+		if err := png.Encode(dst, image.NewRGBA(image.Rect(0, 0, width, width*3/2))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var paths []string
+	client := &http.Client{Transport: artworkRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Referer() != "https://movie.douban.com/" {
+			t.Errorf("missing Douban artwork referer")
+		}
+		paths = append(paths, r.URL.Path)
+		status, data := http.StatusOK, thumb.Bytes()
+		switch r.URL.Path {
+		case "/view/photo/l/public/p1.jpg":
+			data = large.Bytes()
+		case "/view/photo/l/public/p2.jpg":
+			status, data = http.StatusNotFound, nil
+		}
+		return &http.Response{StatusCode: status, Body: io.NopCloser(bytes.NewReader(data))}, nil
+	})}
+	cache, err := OpenArtworkCache(ArtworkOptions{Directory: t.TempDir(), Client: client})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const base = "https://img1.doubanio.com/view/photo/"
+	const old = base + "s_ratio_poster/public/p1.jpg"
+	// The original thumbnail may already be cached from an earlier run.
+	if _, err := cache.Get(t.Context(), old, ArtworkOriginal); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		url  string
+		want []byte
+	}{
+		{old, large.Bytes()},
+		{old, large.Bytes()},
+		{base + "m_ratio_poster/public/p2.jpg", thumb.Bytes()},
+	} {
+		data, err := cache.Get(t.Context(), tc.url, ArtworkCard)
+		if err != nil || !bytes.Equal(data, tc.want) {
+			t.Errorf("unexpected poster for %s: %v", tc.url, err)
+		}
+	}
+	if got := strings.Join(paths, ","); got != "/view/photo/s_ratio_poster/public/p1.jpg,/view/photo/l/public/p1.jpg,/view/photo/l/public/p2.jpg,/view/photo/m_ratio_poster/public/p2.jpg" {
+		t.Errorf("unexpected artwork requests: %s", got)
+	}
+}
+
+func TestDoubanArtworkRetriesForbiddenWithCompatibleUserAgent(t *testing.T) {
+	var picture bytes.Buffer
+	if err := png.Encode(&picture, image.NewRGBA(image.Rect(0, 0, 8, 8))); err != nil {
+		t.Fatal(err)
+	}
+	var agents []string
+	client := &http.Client{Transport: artworkRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		agent := r.UserAgent()
+		agents = append(agents, agent)
+		if r.Referer() != "https://movie.douban.com/" {
+			t.Errorf("missing Douban artwork referer")
+		}
+		switch {
+		case r.URL.Host == "img3.doubanio.com" && agent == "":
+			return &http.Response{StatusCode: http.StatusForbidden, Body: http.NoBody}, nil
+		case r.URL.Host == "img9.doubanio.com" && agent != "":
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("<html>"))}, nil
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(picture.Bytes()))}, nil
+	})}
+	cache, err := OpenArtworkCache(ArtworkOptions{Directory: t.TempDir(), Client: client})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, host := range []string{"img3.doubanio.com", "img9.doubanio.com"} {
+		poster := "https://" + host + "/view/photo/m_ratio_poster/public/p1.jpg"
+		if data, err := cache.Get(t.Context(), poster, ArtworkCard); err != nil || !bytes.Equal(data, picture.Bytes()) {
+			t.Errorf("failed to load poster from %s: %v", host, err)
+		}
+	}
+	if len(agents) != 3 || agents[0] != "" || !strings.HasPrefix(agents[1], "Mozilla/") || agents[2] != "" {
+		t.Errorf("unexpected request User-Agents: %q", agents)
+	}
+}
+
 func TestArtworkCacheAllowsOnlyTrustedBilibiliRedirects(t *testing.T) {
 	var picture bytes.Buffer
 	if err := png.Encode(&picture, image.NewRGBA(image.Rect(0, 0, 8, 8))); err != nil {
@@ -104,7 +189,14 @@ func TestArtworkCacheFetchDedupPreviewAndLRU(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	cache, err := OpenArtworkCache(ArtworkOptions{Directory: dir, Sources: sources, QuotaBytes: int64(len(fixture) * 2)})
+	// Fit one original and one preview. Depending on the platform encoder,
+	// a JPEG preview can be larger than this highly compressible PNG.
+	sample, err := resizeArtworkTo(fixture, 480, 84)
+	if err != nil {
+		t.Fatal(err)
+	}
+	quota := int64(len(fixture) + len(sample))
+	cache, err := OpenArtworkCache(ArtworkOptions{Directory: dir, Sources: sources, QuotaBytes: quota})
 	if err != nil {
 		t.Fatal(err)
 	}

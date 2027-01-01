@@ -121,3 +121,26 @@ func TestBilibiliScraperAPIFailure(t *testing.T) {
 		t.Fatalf("expected nonzero Bilibili API code to fail: %v", err)
 	}
 }
+
+func TestWebVideoScrapersUnescapeHTMLEntities(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/x/web-interface/view":
+			io.WriteString(w, `{"code":0,"data":{"title":"AI &amp; &quot;全双工&quot;","desc":"今天还是&quot;你说一句、它答一句&quot;。","pic":"https://i0.hdslb.com/cover.webp","owner":{"name":"UP &amp; Lab"},"pubdate":1768089600}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	bili, err := NewBilibiliScraper(WebVideoScraperOptions{BaseURL: server.URL, Client: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	det, err := bili.GetDetail(t.Context(), DetailRequest{Kind: "video", ExternalID: "BV1ab2cD3eFg"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if det.Title != `AI & "全双工"` || det.Overview != `今天还是"你说一句、它答一句"。` || det.Creator != "UP & Lab" {
+		t.Fatalf("expected HTML entities unescaped, got %+v", det)
+	}
+}

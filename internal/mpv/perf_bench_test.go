@@ -2,6 +2,7 @@ package mpv
 
 import (
 	"bytes"
+	"io"
 	"sync"
 	"testing"
 )
@@ -25,10 +26,7 @@ func BenchmarkControllerEventDispatch(b *testing.B) {
 	}
 	b.ReportAllocs()
 	for i := 0; b.Loop(); i++ {
-		c.dispatchMu.Lock()
-		c.dispatchQueue = append(c.dispatchQueue, queuedEvent{cb, Event{Type: EventSeek, ReplyUserdata: uint64(i)}})
-		c.dispatchCond.Signal()
-		c.dispatchMu.Unlock()
+		c.enqueueEvent(cb, Event{Type: EventSeek, ReplyUserdata: uint64(i)})
 		if (i+1)%burst == 0 {
 			<-drained
 		}
@@ -56,6 +54,54 @@ func TestDoviStreaming(t *testing.T) {
 			if err != nil || got != (DoviInfo{Profile: 7, EL: "FEL"}) || r.Len() == 0 {
 				t.Fatalf("offset=%d got=%+v remaining=%d err=%v", offset, got, r.Len(), err)
 			}
+		}
+	})
+}
+
+func TestDoviStreamBoundaries(t *testing.T) {
+	t.Run("user opens a video with a configuration box split across disk reads", func(t *testing.T) {
+		// Given a Dolby Vision version 1 configuration with profile 8 and RPU data.
+		box := make([]byte, 32)
+		copy(box, []byte{0, 0, 0, 32, 'd', 'v', 'v', 'C', 1, 0, 16, 0x35})
+		data := append(make([]byte, (64<<10)-10), box...)
+		data = append(data, make([]byte, 256<<10)...)
+		r := bytes.NewReader(data)
+		// When opening this file and a truncated variant.
+		got, err := ScanDovi(r, int64(len(data)))
+		// Then only the complete box identifies the profile and further reads are unnecessary.
+		if err != nil || got.Profile != 8 || r.Len() == 0 {
+			t.Fatalf("info=%+v remaining=%d err=%v", got, r.Len(), err)
+		}
+		if got, err := ScanDovi(bytes.NewReader(box), 31); err != nil || got.Profile != 0 {
+			t.Fatalf("truncated box %+v: %v", got, err)
+		}
+	})
+	t.Run("user plays fragmented M2TS with a split enhancement layer", func(t *testing.T) {
+		// Given a long transport stream and an RPU spanning two packets and a chunk boundary.
+		rpu := syntheticRPU(7, true)
+		var data []byte
+		for i := 0; i < 344; i++ {
+			packet := make([]byte, 192)
+			packet[4], packet[5], packet[6], packet[7] = 0x47, 0, 42, 0x30|byte(i%16)
+			var payload []byte
+			switch i {
+			case 340:
+				payload = rpu[:len(rpu)/2]
+			case 341:
+				payload = rpu[len(rpu)/2:]
+			default:
+				payload = []byte{0xff}
+			}
+			packet[8] = byte(183 - len(payload))
+			copy(packet[len(packet)-len(payload):], payload)
+			data = append(data, packet...)
+		}
+		// When the first read ends before the first sync byte.
+		r := io.MultiReader(bytes.NewReader(data[:3]), bytes.NewReader(data[3:]))
+		got, err := ScanDovi(r, int64(len(data)))
+		// Then the packet headers are stripped before interpreting the enhancement layer.
+		if err != nil || got != (DoviInfo{Profile: 7, EL: "FEL"}) {
+			t.Fatalf("info=%+v err=%v", got, err)
 		}
 	})
 }

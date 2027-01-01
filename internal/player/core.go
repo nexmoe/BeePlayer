@@ -30,37 +30,42 @@ type CoreDeps struct {
 
 // Core owns one mpv instance and its view-independent playback state.
 type Core struct {
-	ID           int
-	manager      *Manager
-	Info         *PlaybackInfo
-	MPV          *mpv.Controller
-	Engine       *render.MPVRenderEngine
-	deps         CoreDeps
-	viewMu       sync.Mutex
-	view         *ui.VideoPlayer
-	renderOnce   sync.Once
-	renderErr    error
-	shutdown     sync.Once
-	start        sync.Once
-	startErr     error
-	lifecycleMu  sync.Mutex
-	shutting     bool
-	eventMu      sync.Mutex
-	eventNext    uint64
-	events       map[uint64]func(string, ...any)
-	hookNext     uint64
-	hookOwners   map[string]struct{}
-	pluginMu     sync.Mutex
-	pluginIDs    map[string]struct{}
-	mpvPrefs     *playerMPVPreferences
-	memory       playbackMemory
-	UIVisibility func(bool) error
-	Input        InputHandlers
-	workers      workerState
+	ID              int
+	manager         *Manager
+	Info            *PlaybackInfo
+	MPV             *mpv.Controller
+	Engine          *render.MPVRenderEngine
+	deps            CoreDeps
+	viewMu          sync.Mutex
+	view            *ui.VideoPlayer
+	renderOnce      sync.Once
+	renderErr       error
+	shutdown        sync.Once
+	start           sync.Once
+	startErr        error
+	lifecycleMu     sync.Mutex
+	shutting        bool
+	eventMu         sync.Mutex
+	eventNext       uint64
+	events          map[uint64]func(string, ...any)
+	hookNext        uint64
+	hookOwners      map[string]struct{}
+	pluginMu        sync.Mutex
+	pluginIDs       map[string]struct{}
+	mpvPrefs        *playerMPVPreferences
+	memory          playbackMemory
+	UIVisibility    func(bool) error
+	Input           InputHandlers
+	workers         workerState
 	history         playbackHistory
 	pendingMediaMu  sync.Mutex
 	pendingMedia    *TrackedMedia // guarded by pendingMediaMu
 	trackedPlaylist trackedPlaylistState
+	hls             hlsPlayback
+	preload         episodePreload
+	openedAt        time.Time // only on the serialized mpv event path
+	startupMillis   atomic.Int64
+	quickStart      atomic.Bool
 	subMemory       subtitleMemoryState
 	behavior        behaviorState
 	playlistMeta    playlistState
@@ -236,10 +241,11 @@ func (c *Core) openURLs(urls []string, tracked *TrackedMedia) int {
 			c.Info.Update(func(s *Snapshot) {
 				s.CurrentURL = u
 				s.State = model.StateLoading
+				s.PlaybackFailure = nil
 				s.ActiveSegment = nil
 				s.resetNetworkStats()
 				s.IsNetworkResource = localPath(u) == ""
-				s.Title = mediaFilename(u)
+				s.setPlaybackTitle(u, tracked)
 				s.MediaTitle = ""
 			})
 		}
@@ -257,7 +263,8 @@ func (c *Core) openURLs(urls []string, tracked *TrackedMedia) int {
 				}
 				c.Info.Update(func(s *Snapshot) {
 					s.CurrentURL = previous.CurrentURL
-					s.Title = previous.Title
+					s.PlaybackFailure = previous.PlaybackFailure
+					s.Title, s.catalogTitle = previous.Title, previous.catalogTitle
 					s.MediaTitle = previous.MediaTitle
 					s.IsNetworkResource = previous.IsNetworkResource
 					s.ActiveSegment = previous.ActiveSegment
@@ -281,6 +288,7 @@ func (c *Core) openURLs(urls []string, tracked *TrackedMedia) int {
 }
 func (c *Core) OpenURLString(raw string) { c.OpenURLs([]string{raw}) }
 func (c *Core) Stop() error {
+	c.cancelEpisodePreload()
 	if c.MPV == nil {
 		return errors.New("player: nil mpv controller")
 	}
@@ -290,9 +298,12 @@ func (c *Core) Stop() error {
 		return err
 	}
 	c.Info.Update(func(s *Snapshot) {
-		if s.PlaybackGeneration == generation && s.State != model.StateIdle {
-			s.State = model.StateStopping
-			resetSegments(s)
+		if s.PlaybackGeneration == generation {
+			s.PlaybackFailure = nil
+			if s.State != model.StateIdle {
+				s.State = model.StateStopping
+				resetSegments(s)
+			}
 		}
 	})
 	return nil
@@ -306,6 +317,7 @@ func (c *Core) Shutdown() {
 		c.convertedSubtitles = nil
 		c.lifecycleMu.Unlock()
 		c.closePlaybackMemory()
+		c.cancelEpisodePreload()
 		c.closeTrackedPlaylist()
 		c.saveResumePosition()
 		c.flushCurrentPlaylistProgress(false)
@@ -342,12 +354,41 @@ func (c *Core) Shutdown() {
 		})
 	})
 }
+
+// mpv can report the current demuxer buffer as "duration" on a rolling
+// manifest. A finished HLS movie uses the same format but supports seeks.
+func (c *Core) streamCapabilities(path string, tracked *TrackedMedia) (live, seekDisabled bool) {
+	if tracked != nil {
+		live = tracked.Live
+		path = tracked.URL
+	}
+	if path == "" || localPath(path) != "" {
+		return false, false
+	}
+	seekable, err := c.MPV.GetFlag("seekable")
+	if err != nil {
+		return live, live
+	}
+	if seekable || live {
+		return live, !seekable
+	}
+	format, _ := c.MPV.GetString("file-format")
+	switch format {
+	case "hls", "dash", "rtsp", "mpegts":
+		return true, true
+	}
+	duration, _ := c.MPV.GetDouble("duration")
+	return duration <= 0, true
+}
+
 func (c *Core) handleEvent(e mpv.Event) {
 	c.emitEvent(e)
 	switch e.Type {
 	case mpv.EventShutdown:
 		go c.Shutdown()
 	case mpv.EventStartFile:
+		c.openedAt = time.Now()
+		c.startupMillis.Store(0)
 		c.eofReached.Store(false)
 		c.flushCurrentPlaylistProgress(false)
 		c.Info.clearPendingSeek()
@@ -356,10 +397,15 @@ func (c *Core) handleEvent(e mpv.Event) {
 		c.Info.SetThumbnails(nil, 0)
 		c.Info.Update(func(s *Snapshot) {
 			s.State = model.StateLoading
+			s.PlaybackFailure = nil
+			s.SourceRevision++
 			resetSegments(s)
 			s.Position, s.Duration = 0, 0
+			s.Live, s.SeekDisabled = false, false
 			s.Chapters, s.CurrentChapterIndex = nil, -1
 			s.MediaTitle = ""
+			s.Artist, s.Album = "", ""
+			s.Artwork = nil
 			s.VideoWidth, s.VideoHeight, s.DisplayWidth, s.DisplayHeight = 0, 0, 0, 0
 			s.VideoHDR = false
 			s.DoviProfile, s.DoviEL, s.HDRFormat = 0, "", ""
@@ -380,23 +426,20 @@ func (c *Core) handleEvent(e mpv.Event) {
 			}
 		}
 		path, _ := c.MPV.GetString("path")
-		if playlistEntry := c.currentPlaylistEntryFilename(); playlistEntry != "" {
-			if _, isTracked := c.trackedItemForKey(playlistEntry); isTracked {
-				path = playlistEntry
-			}
+		if trackedKey := c.currentTrackedPlaylistKey(); trackedKey != "" {
+			path = trackedKey
 		}
 		paused, _ := c.MPV.GetFlag("pause")
-		playlistPos, playlistPosErr := c.MPV.GetInt("playlist-pos")
+		var tracked *TrackedMedia
+		if path != "" {
+			tracked = c.beginLoadedFile(path, &paused)
+		}
 		c.propertyChanged("chapter-list", nil)
 		if duration, err := c.MPV.GetDouble("duration"); err == nil {
 			c.propertyChanged("duration", duration)
 		}
 		if position, err := c.MPV.GetDouble("time-pos"); err == nil {
 			c.updatePosition(position)
-		}
-		var tracked *TrackedMedia
-		if path != "" {
-			tracked = c.recordLoadedFile(path, paused)
 		}
 		displayURL := path
 		if tracked != nil && tracked.URL != "" {
@@ -405,6 +448,9 @@ func (c *Core) handleEvent(e mpv.Event) {
 		nextGeneration := c.Info.Snapshot().PlaybackGeneration + 1
 		c.setActiveSubtitleScope(nextGeneration, displayURL, tracked)
 		if tracked != nil {
+			if tracked.routePaused != nil && tracked.Routes != nil && tracked.Routes.onSelected != nil {
+				tracked.Routes.onSelected()
+			}
 			c.attachTrackedMedia(tracked, nextGeneration)
 		} else {
 			c.applyRememberedSubtitles(nextGeneration)
@@ -413,12 +459,16 @@ func (c *Core) handleEvent(e mpv.Event) {
 		// so the published EventFileLoaded snapshot never flashes stale default tracks.
 		c.propertyChanged("track-list", nil)
 		c.syncTrackSelection()
-		// An explicit OpenURLs call may still be appending the rest of the playlist.
+		// An explicit OpenURLs/OpenTrackedPlaylist call may still be appending or
+		// prepending the rest of the playlist.
 		c.behavior.openMu.Lock()
 		c.syncPlaybackShuffle()
+		playlistPos, playlistPosErr := c.MPV.GetInt("playlist-pos")
 		c.behavior.openMu.Unlock()
 		var playback segmentPlayback
 		var skip *seekRequest
+		fileFormat, _ := c.MPV.GetString("file-format")
+		ticket := c.prepareWorkers()
 		c.Info.Update(func(s *Snapshot) {
 			if playlistPosErr == nil {
 				s.CurrentPlaylistIndex = int(playlistPos)
@@ -426,14 +476,12 @@ func (c *Core) handleEvent(e mpv.Event) {
 			if displayURL != "" {
 				s.CurrentURL = displayURL
 				s.resetNetworkStats()
+				s.FileFormat = fileFormat
 				s.IsNetworkResource = localPath(displayURL) == ""
-				if tracked != nil && strings.TrimSpace(tracked.Title) != "" {
-					s.Title = tracked.Title
-				} else {
-					s.Title = mediaFilename(displayURL)
-				}
+				s.setPlaybackTitle(displayURL, tracked)
 			}
 			s.PlaybackGeneration = nextGeneration
+			s.SourceRevision++
 			resetSegments(s)
 			if paused {
 				s.State = model.StatePaused
@@ -459,10 +507,13 @@ func (c *Core) handleEvent(e mpv.Event) {
 		if c.deps.Config != nil && c.deps.Config.Bool(config.KeyHdrScopesEnabled) {
 			c.syncHDRScopes()
 		}
-		c.fileLoadedBehavior(displayURL, tracked)
-		c.beginWorkers()
+		c.fileLoadedBehavior(displayURL)
+		c.startWorkers(ticket)
 	case mpv.EventPlaybackRestart:
-		c.playbackStarted.Store(true)
+		if !c.playbackStarted.Swap(true) && !c.openedAt.IsZero() {
+			c.startupMillis.Store(time.Since(c.openedAt).Milliseconds())
+			c.endQuickStart()
+		}
 	case mpv.EventEndFile:
 		c.eofReached.Store(false)
 		completedEOF := e.Reason == endFileEOF
@@ -482,6 +533,7 @@ func (c *Core) handleEvent(e mpv.Event) {
 			_, _ = c.StopRecording()
 			c.Info.Update(func(s *Snapshot) {
 				s.State = model.StateIdle
+				s.SourceRevision++
 				resetSegments(s)
 			})
 			c.handlePlaybackEnd(e, offline)
@@ -565,7 +617,11 @@ func (c *Core) propertyChanged(name string, value any) {
 				if curURL, curDur := c.Info.currentMediaMetrics(); curURL != "" {
 					c.history.mu.Lock()
 					playlistKey := c.history.playlistKey
+					live := c.history.live
 					c.history.mu.Unlock()
+					if live {
+						return
+					}
 					if playlistKey != "" {
 						c.recordPlaylistProgress(playlistKey, pos, curDur, false)
 					} else {
@@ -675,9 +731,12 @@ func (c *Core) propertyChanged(name string, value any) {
 		case "time-pos":
 			s.Position, _ = value.(float64)
 		case "duration":
+			if s.Live && s.SeekDisabled {
+				return
+			}
 			if dur, ok := value.(float64); ok {
 				s.Duration = dur
-				if dur > 0 {
+				if dur > 0 && !s.Live {
 					for i := range s.Playlist {
 						if (s.Playlist[i].IsCurrent || s.Playlist[i].IsPlaying) && s.Playlist[i].Duration <= 0 {
 							s.Playlist[i].Duration = dur
@@ -814,6 +873,9 @@ func buildTrackedLoadfileOptions(tracked *TrackedMedia) string {
 		return ""
 	}
 	var opts []string
+	if tracked.Live {
+		opts = append(opts, "resume-playback=no")
+	}
 	ytdlDisabled := false
 	if tracked.Loopback {
 		opts = append(opts, "http-proxy=", "ytdl=no")
@@ -831,30 +893,9 @@ func buildTrackedLoadfileOptions(tracked *TrackedMedia) string {
 			opts = append(opts, "ytdl=no")
 			ytdlDisabled = true
 		}
-		keys := make([]string, 0, len(tracked.HTTPHeaders))
-		for k := range tracked.HTTPHeaders {
-			keys = append(keys, k)
-		}
-		slices.Sort(keys)
-		var fields []string
-		for _, k := range keys {
-			if strings.ContainsAny(k, "\r\n:") {
-				continue
-			}
-			for _, v := range tracked.HTTPHeaders[k] {
-				if strings.ContainsAny(v, "\r\n") {
-					continue
-				}
-				switch strings.ToLower(k) {
-				case "user-agent":
-					opts = append(opts, "user-agent="+mpvQuoteOption(v))
-				case "referer":
-					opts = append(opts, "referrer="+mpvQuoteOption(v))
-				default:
-					fields = append(fields, k+": "+v)
-				}
-			}
-		}
+		fields := trackedHeaderFields(tracked.HTTPHeaders, func(key, value string) {
+			opts = append(opts, key+"="+mpvQuoteOption(value))
+		})
 		if len(fields) > 0 {
 			var quoted []string
 			for _, f := range fields {
@@ -866,5 +907,28 @@ func buildTrackedLoadfileOptions(tracked *TrackedMedia) string {
 	return strings.Join(opts, ",")
 }
 
-// Keep net/http imported even if build tags vary.
-var _ http.Header
+// Direct loadfile options and lazy playlist redirects must agree on which
+// headers use mpv's dedicated options and which go in its string list.
+func trackedHeaderFields(headers http.Header, set func(string, string)) []string {
+	keys := slices.Sorted(maps.Keys(headers))
+	var fields []string
+	for _, k := range keys {
+		if strings.ContainsAny(k, "\r\n:") {
+			continue
+		}
+		for _, v := range headers[k] {
+			if strings.ContainsAny(v, "\r\n") {
+				continue
+			}
+			switch strings.ToLower(k) {
+			case "user-agent":
+				set("user-agent", v)
+			case "referer":
+				set("referrer", v)
+			default:
+				fields = append(fields, k+": "+v)
+			}
+		}
+	}
+	return fields
+}

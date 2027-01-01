@@ -223,22 +223,52 @@ func sidecarSignature(stem string, siblings, series []vfs.Entry) string {
 // the full directory listing again for each media file.
 type sidecarIndex map[string][]vfs.Entry
 
+func isSidecarExt(name string) (int, bool) {
+	ext := path.Ext(name)
+	if len(ext) < 4 || len(ext) > 5 {
+		return 0, false
+	}
+	var buf [5]byte
+	for i := 0; i < len(ext); i++ {
+		c := ext[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		buf[i] = c
+	}
+	switch string(buf[:len(ext)]) {
+	case ".jpg", ".jpeg", ".png", ".webp", ".gif", ".nfo", ".json":
+		return len(ext), true
+	}
+	return 0, false
+}
+
 func indexSidecars(entries []vfs.Entry) sidecarIndex {
-	out := make(sidecarIndex)
+	var out sidecarIndex
 	for _, entry := range entries {
 		if entry.IsDir {
 			continue
 		}
-		base := strings.ToLower(path.Base(entry.Path))
-		if stem, ok := strings.CutSuffix(base, ".info.json"); ok {
-			out[stem] = append(out[stem], entry)
+		rawBase := path.Base(entry.Path)
+		extLen, ok := isSidecarExt(rawBase)
+		if !ok {
 			continue
 		}
-		switch ext := path.Ext(base); ext {
-		case ".jpg", ".jpeg", ".png", ".webp", ".gif", ".nfo":
-			stem := strings.TrimSuffix(base, ext)
-			out[stem] = append(out[stem], entry)
+		base := strings.ToLower(rawBase)
+		if strings.HasSuffix(base, ".json") {
+			if stem, ok := strings.CutSuffix(base, ".info.json"); ok {
+				if out == nil {
+					out = make(sidecarIndex)
+				}
+				out[stem] = append(out[stem], entry)
+			}
+			continue
 		}
+		if out == nil {
+			out = make(sidecarIndex)
+		}
+		stem := base[:len(base)-extLen]
+		out[stem] = append(out[stem], entry)
 	}
 	return out
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/url"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -64,8 +63,17 @@ func (c *Core) bindPlaybackBehavior() {
 		tracks, _ := mpv.DecodeTracks(node)
 		media := mediaAudioStatus(tracks)
 		c.applyMediaRepeatPreferences(media)
-		if resumeForMedia(cfg, media) || !resumeAnyMedia(cfg) {
+		if !resumeAnyMedia(cfg) {
 			return
+		}
+		if resumeForMedia(cfg, media) {
+			// A direct URL may still have a watch-later file from an older
+			// version. At this hook mpv has already opened the demuxer.
+			network, _ := c.MPV.GetFlag("demuxer-via-network")
+			seekable, err := c.MPV.GetFlag("seekable")
+			if !network || err != nil || seekable {
+				return
+			}
 		}
 		c.behavior.resumeMu.Lock()
 		start := c.behavior.resumeStart
@@ -134,6 +142,9 @@ func (c *Core) saveResumePosition() {
 	}
 	cfg := c.deps.Config
 	snap := c.Info.Snapshot()
+	if snap.Live || !snap.CanSeek() {
+		return
+	}
 	hasResumeDir := c.deps.PreInitOptions["watch-later-dir"] != "" || c.deps.PreInitOptions["watch-later-directory"] != "" ||
 		(c.manager != nil && c.manager.Deps.WatchLaterDir != "")
 	if cfg != nil && hasResumeDir && resumeForMedia(cfg, snap.IsAudioOnly) &&
@@ -180,17 +191,14 @@ func mediaFilename(location string) string {
 	return ""
 }
 
-func (c *Core) fileLoadedBehavior(path string, tracked *TrackedMedia) {
+func (c *Core) fileLoadedBehavior(path string) {
 	if cfg := c.deps.Config; cfg != nil {
 		if !cfg.Bool(config.KeyDisableOSDFileStartMsg) {
-			title := mediaFilename(path)
-			if tracked != nil && strings.TrimSpace(tracked.Title) != "" {
-				title = tracked.Title
-			} else if cfg.Bool(config.KeyUseMediaTitle) {
-				if metadata, _ := c.MPV.GetString("media-title"); strings.TrimSpace(metadata) != "" {
-					title = metadata
-				}
+			snap := c.Info.Snapshot()
+			if cfg.Bool(config.KeyUseMediaTitle) && snap.catalogTitle == "" {
+				snap.MediaTitle, _ = c.MPV.GetString("media-title")
 			}
+			title := snap.DisplayTitle(cfg.Bool(config.KeyUseMediaTitle))
 			if title != "" {
 				c.osd(model.OSDFileStart, title)
 			}
@@ -295,7 +303,7 @@ func (c *Core) CanAutoSearchSubtitles(location string) bool {
 	path, pathErr := c.MPV.GetString("path")
 	streamOpen, _ := c.MPV.GetString("stream-open-filename")
 	duration, err := c.MPV.GetDouble("duration")
-	if pathErr != nil || (path != location && streamOpen != location) || err != nil || duration <= 0 || duration < max(0, cfg.Float(config.KeyAutoSearchThreshold))*60 {
+	if pathErr != nil || (path != location && streamOpen != location && !c.hls.matches(location, streamOpen)) || err != nil || duration <= 0 || duration < max(0, cfg.Float(config.KeyAutoSearchThreshold))*60 {
 		return false
 	}
 	sid, _ := c.MPV.GetInt("sid")

@@ -46,9 +46,11 @@ func newBlockCache(limit int) *blockCache {
 		limit = defaultCacheBytes
 	}
 	return &blockCache{
-		limit: limit, blocks: make(map[blockKey]*list.Element),
+		limit:      limit,
+		blocks:     make(map[blockKey]*list.Element),
 		streamKeys: make(map[string]map[int64]struct{}),
-		loads:      make(map[blockKey]*blockLoad), prefetch: make(chan struct{}, maxPrefetch),
+		loads:      make(map[blockKey]*blockLoad),
+		prefetch:   make(chan struct{}, maxPrefetch),
 	}
 }
 
@@ -126,6 +128,10 @@ func (c *blockCache) get(wait, life context.Context, key blockKey, load func() (
 	if data != nil {
 		return data, nil
 	}
+	return pending.await(wait, life)
+}
+
+func (pending *blockLoad) await(wait, life context.Context) ([]byte, error) {
 	if pending == nil {
 		return nil, life.Err()
 	}
@@ -239,9 +245,10 @@ func (r blockReader) block(number int64) ([]byte, error) {
 		c.lru.MoveToFront(el)
 		data = el.Value.(cachedBlock).bytes
 	} else {
+		pending, _ := c.startLocked(s.ctx, key, func() ([]byte, error) { return s.load(number) }, false)
 		c.mu.Unlock()
 		var err error
-		data, err = c.get(r.wait, s.ctx, key, func() ([]byte, error) { return s.load(number) })
+		data, err = pending.await(r.wait, s.ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -255,8 +262,9 @@ func (r blockReader) block(number int64) ([]byte, error) {
 		}
 		s.lastNumber = number
 		// Reserve room for the current block, even in a small user cache.
-		last := min((s.entry.Size-1)/s.blockSize, number+min(s.window, int64(c.limit)/s.blockSize-1))
-		for next := number + 1; next <= last; next++ {
+		ahead := min(s.window, int64(c.limit)/s.blockSize-1, (s.entry.Size-1)/s.blockSize-number)
+		for i := int64(1); i <= ahead && len(c.prefetch) < cap(c.prefetch); i++ {
+			next := number + i
 			k := blockKey{s.token, next}
 			if c.blocks[k] == nil && c.loads[k] == nil {
 				c.startLocked(s.ctx, k, func() ([]byte, error) { return s.load(next) }, true)

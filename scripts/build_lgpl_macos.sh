@@ -15,7 +15,7 @@ if [[ $(uname -s) != Darwin || $(uname -m) != arm64 ]]; then
     echo "Run this script on Apple Silicon macOS (arm64)." >&2
     exit 1
 fi
-for tool in autoreconf cmake curl git go meson ninja patch pkg-config python3 xcrun; do
+for tool in autoreconf cmake curl git go gzip meson ninja patch pkg-config python3 strip xcrun; do
     if ! command -v "$tool" >/dev/null; then
         echo "Missing $tool. See THIRD_PARTY_LICENSES.md for build prerequisites." >&2
         exit 1
@@ -246,8 +246,13 @@ build_autotools zimg
 
 (
     cd "$work/ffmpeg"
+    # Keep the full playback pipeline, including av://lavfi. Stream recording
+    # remuxes to .mkv, .mka or .ts, and screenshots use the image encoders.
     ./configure --prefix="$prefix" --arch=arm64 --cc="$CC" --cxx="$CXX" \
         --disable-autodetect --disable-programs --disable-doc \
+        --disable-debug --optflags=-Os --disable-devices --enable-indev=lavfi \
+        --disable-encoders --enable-encoder=png,mjpeg,libwebp,aac,libvorbis,pcm_s16le,pcm_f32le,rawvideo,srt,ass,webvtt,subrip,wrapped_avframe \
+        --disable-muxers --enable-muxer=mp4,matroska,webm,mov,image2,image2pipe,mpjpeg,null,webvtt,srt,ass,ogg,wav,matroska_audio,mpegts,webp,avif \
         --disable-gpl --disable-version3 --disable-nonfree \
         --disable-librubberband --disable-libx264 --disable-libx265 --disable-libxvid --disable-libvidstab \
         --enable-shared --disable-static --enable-videotoolbox --enable-audiotoolbox --enable-securetransport \
@@ -261,6 +266,12 @@ build_autotools zimg
     for feature in VIDEOTOOLBOX AUDIOTOOLBOX SECURETRANSPORT; do
         if ! grep -qx "#define CONFIG_${feature} 1" config.h; then
             echo "FFmpeg did not enable $feature" >&2
+            exit 1
+        fi
+    done
+    for component in LAVFI_INDEV PNG_ENCODER MJPEG_ENCODER LIBWEBP_ENCODER MATROSKA_MUXER MATROSKA_AUDIO_MUXER MPEGTS_MUXER; do
+        if ! grep -qx "#define CONFIG_${component} 1" config_components.h; then
+            echo "FFmpeg did not enable $component" >&2
             exit 1
         fi
     done
@@ -307,7 +318,7 @@ cp "$work/soxr/"{LICENCE,COPYING.LGPL} "$notices/soxr/"
     pkg-config --version
     printf 'MACOSX_DEPLOYMENT_TARGET=%s\nSOURCE_DATE_EPOCH=%s\nBEEPLAYER_LGPL_VULKAN=%s\n' "$MACOSX_DEPLOYMENT_TARGET" "$SOURCE_DATE_EPOCH" "$vulkan"
 } > "$notices/BUILD_TOOLS.txt"
-cp "$work/ffmpeg/ffbuild/config.log" "$notices/ffmpeg/"
+gzip -9nc "$work/ffmpeg/ffbuild/config.log" > "$notices/ffmpeg/config.log.gz"
 cp "$work/build-mpv/meson-info/intro-buildoptions.json" "$notices/mpv/"
 
 # Copy the versioned library IDs and rewrite all third-party imports to their

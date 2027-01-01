@@ -5,12 +5,45 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
+	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 )
+
+func TestAppURLSchemes(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("requires macOS plutil")
+	}
+	var plist bytes.Buffer
+	if err := infoPlist.Execute(&plist, plistData{Identifier: "io.beeplayer.test"}); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("plutil", "-extract", "CFBundleURLTypes", "json", "-o", "-", "-")
+	cmd.Stdin = &plist
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("read Info.plist URL types: %v\n%s", err, output)
+	}
+	var types []struct {
+		Schemes []string `json:"CFBundleURLSchemes"`
+	}
+	if err := json.Unmarshal(output, &types); err != nil {
+		t.Fatal(err)
+	}
+	var schemes []string
+	for _, kind := range types {
+		schemes = append(schemes, kind.Schemes...)
+	}
+	if !slices.Equal(schemes, []string{"beeplayer"}) {
+		t.Fatalf("Info.plist URL schemes = %v, want [beeplayer]", schemes)
+	}
+}
 
 func TestAppIcon(t *testing.T) {
 	if runtime.GOOS != "darwin" {
@@ -83,4 +116,51 @@ func TestAppIcon(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNotices(t *testing.T) {
+	t.Run("user can recover the full FFmpeg build log from a packaged app", func(t *testing.T) {
+		// Given a media build with the original uncompressed audit log.
+		media, resources := t.TempDir(), t.TempDir()
+		t.Chdir("..")
+		log := filepath.Join("MediaNotices", "ffmpeg", "config.log")
+		source := filepath.Join(media, log)
+		if err := os.MkdirAll(filepath.Dir(source), 0755); err != nil {
+			t.Fatal(err)
+		}
+		body := bytes.Repeat([]byte("ffmpeg configure --disable-gpl\n"), 1000)
+		if err := os.WriteFile(source, body, 0644); err != nil {
+			t.Fatal(err)
+		}
+		// When packaging the original and then the already compressed notices.
+		if err := copyNotices(resources, media); err != nil {
+			t.Fatal(err)
+		}
+		second := t.TempDir()
+		if err := copyNotices(second, resources); err != nil {
+			t.Fatal(err)
+		}
+		// Then both apps contain one lossless compressed log and the source is unchanged.
+		for _, dir := range []string{resources, second} {
+			dst := filepath.Join(dir, log)
+			if _, err := os.Stat(dst); !os.IsNotExist(err) {
+				t.Fatal("uncompressed copy retained", err)
+			}
+			data, err := os.ReadFile(dst + ".gz")
+			if err != nil {
+				t.Fatal(err)
+			}
+			z, err := gzip.NewReader(bytes.NewReader(data))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := io.ReadAll(z)
+			if err != nil || z.Close() != nil || !bytes.Equal(body, got) {
+				t.Fatalf("invalid packaged audit log: %v", err)
+			}
+		}
+		if got, err := os.ReadFile(source); err != nil || !bytes.Equal(body, got) {
+			t.Fatalf("source log changed: %v", err)
+		}
+	})
 }

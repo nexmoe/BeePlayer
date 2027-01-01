@@ -144,6 +144,22 @@ func (t *TVmaze) Search(ctx context.Context, query ScrapeQuery) ([]ScrapeCandida
 			candidates = append(candidates, entry.Show.candidate())
 		}
 	}
+	// The search endpoint also matches aliases but returns only the primary
+	// title. Verify the first localized hit against the show's own aliases.
+	if len(candidates) > 0 && hasCJK(title) && !hasCJK(candidates[0].Title) &&
+		query.Year > 0 && candidates[0].Year == query.Year {
+		var aliases []struct {
+			Name string `json:"name"`
+		}
+		if err := t.api.get(ctx, "shows/"+candidates[0].ExternalID+"/akas", nil, &aliases); err == nil {
+			for _, alias := range aliases {
+				if normalizedText(alias.Name, false) == normalizedText(title, false) {
+					candidates[0].OriginalTitle = alias.Name
+					break
+				}
+			}
+		}
+	}
 	return candidates, nil
 }
 
@@ -295,6 +311,11 @@ func (t *TVmaze) GetSeason(ctx context.Context, req SeasonRequest) ([]ScrapeEpis
 	if err != nil {
 		return nil, err
 	}
+	rows, _, err := t.episodes(ctx, id, req.Season)
+	return rows, err
+}
+
+func (t *TVmaze) episodes(ctx context.Context, id string, season int) ([]ScrapeEpisode, map[string]string, error) {
 	var result []struct {
 		Season  int         `json:"season"`
 		Number  int         `json:"number"`
@@ -305,18 +326,31 @@ func (t *TVmaze) GetSeason(ctx context.Context, req SeasonRequest) ([]ScrapeEpis
 		Runtime float64     `json:"runtime"`
 	}
 	if err := t.api.get(ctx, "shows/"+id+"/episodes", nil, &result); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var episodes []ScrapeEpisode
+	byDate := make(map[string]string)
 	for _, ep := range result {
-		if ep.Season == req.Season && ep.Number > 0 {
+		// Some long-running series restart numbering every January. Keep
+		// only unique dates, including when a double bill has one image.
+		if ep.Season >= 1900 && ep.AirDate != "" && metadataYear(ep.AirDate) == ep.Season {
+			if _, duplicate := byDate[ep.AirDate]; duplicate {
+				byDate[ep.AirDate] = ""
+			} else {
+				byDate[ep.AirDate] = ep.Image.bestURL()
+			}
+		}
+		if ep.Season == season && ep.Number > 0 {
 			episodes = append(episodes, ScrapeEpisode{
 				Episode: ep.Number, Title: ep.Name, Overview: stripHTMLTags(ep.Summary),
 				StillURL: ep.Image.bestURL(), AirDate: ep.AirDate, RuntimeSec: max(0, ep.Runtime) * 60,
 			})
 		}
 	}
-	return episodes, nil
+	if len(episodes) != 0 {
+		byDate = nil
+	}
+	return episodes, byDate, nil
 }
 
 func (t *TVmaze) fetchSeasons(ctx context.Context, id string) ([]tvmazeSeason, error) {
@@ -353,7 +387,7 @@ func (t *TVmaze) GetSeasonDetail(ctx context.Context, req SeasonRequest) (Scrape
 	if err != nil {
 		return ScrapeSeason{}, err
 	}
-	episodes, err := t.GetSeason(ctx, req)
+	episodes, byDate, err := t.episodes(ctx, id, req.Season)
 	if err != nil {
 		return ScrapeSeason{}, err
 	}
@@ -379,5 +413,5 @@ func (t *TVmaze) GetSeasonDetail(ctx context.Context, req SeasonRequest) (Scrape
 		}
 		break
 	}
-	return ScrapeSeason{Detail: detail, AirDate: airDate, Episodes: episodes}, nil
+	return ScrapeSeason{Detail: detail, AirDate: airDate, Episodes: episodes, StillsByAirDate: byDate}, nil
 }

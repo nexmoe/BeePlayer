@@ -8,7 +8,13 @@ import (
 	"net/url"
 	"path"
 	"strings"
+	"time"
+
+	"github.com/nexmoe/BeePlayer/internal/hls"
 )
+
+// HLSAdFilter belongs to the selected route, never to the whole provider.
+type HLSAdFilter = hls.AdFilter
 
 // PluginStreamVariant describes an alternate quality/bitrate stream returned by a plugin source.
 type PluginStreamVariant struct {
@@ -21,13 +27,23 @@ type PluginStreamVariant struct {
 
 // PluginStream describes the resolved playback stream returned by a plugin source.
 type PluginStream struct {
+	SourceLabel     string                `json:"sourceLabel,omitempty"`
+	SourceGroup     string                `json:"sourceGroup,omitempty"`
+	Language        string                `json:"language,omitempty"`
+	Alternatives    []PluginStream        `json:"alternatives,omitempty"`
 	URL             string                `json:"url"`
 	Headers         http.Header           `json:"headers,omitempty"`
 	Direct          bool                  `json:"direct,omitempty"`
 	Format          string                `json:"format,omitempty"`
 	PreserveReferer bool                  `json:"preserveReferer,omitempty"`
+	AdFilter        *HLSAdFilter          `json:"adFilter,omitempty"`
 	ExpiresAt       int64                 `json:"expiresAt,omitempty"`
 	Variants        []PluginStreamVariant `json:"variants,omitempty"`
+}
+
+// Expired checks the optional plugin-provided expiry in Unix seconds.
+func (ps PluginStream) Expired() bool {
+	return ps.ExpiresAt != 0 && ps.ExpiresAt <= time.Now().Unix()
 }
 
 // IsAdaptiveManifest reports whether the stream is an HLS/DASH manifest that
@@ -51,26 +67,48 @@ func (ps PluginStream) IsAdaptiveManifest() bool {
 
 // PluginMetadata supplements a catalog entry on explicit library scans.
 type PluginMetadata struct {
-	Title      string `json:"title,omitempty"`
-	Year       int    `json:"year,omitempty"`
-	Overview   string `json:"overview,omitempty"`
-	Creator    string `json:"creator,omitempty"`
-	ArtworkURL string `json:"artworkUrl,omitempty"`
+	OriginalTitle string   `json:"originalTitle,omitempty"`
+	BackdropURL   string   `json:"backdropUrl,omitempty"`
+	Tagline       string   `json:"tagline,omitempty"`
+	Status        string   `json:"status,omitempty"`
+	Genres        []string `json:"genres,omitempty"`
+	Countries     []string `json:"countries,omitempty"`
+	Directors     []string `json:"directors,omitempty"`
+	Cast          []string `json:"cast,omitempty"`
+	Rating        float64  `json:"rating,omitempty"`
+	RuntimeSec    float64  `json:"runtimeSec,omitempty"`
+	Resolution    string   `json:"resolution,omitempty"`
+	HDRFormat     string   `json:"hdrFormat,omitempty"`
+	VideoCodec    string   `json:"videoCodec,omitempty"`
+	AudioCodec    string   `json:"audioCodec,omitempty"`
+	Title         string   `json:"title,omitempty"`
+	Year          int      `json:"year,omitempty"`
+	Overview      string   `json:"overview,omitempty"`
+	Creator       string   `json:"creator,omitempty"`
+	ArtworkURL    string   `json:"artworkUrl,omitempty"`
 }
 
 type PluginSourceOptions struct {
-	HasMetadata   func() bool
-	GetMetadata   func(context.Context, string) (PluginMetadata, error)
-	ID, Name      string
-	List          func(context.Context, string) ([]Entry, error)
-	Stat          func(context.Context, string) (Entry, error)
-	ResolveStream func(context.Context, string) (PluginStream, error)
-	GetSubtitles  func(context.Context, string) ([]RemoteSubtitle, error)
-	Search        func(context.Context, string) ([]Entry, error)
-	AllowsURL     func(string) bool
+	CatalogCapabilities func() (CatalogCapabilities, bool)
+	ScanAllowed         func() bool
+	QueryCatalog        func(context.Context, CatalogQueryRequest) (CatalogPage, error)
+	SearchCatalog       func(context.Context, CatalogSearchRequest) (CatalogPage, error)
+	GetCatalogDetail    func(context.Context, CatalogDetailRequest) (CatalogDetail, error)
+	ArtworkAsset        func(string) string
+	HasMetadata         func() bool
+	GetMetadata         func(context.Context, string) (PluginMetadata, error)
+	ID, Name            string
+	List                func(context.Context, string) ([]Entry, error)
+	ListForScan         func(context.Context, string) ([]Entry, error)
+	Stat                func(context.Context, string) (Entry, error)
+	ResolveStream       func(context.Context, string) (PluginStream, error)
+	GetSubtitles        func(context.Context, string) ([]RemoteSubtitle, error)
+	Search              func(context.Context, string) ([]Entry, error)
+	AllowsURL           func(string) bool
 }
 
 type PluginSource struct {
+	routes        routeHistory
 	opts          PluginSourceOptions
 	client        *http.Client
 	refererClient *http.Client
@@ -123,6 +161,9 @@ func (s *PluginSource) Close() error {
 
 func (s *PluginSource) artwork(raw string) string {
 	raw = strings.TrimSpace(raw)
+	if name, ok := strings.CutPrefix(raw, "asset:"); ok && s.opts.ArtworkAsset != nil {
+		return s.opts.ArtworkAsset(name)
+	}
 	u, err := url.Parse(raw)
 	if err != nil || u.User != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") || u.Fragment != "" || !s.opts.AllowsURL(raw) {
 		return ""
@@ -144,6 +185,16 @@ func (s *PluginSource) Metadata(ctx context.Context, name string) (PluginMetadat
 	}
 	meta, err := s.opts.GetMetadata(ctx, clean)
 	meta.ArtworkURL = s.artwork(meta.ArtworkURL)
+	meta.BackdropURL = s.artwork(meta.BackdropURL)
+	if meta.Rating < 0 || meta.Rating > 10 {
+		meta.Rating = 0
+	}
+	if meta.RuntimeSec < 0 || meta.RuntimeSec > 365*24*3600 {
+		meta.RuntimeSec = 0
+	}
+	if meta.Year < 0 || meta.Year > 9999 {
+		meta.Year = 0
+	}
 	return meta, err
 }
 
@@ -165,11 +216,27 @@ func (s *PluginSource) normalize(e Entry, name string) Entry {
 }
 
 func (s *PluginSource) List(ctx context.Context, name string) ([]Entry, error) {
+	return s.list(ctx, name, s.opts.List)
+}
+
+// ListForScan lets online catalogues exclude pagination and alternative views.
+// The same child-path and artwork checks apply as in the interactive browser.
+func (s *PluginSource) ListForScan(ctx context.Context, name string) ([]Entry, error) {
+	if !s.ScanAllowed() {
+		return nil, fs.ErrInvalid
+	}
+	if s.opts.ListForScan == nil {
+		return s.List(ctx, name)
+	}
+	return s.list(ctx, name, s.opts.ListForScan)
+}
+
+func (s *PluginSource) list(ctx context.Context, name string, list func(context.Context, string) ([]Entry, error)) ([]Entry, error) {
 	name, err := CleanPath(name)
 	if err != nil {
 		return nil, err
 	}
-	entries, err := s.opts.List(ctx, name)
+	entries, err := list(ctx, name)
 	if err != nil {
 		return nil, err
 	}
@@ -251,6 +318,10 @@ func filterSafeStreamHeaders(in http.Header) http.Header {
 	return out
 }
 
+// AllowsStreamURL also checks requests created after stream resolution,
+// including playlist children, segment prefetches and CDN redirects.
+func (s *PluginSource) AllowsStreamURL(raw string) bool { return s.opts.AllowsURL(raw) }
+
 // ResolvePlaybackStream resolves and validates a plugin stream (URL allowlist + safe headers)
 // so the caller can decide between direct mpv playback (HLS/DASH/direct) and Range gateway proxy.
 func (s *PluginSource) ResolvePlaybackStream(ctx context.Context, name string) (PluginStream, error) {
@@ -262,11 +333,42 @@ func (s *PluginSource) ResolvePlaybackStream(ctx context.Context, name string) (
 	if err != nil {
 		return PluginStream{}, err
 	}
+	if stream.Expired() {
+		// Give a provider with a stale cached signature one bounded refresh.
+		stream, err = s.opts.ResolveStream(ctx, name)
+		if err != nil {
+			return PluginStream{}, err
+		}
+		if stream.Expired() {
+			return PluginStream{}, fs.ErrNotExist
+		}
+	}
 	u, err := url.Parse(stream.URL)
 	if err != nil || u.User != nil || u.Fragment != "" || !s.opts.AllowsURL(stream.URL) {
 		return PluginStream{}, fs.ErrPermission
 	}
 	stream.Headers = filterSafeStreamHeaders(stream.Headers)
+	// Alternatives are equivalent media sources, not ABR quality variants.
+	// Each has its own headers. Never copy credentials from the primary.
+	seen := map[string]bool{stream.URL: true}
+	alternatives := stream.Alternatives
+	stream.Alternatives = nil
+	for _, alt := range alternatives {
+		if len(stream.Alternatives) >= 4 {
+			break
+		}
+		u, err := url.Parse(alt.URL)
+		if alt.Expired() || stream.SourceGroup == "" || alt.SourceGroup != stream.SourceGroup || alt.Language != stream.Language ||
+			seen[alt.URL] || err != nil || u.User != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") || u.Fragment != "" || !s.opts.AllowsURL(alt.URL) || !alt.IsAdaptiveManifest() {
+			continue
+		}
+		seen[alt.URL] = true
+		alt.Direct = true
+		alt.Headers = filterSafeStreamHeaders(alt.Headers)
+		alt.Alternatives = nil
+		alt.Variants = nil
+		stream.Alternatives = append(stream.Alternatives, alt)
+	}
 	if stream.IsAdaptiveManifest() {
 		stream.Direct = true
 	}

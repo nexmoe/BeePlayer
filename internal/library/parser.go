@@ -45,7 +45,9 @@ func seriesTitleFromFolder(name string) (string, int, int, bool) {
 }
 
 func titleFromStem(name string) (string, int) {
-	name = tmdbTag.ReplaceAllString(name, "")
+	if strings.IndexByte(name, '{') >= 0 || strings.IndexByte(name, '[') >= 0 {
+		name = tmdbTag.ReplaceAllString(name, "")
+	}
 	if p := releaseSuffix.FindStringIndex(name); p != nil && p[0] > 0 {
 		name = name[:p[0]]
 	}
@@ -57,9 +59,25 @@ func titleFromStem(name string) (string, int) {
 			name = name[:last[0]]
 		}
 	}
-	name = releaseBrackets.ReplaceAllString(name, " ")
-	name = strings.NewReplacer(".", " ", "_", " ").Replace(name)
-	return strings.Trim(strings.Join(strings.Fields(name), " "), "-–— "), year
+	if strings.IndexByte(name, '[') >= 0 {
+		name = releaseBrackets.ReplaceAllString(name, " ")
+	}
+	var b strings.Builder
+	b.Grow(len(name))
+	space := false
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if c == '.' || c == '_' || c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+			space = b.Len() > 0
+			continue
+		}
+		if space {
+			b.WriteByte(' ')
+			space = false
+		}
+		b.WriteByte(c)
+	}
+	return strings.Trim(b.String(), "-–— "), year
 }
 
 func filenameResolution(name string) string {
@@ -76,26 +94,37 @@ func filenameResolution(name string) string {
 }
 
 func ParseFilename(filename string) ParsedFilename {
-	filename = strings.ReplaceAll(filename, "\\", "/")
+	if strings.IndexByte(filename, '\\') >= 0 {
+		filename = strings.ReplaceAll(filename, "\\", "/")
+	}
 	base := path.Base(filename)
 	ext := path.Ext(base)
 	if videoExtension(ext) {
 		base = strings.TrimSuffix(base, ext)
 	}
 	parsed := ParsedFilename{}
-	for _, component := range strings.Split(filename, "/") {
-		if id := tmdbTag.FindStringSubmatch(component); id != nil {
-			parsed.TMDBID = id[1] + id[2]
+	hasTagChar := strings.IndexByte(filename, '{') >= 0 || strings.IndexByte(filename, '[') >= 0
+	if hasTagChar {
+		for component := range strings.SplitSeq(filename, "/") {
+			if id := tmdbTag.FindStringSubmatch(component); id != nil {
+				parsed.TMDBID = id[1] + id[2]
+			}
 		}
 	}
-	stem := tmdbTag.ReplaceAllString(base, "")
+	stem := base
+	if hasTagChar {
+		stem = tmdbTag.ReplaceAllString(base, "")
+	}
 	dir := path.Dir(filename)
-	season, inSeason := seasonNumber(path.Base(dir))
-	if inSeason {
-		dir = path.Dir(dir)
-	} else if dir != "." && dir != "/" {
-		if _, _, packSeason, hasPack := seriesTitleFromFolder(path.Base(dir)); hasPack {
-			season, inSeason = packSeason, true
+	season, inSeason := 0, false
+	if dir != "." && dir != "/" {
+		season, inSeason = seasonNumber(path.Base(dir))
+		if inSeason {
+			dir = path.Dir(dir)
+		} else {
+			if _, _, packSeason, hasPack := seriesTitleFromFolder(path.Base(dir)); hasPack {
+				season, inSeason = packSeason, true
+			}
 		}
 	}
 	if tagged, ok := subtitle.ExplicitEpisode(stem + ".mkv"); ok {
@@ -132,6 +161,13 @@ func ParseFilename(filename string) ParsedFilename {
 }
 
 func seasonNumber(name string) (int, bool) {
+	if name == "" {
+		return 0, false
+	}
+	c := name[0]
+	if c != 's' && c != 'S' && c < 0x80 {
+		return 0, false
+	}
 	match := seasonFolder.FindStringSubmatch(name)
 	if match == nil {
 		return 0, false
@@ -140,7 +176,18 @@ func seasonNumber(name string) (int, bool) {
 }
 
 func videoExtension(ext string) bool {
-	switch strings.ToLower(ext) {
+	if len(ext) < 3 || len(ext) > 5 || ext[0] != '.' {
+		return false
+	}
+	var buf [5]byte
+	for i := 0; i < len(ext); i++ {
+		c := ext[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		buf[i] = c
+	}
+	switch string(buf[:len(ext)]) {
 	case ".mkv", ".mp4", ".avi", ".m4v", ".mov", ".3gp", ".ts", ".mts", ".m2ts", ".wmv", ".flv", ".f4v", ".asf", ".webm", ".rm", ".rmvb", ".qt", ".dv", ".mpg", ".mpeg", ".mxf", ".vob", ".ogv", ".ogm", ".iso":
 		return true
 	}

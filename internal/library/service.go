@@ -38,6 +38,9 @@ func (s *Service) Scan(ctx context.Context, sourceID, root string, notify func(S
 	if !ok {
 		return ScanResult{}, fs.ErrNotExist
 	}
+	if !vfs.ScanAllowed(source) {
+		return ScanResult{}, nil
+	}
 	result, err := s.Scanner.Scan(ctx, source, root, notify)
 	if ctx.Err() == nil {
 		var scrapeNotify func(ScanProgress)
@@ -90,9 +93,13 @@ func (s *Service) SearchMetadata(ctx context.Context, itemID, query string) ([]R
 	if err != nil {
 		return nil, err
 	}
-	title := firstText(query, item.Title)
+	base := strings.TrimSpace(scrapeTitle(item))
+	title := firstText(query, base)
 	year := 0
-	if strings.EqualFold(strings.TrimSpace(title), strings.TrimSpace(item.Title)) {
+	if strings.EqualFold(title, base) {
+		year = item.Year
+	} else if strings.EqualFold(title, strings.TrimSpace(item.Title)) {
+		title = base
 		year = item.Year
 	}
 	return s.ScrapeQueue.SearchCandidates(ctx, item.Kind, title, year)
@@ -103,7 +110,7 @@ func (s *Service) Rematch(ctx context.Context, itemID, providerID, externalID st
 }
 
 func (s *Service) SetScrapeLocked(ctx context.Context, itemID string, locked bool) error {
-	_, err := s.DB.db.Execute(ctx, "UPDATE media_items SET scrape_locked=?,updated_at=? WHERE id=?", locked, time.Now().UnixMicro(), itemID)
+	_, err := s.DB.db.ExecuteTables(ctx, CatalogItems, "UPDATE media_items SET scrape_locked=?,updated_at=? WHERE id=?", locked, time.Now().UnixMicro(), itemID)
 	return err
 }
 
@@ -171,7 +178,7 @@ func (s *Service) NextUp(ctx context.Context, limit int) ([]PlaybackEntry, error
 			AND EXISTS (SELECT 1 FROM media_files f WHERE f.episode_id=e.id)
 			ORDER BY e.season_num,e.episode_num LIMIT 1) AS episode_id FROM ranked WHERE latest=1
 	)`
-	query := watched + " SELECT i." + strings.Join(items.columns, ",i.") + ",e." + strings.Join(episodes.columns, ",e.") + ",f." + strings.Join(files.columns, ",f.") + `
+	query := watched + " SELECT i." + strings.Join(items.selectCols, ",i.") + ",e." + strings.Join(episodes.selectCols, ",e.") + ",f." + strings.Join(files.selectCols, ",f.") + `
 		FROM next JOIN episodes e ON e.id=next.episode_id JOIN media_items i ON i.id=next.series_id
 		JOIN media_files f ON f.id=(SELECT id FROM media_files WHERE episode_id=e.id ORDER BY is_local_copy DESC,id LIMIT 1)
 		ORDER BY next.recency DESC,i.id LIMIT ?`
@@ -181,8 +188,8 @@ func (s *Service) NextUp(ctx context.Context, limit int) ([]PlaybackEntry, error
 	}
 	out := make([]PlaybackEntry, 0, len(rows.Values))
 	for _, row := range rows.Values {
-		episode := episodes.decode(row[len(items.columns):])
-		file := files.decode(row[len(items.columns)+len(episodes.columns):])
+		episode := episodes.decode(row[len(items.selectCols):])
+		file := files.decode(row[len(items.selectCols)+len(episodes.selectCols):])
 		out = append(out, PlaybackEntry{Item: items.decode(row), Episode: &episode, File: &file})
 	}
 	return out, nil
