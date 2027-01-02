@@ -34,6 +34,10 @@ on:
         required: false
         default: "all"
         type: string
+      allow_unsigned_updates:
+        description: "Allow publishing without signed auto-update feeds (only for emergency or local fork tests)"
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -169,8 +173,8 @@ jobs:
           all_targets = [
               {"runner": "macos-latest", "platform": "darwin/arm64", "target": "darwin-arm64", "os": "darwin", "arch": "arm64"},
               {"runner": "macos-latest", "platform": "darwin/amd64", "target": "darwin-amd64", "os": "darwin", "arch": "amd64"},
-              {"runner": "ubuntu-latest", "platform": "windows/amd64", "target": "windows-amd64", "os": "windows", "arch": "amd64"},
-              {"runner": "ubuntu-latest", "platform": "windows/arm64", "target": "windows-arm64", "os": "windows", "arch": "arm64"},
+              {"runner": "windows-latest", "platform": "windows/amd64", "target": "windows-amd64", "os": "windows", "arch": "amd64", "msystem": "CLANG64"},
+              {"runner": "windows-11-arm", "platform": "windows/arm64", "target": "windows-arm64", "os": "windows", "arch": "arm64", "msystem": "CLANGARM64"},
               {"runner": "ubuntu-latest", "platform": "linux/amd64", "target": "linux-amd64", "os": "linux", "arch": "amd64"},
               {"runner": "ubuntu-latest", "platform": "linux/arm64", "target": "linux-arm64", "os": "linux", "arch": "arm64"},
               {"runner": "ubuntu-latest", "platform": "android/arm64", "target": "android-arm64", "os": "android", "arch": "arm64"},
@@ -277,6 +281,9 @@ jobs:
     if: needs.prepare.outputs.should_build == 'true'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
     strategy:
       fail-fast: false
       matrix:
@@ -426,50 +433,85 @@ jobs:
           fi
 
       # ---------------- Windows (windows/amd64 & windows/arm64) ----------------
-      - name: Install Windows packaging and verification tools
+      - name: Set up MSYS2 CLANG64 toolchain (Windows x64)
+        if: matrix.target == 'windows-amd64'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANG64
+          path-type: inherit
+          update: false
+          install: >-
+            mingw-w64-clang-x86_64-toolchain
+            mingw-w64-clang-x86_64-cmake
+            mingw-w64-clang-x86_64-ninja
+            mingw-w64-clang-x86_64-meson
+            mingw-w64-clang-x86_64-nasm
+            mingw-w64-clang-x86_64-python-jinja
+            make diffutils patch tar xz gzip curl
+      - name: Set up MSYS2 CLANGARM64 toolchain (Windows ARM64)
+        if: matrix.target == 'windows-arm64'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANGARM64
+          path-type: inherit
+          update: false
+          install: >-
+            mingw-w64-clang-aarch64-toolchain
+            mingw-w64-clang-aarch64-cmake
+            mingw-w64-clang-aarch64-ninja
+            mingw-w64-clang-aarch64-meson
+            mingw-w64-clang-aarch64-python-jinja
+            make diffutils patch tar xz gzip curl
+      - name: Cache Windows LGPL media libraries and sources
         if: matrix.os == 'windows'
+        id: win-media
+        uses: actions/cache@v4
+        with:
+          path: |
+            deps/windows-${{ matrix.arch }}
+            ${{ runner.temp }}/beeplayer-windows-media-sources
+          key: win-media-${{ matrix.arch }}-${{ matrix.msystem }}-${{ hashFiles('scripts/build_lgpl_windows.sh', 'scripts/download_libs.go', 'scripts/medialicense/verify.go') }}
+      - name: Build Windows LGPL media libraries
+        if: matrix.os == 'windows' && steps.win-media.outputs.cache-hit != 'true'
+        shell: msys2 {0}
         env:
+          BEEPLAYER_LGPL_ARCH: ${{ matrix.arch }}
+          BEEPLAYER_LGPL_CACHE: ${{ runner.temp }}/beeplayer-windows-media-sources
+        run: |
+          bash scripts/build_lgpl_windows.sh
+      - name: Verify Windows LGPL media, package sources, and configure optional signing
+        if: matrix.os == 'windows'
+        shell: msys2 {0}
+        env:
+          BEEPLAYER_LGPL_CACHE: ${{ runner.temp }}/beeplayer-windows-media-sources
           WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
         run: |
-          packages=(nsis llvm zip)
-          if [[ -n "$WINDOWS_CERTIFICATE" ]]; then
-            packages+=(osslsigncode)
-          fi
-          sudo apt-get update
-          sudo apt-get install -y "${packages[@]}"
+          set -euo pipefail
+          go run ./scripts/download_libs.go --os=windows --arch="$TARGET_ARCH" --out=deps --verify-lgpl
+          sources="$(cygpath -u "$RUNNER_TEMP")/beeplayer-windows-media-source-package"
+          cache="$(cygpath -u "$BEEPLAYER_LGPL_CACHE")"
+          rm -rf "$sources"
+          mkdir -p "$sources/archives" "$sources/scripts"
+          while IFS=$'\t' read -r name digest _url; do
+            [[ "$name" == Component ]] && continue
+            archive="$cache/$name.tar"
+            printf '%s  %s\n' "$digest" "$archive" | sha256sum -c -
+            cp "$archive" "$sources/archives/"
+          done < "deps/windows-$TARGET_ARCH/MediaNotices/SOURCES.tsv"
+          cp -R "deps/windows-$TARGET_ARCH/MediaNotices" "$sources/"
+          cp scripts/{build_lgpl_windows.sh,download_libs.go} "$sources/scripts/"
+          cp -R scripts/medialicense "$sources/scripts/"
+          cp LICENSE THIRD_PARTY_LICENSES.md go.mod go.sum "$sources/"
+          mkdir -p "$sources/internal/ui/settings/kubaicompat"
+          cp internal/ui/settings/kubaicompat/go.mod "$sources/internal/ui/settings/kubaicompat/"
+          tar -czf "$(cygpath -u "$RUNNER_TEMP")/beeplayer-windows-$TARGET_ARCH-media-sources.tar.gz" -C "$sources" .
+          echo "BEEPLAYER_WINDOWS_MEDIA_DIR=$(cygpath -w "$(pwd)/deps/windows-$TARGET_ARCH")" >> "$GITHUB_ENV"
           if [[ -n "$WINDOWS_CERTIFICATE" ]]; then
             umask 077
-            certificate="$RUNNER_TEMP/beeplayer-signing.pfx"
+            certificate="$(cygpath -u "$RUNNER_TEMP")/beeplayer-signing.pfx"
             printf '%s' "$WINDOWS_CERTIFICATE" | base64 --decode > "$certificate"
-            echo "WINDOWS_CERTIFICATE_FILE=$certificate" >> "$GITHUB_ENV"
+            echo "WINDOWS_CERTIFICATE_FILE=$(cygpath -w "$certificate")" >> "$GITHUB_ENV"
           fi
-
-      - name: Stage optional verified Windows media and its corresponding sources
-        if: matrix.os == 'windows'
-        env:
-          MEDIA_URL: ${{ matrix.arch == 'arm64' && vars.BEEPLAYER_WINDOWS_ARM64_MEDIA_URL || vars.BEEPLAYER_WINDOWS_MEDIA_URL }}
-          MEDIA_SHA256: ${{ matrix.arch == 'arm64' && vars.BEEPLAYER_WINDOWS_ARM64_MEDIA_SHA256 || vars.BEEPLAYER_WINDOWS_MEDIA_SHA256 }}
-        run: |
-          if [[ -z "$MEDIA_URL" ]]; then
-            echo "::notice::No verified Windows LGPL media bundle URL configured for $TARGET; building application installer and portable package without bundled DLLs."
-            exit 0
-          fi
-          if [[ ! "$MEDIA_SHA256" =~ ^[0-9a-fA-F]{64}$ ]]; then
-            echo "::error::Set matching SHA-256 variable for the Windows $TARGET_ARCH media bundle."
-            exit 1
-          fi
-          media="$RUNNER_TEMP/beeplayer-windows-media"
-          mkdir -p "$media"
-          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --retry 3 \
-            "$MEDIA_URL" -o "$media/bundle.tar.gz"
-          printf '%s  %s\n' "${MEDIA_SHA256,,}" "$media/bundle.tar.gz" | sha256sum -c -
-          tar -xzf "$media/bundle.tar.gz" -C "$media"
-          test -s "$media/windows-$TARGET_ARCH/MediaNotices/SOURCES.tsv"
-          test -s "$media/beeplayer-windows-$TARGET_ARCH-media-sources.tar.gz"
-          tar -tzf "$media/beeplayer-windows-$TARGET_ARCH-media-sources.tar.gz" >/dev/null
-          go run ./scripts/download_libs.go --os=windows --arch="$TARGET_ARCH" --out="$media" --verify-lgpl
-          echo "BEEPLAYER_WINDOWS_MEDIA_DIR=$media/windows-$TARGET_ARCH" >> "$GITHUB_ENV"
-          cp "$media/beeplayer-windows-$TARGET_ARCH-media-sources.tar.gz" "$RUNNER_TEMP/"
 
       # ---------------- Android / Android TV (android/arm64) ----------------
       - name: Set up Java for Android packaging
@@ -567,6 +609,8 @@ jobs:
       - name: Package and verify BeePlayer
         env:
           GH_TOKEN: ${{ github.token }}
+          SHOULD_PUBLISH: ${{ needs.prepare.outputs.should_publish }}
+          ALLOW_UNSIGNED_UPDATES: ${{ inputs.allow_unsigned_updates || 'false' }}
           BEEPLAYER_UPDATE_PUBLIC_KEY: ${{ vars.BEEPLAYER_UPDATE_PUBLIC_KEY }}
           BEEPLAYER_UPDATE_PQ_PUBLIC_KEY: ${{ vars.BEEPLAYER_UPDATE_PQ_PUBLIC_KEY }}
           MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
@@ -588,6 +632,10 @@ jobs:
               [[ "$signed" == true ]]
             fi
             if [[ "$signed" == false ]]; then
+              if [[ "$SHOULD_PUBLISH" == "true" && "$ALLOW_UNSIGNED_UPDATES" != "true" ]]; then
+                echo "::error::Auto-update signing keys are required for published releases. Configure BEEPLAYER_UPDATE_PUBLIC_KEY (repo variable) and MYGO_UPDATER_PRIVATE_KEY (repo secret) via scripts/setup_updater_keys.sh, or pass allow_unsigned_updates=true for a manual test build."
+                exit 1
+              fi
               echo "::warning::Update keys are absent. This build has no signed update feed."
             fi
           fi
@@ -658,7 +706,9 @@ jobs:
               GOOS=windows GOARCH="$TARGET_ARCH" go build -trimpath \
                 -ldflags "-s -w -X github.com/nexmoe/BeePlayer/internal/plugincmd.Version=$BEEPLAYER_VERSION" \
                 -o "$portable/beeplayer-plugin.exe" ./cmd/beeplayer-plugin
-              (cd "$portable" && zip -qr "$GITHUB_WORKSPACE/release-assets/BeePlayer-$BEEPLAYER_VERSION-windows-$TARGET_ARCH-portable.zip" .)
+              portable_win=$(cygpath -w "$portable")
+              zip_win=$(cygpath -w "$GITHUB_WORKSPACE/release-assets/BeePlayer-$BEEPLAYER_VERSION-windows-$TARGET_ARCH-portable.zip")
+              pwsh -NoProfile -Command "Compress-Archive -Path '$portable_win\\*' -DestinationPath '$zip_win' -Force"
               if [[ "$signed" == true && "$TARGET_ARCH" == "amd64" ]]; then
                 cp "$dist/install.ps1" release-assets/
               fi
@@ -689,14 +739,39 @@ jobs:
           esac
 
           if [[ "$signed" == true && "$TARGET_OS" != "android" ]]; then
-            cp "$dist/update-$TARGET.json" "$dist/beeplayer-$BEEPLAYER_VERSION-$TARGET.tar.gz" release-assets/
+            manifest="release-assets/update-$TARGET.json"
+            archive_name="beeplayer-$BEEPLAYER_VERSION-$TARGET.tar.gz"
+            cp "$dist/update-$TARGET.json" "$dist/$archive_name" release-assets/
             deltas=("$dist/"*.delta)
             if (( ${#deltas[@]} > 0 )); then
               cp "${deltas[@]}" release-assets/
             fi
-            jq -e --arg version "$BEEPLAYER_VERSION" '
-              .version == $version and (.signature2 | type == "string" and length > 0)
-            ' "release-assets/update-$TARGET.json" >/dev/null
+            jq -e --arg version "$BEEPLAYER_VERSION" --arg archive "$archive_name" '
+              .version == $version
+              and (.signature2 | type == "string" and length > 0)
+              and (.size | type == "number" and . > 0)
+              and (.url | type == "string" and endswith("/" + $archive))
+            ' "$manifest" >/dev/null
+            expected_size=$(jq -r '.size' "$manifest")
+            actual_size=$(wc -c < "release-assets/$archive_name" | tr -d '[:space:]')
+            test "$actual_size" = "$expected_size"
+            if [[ "$TARGET_OS" == "darwin" ]]; then
+              archive_entries=$(tar -tzf "release-assets/$archive_name")
+              grep -Fx "BeePlayer.app/Contents/MacOS/BeePlayer" <<< "$archive_entries" >/dev/null
+              grep -Fx "BeePlayer.app/Contents/MacOS/beeplayer-cli" <<< "$archive_entries" >/dev/null
+              grep -Fx "BeePlayer.app/Contents/Frameworks/libSqlitecore.dylib" <<< "$archive_entries" >/dev/null
+            fi
+            if [[ "$TARGET_OS" == "linux" ]]; then
+              jq -e '
+                (.appImage.signature2 | type == "string" and length > 0)
+                and (.appImage.size | type == "number" and . > 0)
+                and (.appImage.url | type == "string" and length > 0)
+              ' "$manifest" >/dev/null
+              appimage_name=$(jq -r '.appImage.url | split("/") | last' "$manifest")
+              appimage_expected=$(jq -r '.appImage.size' "$manifest")
+              appimage_actual=$(wc -c < "release-assets/$appimage_name" | tr -d '[:space:]')
+              test "$appimage_actual" = "$appimage_expected"
+            fi
           fi
 
       - name: Save workflow artifacts
@@ -852,3 +927,18 @@ jobs:
           if ! git push origin HEAD:main; then
             echo "::warning::Could not push automatic CHANGELOG.md sync to main (check branch protection rules)."
           fi
+
+  microsoft-store:
+    needs: [prepare, publish]
+    if: >-
+      needs.prepare.outputs.should_build == 'true'
+      && needs.prepare.outputs.should_publish == 'true'
+      && needs.prepare.outputs.prerelease == 'false'
+      && needs.prepare.outputs.all_targets == 'true'
+    uses: ./.github/workflows/microsoft-store.yml
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+      commit: ${{ needs.prepare.outputs.commit }}
+      upload_media_sources_to_release: false
+      submit_to_store: true
+    secrets: inherit

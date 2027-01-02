@@ -50,12 +50,13 @@ jobs:
       - run: go vet ./...
       - run: go test -count=1 -skip "TestNativePIP|TestAspectLockDarwin|TestCommunityPluginE2E|TestPluginMenuLive" ./...
       - run: go test -count=1 ./scripts/medialicense/... ./scripts/releasechangelog/...
-      - name: Check platform LGPL build scripts
+      - name: Check platform LGPL build and Store submission scripts
         if: runner.os != 'Windows'
         run: |
           bash scripts/build_lgpl_android.sh --check-only
           bash scripts/build_ios_libmpv.sh --check-only
           bash scripts/build_lgpl_windows.sh --check-only
+          python3 scripts/submit_microsoft_store.py --self-test
 
   cross-build:
     name: Build (${{ matrix.goos }}/${{ matrix.goarch }})

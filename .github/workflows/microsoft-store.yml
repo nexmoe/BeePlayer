@@ -1,6 +1,41 @@
 name: Microsoft Store MSIX
 
 on:
+  workflow_call:
+    inputs:
+      version:
+        description: "Release version without leading v"
+        required: true
+        type: string
+      commit:
+        description: "Commit SHA to check out (defaults to github.sha)"
+        required: false
+        type: string
+      identity_name:
+        description: "Partner Center Package/Identity/Name"
+        required: false
+        default: "Nexmoe.BeePlayer"
+        type: string
+      publisher:
+        description: "Partner Center Package/Identity/Publisher"
+        required: false
+        default: "CN=D23BB833-5C9D-4C6D-80C1-B479A01E5645"
+        type: string
+      publisher_display_name:
+        description: "Partner Center Publisher Display Name"
+        required: false
+        default: "Nexmoe"
+        type: string
+      upload_media_sources_to_release:
+        description: "Also upload Windows LGPL media source archives to the matching GitHub Release"
+        required: false
+        default: false
+        type: boolean
+      submit_to_store:
+        description: "Submit the built .msixbundle to Microsoft Store when MSSTORE_PUBLISH_ENABLED=true"
+        required: false
+        default: true
+        type: boolean
   workflow_dispatch:
     inputs:
       version:
@@ -24,6 +59,10 @@ on:
         type: string
       upload_media_sources_to_release:
         description: "Also upload Windows LGPL media source archives to the matching GitHub Release"
+        default: false
+        type: boolean
+      submit_to_store:
+        description: "Submit the built .msixbundle to Microsoft Store when MSSTORE_PUBLISH_ENABLED=true"
         default: false
         type: boolean
 
@@ -73,6 +112,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.commit || github.sha }}
           fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
@@ -321,3 +361,41 @@ jobs:
             "store-package/beeplayer-windows-amd64-media-sources.tar.gz" `
             "store-package/beeplayer-windows-arm64-media-sources.tar.gz" `
             --clobber
+
+  submit-store:
+    name: Submit multi-arch MSIX bundle to Microsoft Store
+    needs: [bundle-msix]
+    if: inputs.submit_to_store == true && vars.MSSTORE_PUBLISH_ENABLED == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    concurrency:
+      group: microsoft-store-9PNW09R7FTP2
+      cancel-in-progress: false
+    env:
+      MSSTORE_APP_ID: 9PNW09R7FTP2
+      MSSTORE_IDENTITY_NAME: ${{ inputs.identity_name }}
+      MSSTORE_TENANT_ID: ${{ secrets.MSSTORE_TENANT_ID }}
+      MSSTORE_SELLER_ID: ${{ secrets.MSSTORE_SELLER_ID }}
+      MSSTORE_CLIENT_ID: ${{ secrets.MSSTORE_CLIENT_ID }}
+      MSSTORE_CLIENT_SECRET: ${{ secrets.MSSTORE_CLIENT_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit || github.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: microsoft-store-package
+          path: store-package
+      - name: Submit .msixbundle for Microsoft Store certification
+        shell: pwsh
+        run: |
+          $bundles = @(Get-ChildItem store-package/*-store.msixbundle -File)
+          if ($bundles.Count -ne 1) {
+            throw "Expected exactly one verified .msixbundle package, found $($bundles.Count)."
+          }
+          python scripts/submit_microsoft_store.py $bundles[0].FullName
+          if ($LASTEXITCODE -ne 0) {
+            throw "Microsoft Store submission failed. Check Partner Center before retrying."
+          }
