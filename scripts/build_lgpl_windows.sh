@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Build verified LGPL-2.1-or-later Windows x64 media libraries (libmpv-2.dll + FFmpeg)
-# from pinned upstream source archives inside MSYS2 CLANG64.
+# Build verified LGPL-2.1-or-later Windows media libraries (libmpv-2.dll + FFmpeg)
+# for amd64 (CLANG64) or arm64 (CLANGARM64) from pinned upstream source archives.
 set -euo pipefail
 
 die() { echo "Windows media: $*" >&2; exit 1; }
@@ -34,17 +34,41 @@ esac
 
 case $(uname -s) in
     MINGW*|MSYS*) ;;
-    *) die "run this script inside MSYS2 CLANG64 on Windows" ;;
+    *) die "run this script inside MSYS2 CLANG64 or CLANGARM64 on Windows" ;;
 esac
 
-for tool in clang clang++ cmake curl go gzip llvm-objdump make meson nasm ninja pkg-config python3 sha256sum tar; do
+default_arch="amd64"
+if [[ "${MSYSTEM:-}" == "CLANGARM64" ]]; then
+    default_arch="arm64"
+fi
+case "${BEEPLAYER_LGPL_ARCH:-$default_arch}" in
+    amd64|x86_64|x64)
+        goarch="amd64"
+        ffmpeg_arch="x86_64"
+        libass_asm="enabled"
+        mingw_prefix="${MINGW_PREFIX:-/clang64}"
+        required_tools=(clang clang++ cmake curl go gzip llvm-objdump make meson nasm ninja pkg-config python3 sha256sum tar)
+        ;;
+    arm64|aarch64)
+        goarch="arm64"
+        ffmpeg_arch="aarch64"
+        libass_asm="disabled"
+        mingw_prefix="${MINGW_PREFIX:-/clangarm64}"
+        required_tools=(clang clang++ cmake curl go gzip llvm-objdump make meson ninja pkg-config python3 sha256sum tar)
+        ;;
+    *)
+        die "BEEPLAYER_LGPL_ARCH must be amd64 or arm64"
+        ;;
+esac
+
+for tool in "${required_tools[@]}"; do
     command -v "$tool" >/dev/null || die "missing $tool"
 done
 python3 -c 'import jinja2' 2>/dev/null || die "install python-jinja for Meson"
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 cd "$root"
-target="windows-amd64"
+target="windows-$goarch"
 if [[ -e "deps/$target" || -L "deps/$target" ]]; then
     die "move the existing deps/$target directory before rebuilding"
 fi
@@ -84,7 +108,7 @@ export LDFLAGS="-L$prefix/lib"
 manifest="$notices/SOURCES.tsv"
 printf 'Component\tSHA-256\tSource archive\n' > "$manifest"
 while read -r name digest url; do
-    echo "Preparing $name"
+    echo "Preparing $name ($target)"
     archive="$cache/$name.tar"
     if [[ ! -f "$archive" ]]; then
         curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --retry 4 "$url" -o "$work/$name.tar"
@@ -132,7 +156,7 @@ build_meson dav1d -Denable_tools=false -Denable_tests=false -Denable_examples=fa
 build_meson freetype -Dharfbuzz=disabled -Dzlib=enabled -Dtests=disabled
 build_meson fribidi -Dbin=false -Ddocs=false -Dtests=false
 build_meson harfbuzz -Dfreetype=enabled -Ddirectwrite=enabled -Dtests=disabled -Dutilities=disabled
-build_meson libass -Ddirectwrite=enabled -Dfontconfig=disabled -Dasm=enabled
+build_meson libass -Ddirectwrite=enabled -Dfontconfig=disabled -Dasm="$libass_asm"
 
 rmdir "$work/libplacebo/3rdparty/"{fast_float,Vulkan-Headers}
 mv "$work/fast_float" "$work/libplacebo/3rdparty/fast_float"
@@ -149,7 +173,7 @@ build_meson libplacebo -Ddemos=false -Dopengl=disabled -Dvulkan=disabled -Dd3d11
 
 (
     cd "$work/ffmpeg"
-    ./configure --prefix="$prefix" --arch=x86_64 --target-os=mingw64 --cc=clang --cxx=clang++ \
+    ./configure --prefix="$prefix" --arch="$ffmpeg_arch" --target-os=mingw64 --cc=clang --cxx=clang++ \
         --disable-autodetect --disable-programs --disable-doc \
         --disable-debug --optflags=-O2 --disable-devices --enable-indev=lavfi \
         --disable-encoders --enable-encoder=png,mjpeg,aac,pcm_s16le,pcm_f32le,rawvideo,srt,ass,webvtt,subrip,wrapped_avframe \
@@ -180,7 +204,7 @@ build_meson mpv -Dgpl=false -Dlibmpv=true -Dcplayer=false -Drubberband=disabled 
 
 # Stage every built shared library and pull any non-system Clang/UCRT runtime DLLs (e.g. libc++.dll, libunwind.dll).
 cp "$prefix/bin/"*.dll "$stage/"
-python3 - "$stage" "${MINGW_PREFIX:-/clang64}/bin" <<'PY_DEPS'
+python3 - "$stage" "$mingw_prefix/bin" <<'PY_DEPS'
 import pathlib
 import re
 import shutil
@@ -224,9 +248,9 @@ cp "$work/libplacebo/LICENSE" "$notices/libplacebo/"
 cp "$work/libplacebo/3rdparty/fast_float/LICENSE-MIT" "$notices/libplacebo/fast_float-MIT.txt"
 cp -R "$work/libplacebo/3rdparty/Vulkan-Headers/"{LICENSE.md,LICENSES} "$notices/libplacebo/"
 cp "$work/mpv/"{Copyright,LICENSE.LGPL} "$notices/mpv/"
-if [[ -d "${MINGW_PREFIX:-/clang64}/share/licenses/libc++" ]]; then
+if [[ -d "$mingw_prefix/share/licenses/libc++" ]]; then
     mkdir -p "$notices/llvm-runtime"
-    cp -R "${MINGW_PREFIX:-/clang64}/share/licenses/libc++/"* "$notices/llvm-runtime/"
+    cp -R "$mingw_prefix/share/licenses/libc++/"* "$notices/llvm-runtime/"
 fi
 {
     clang --version | sed -n '1p'
@@ -239,7 +263,7 @@ gzip -9nc "$work/ffmpeg/ffbuild/config.log" > "$notices/ffmpeg/config.log.gz"
 cp "$work/build-mpv/meson-info/intro-buildoptions.json" "$notices/mpv/"
 
 GOPROXY=${GOPROXY:-https://goproxy.cn,direct} CGO_ENABLED=0 \
-    go run ./scripts/download_libs.go --verify-lgpl --os=windows --arch=amd64 --out="$work"
+    go run ./scripts/download_libs.go --verify-lgpl --os=windows --arch="$goarch" --out="$work"
 
 mv "$stage" "$root/deps/$target"
 echo "Built verified Windows LGPL DLLs in deps/$target"

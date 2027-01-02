@@ -23,7 +23,7 @@ on:
         default: "Nexmoe"
         type: string
       upload_media_sources_to_release:
-        description: "Also upload beeplayer-windows-amd64-media-sources.tar.gz to the matching GitHub Release"
+        description: "Also upload Windows LGPL media source archives to the matching GitHub Release"
         default: false
         type: boolean
 
@@ -40,9 +40,36 @@ env:
 
 jobs:
   build-msix:
-    name: Build Windows x64 LGPL Media & Store MSIX
-    runs-on: windows-latest
+    name: Build Windows ${{ matrix.store_arch }} LGPL Media & Store MSIX
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            goarch: amd64
+            store_arch: x64
+            msystem: CLANG64
+            msys_packages: >-
+              mingw-w64-clang-x86_64-toolchain
+              mingw-w64-clang-x86_64-cmake
+              mingw-w64-clang-x86_64-ninja
+              mingw-w64-clang-x86_64-meson
+              mingw-w64-clang-x86_64-nasm
+              mingw-w64-clang-x86_64-python-jinja
+              make diffutils patch tar xz gzip curl
+          - runner: windows-11-arm
+            goarch: arm64
+            store_arch: arm64
+            msystem: CLANGARM64
+            msys_packages: >-
+              mingw-w64-clang-aarch64-toolchain
+              mingw-w64-clang-aarch64-cmake
+              mingw-w64-clang-aarch64-ninja
+              mingw-w64-clang-aarch64-meson
+              mingw-w64-clang-aarch64-python-jinja
+              make diffutils patch tar xz gzip curl
     steps:
       - uses: actions/checkout@v4
         with:
@@ -73,51 +100,40 @@ jobs:
           "commit=$commit" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "date=$date" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
-      - name: Set up MSYS2 CLANG64 toolchain
+      - name: Set up MSYS2 ${{ matrix.msystem }} toolchain
         uses: msys2/setup-msys2@v2
         with:
-          msystem: CLANG64
+          msystem: ${{ matrix.msystem }}
           path-type: inherit
           update: false
-          install: >-
-            mingw-w64-clang-x86_64-toolchain
-            mingw-w64-clang-x86_64-cmake
-            mingw-w64-clang-x86_64-ninja
-            mingw-w64-clang-x86_64-meson
-            mingw-w64-clang-x86_64-nasm
-            mingw-w64-clang-x86_64-python-jinja
-            make
-            diffutils
-            patch
-            tar
-            xz
-            gzip
-            curl
+          install: ${{ matrix.msys_packages }}
 
-      - name: Cache Windows LGPL media libraries and sources
+      - name: Cache Windows ${{ matrix.goarch }} LGPL media libraries and sources
         id: win-media
         uses: actions/cache@v4
         with:
           path: |
-            deps/windows-amd64
+            deps/windows-${{ matrix.goarch }}
             ${{ runner.temp }}/beeplayer-windows-media-sources
-          key: win-media-amd64-clang64-${{ hashFiles('scripts/build_lgpl_windows.sh', 'scripts/download_libs.go', 'scripts/medialicense/verify.go') }}
+          key: win-media-${{ matrix.goarch }}-${{ matrix.msystem }}-${{ hashFiles('scripts/build_lgpl_windows.sh', 'scripts/download_libs.go', 'scripts/medialicense/verify.go') }}
 
-      - name: Build Windows LGPL media libraries
+      - name: Build Windows ${{ matrix.goarch }} LGPL media libraries
         if: steps.win-media.outputs.cache-hit != 'true'
         shell: msys2 {0}
         env:
+          BEEPLAYER_LGPL_ARCH: ${{ matrix.goarch }}
           BEEPLAYER_LGPL_CACHE: ${{ runner.temp }}/beeplayer-windows-media-sources
         run: |
           bash scripts/build_lgpl_windows.sh
 
-      - name: Verify Windows LGPL media and package corresponding sources
+      - name: Verify Windows ${{ matrix.goarch }} LGPL media and package corresponding sources
         shell: msys2 {0}
         env:
+          TARGET_ARCH: ${{ matrix.goarch }}
           BEEPLAYER_LGPL_CACHE: ${{ runner.temp }}/beeplayer-windows-media-sources
         run: |
           set -euo pipefail
-          go run ./scripts/download_libs.go --os=windows --arch=amd64 --out=deps --verify-lgpl
+          go run ./scripts/download_libs.go --os=windows --arch="$TARGET_ARCH" --out=deps --verify-lgpl
           sources="$(cygpath -u "$RUNNER_TEMP")/beeplayer-windows-media-source-package"
           cache="$(cygpath -u "$BEEPLAYER_LGPL_CACHE")"
           rm -rf "$sources"
@@ -127,22 +143,24 @@ jobs:
             archive="$cache/$name.tar"
             printf '%s  %s\n' "$digest" "$archive" | sha256sum -c -
             cp "$archive" "$sources/archives/"
-          done < deps/windows-amd64/MediaNotices/SOURCES.tsv
-          cp -R deps/windows-amd64/MediaNotices "$sources/"
+          done < "deps/windows-$TARGET_ARCH/MediaNotices/SOURCES.tsv"
+          cp -R "deps/windows-$TARGET_ARCH/MediaNotices" "$sources/"
           cp scripts/{build_lgpl_windows.sh,download_libs.go} "$sources/scripts/"
           cp -R scripts/medialicense "$sources/scripts/"
           cp LICENSE THIRD_PARTY_LICENSES.md go.mod go.sum "$sources/"
           mkdir -p "$sources/internal/ui/settings/kubaicompat"
           cp internal/ui/settings/kubaicompat/go.mod "$sources/internal/ui/settings/kubaicompat/"
-          tar -czf "$(cygpath -u "$RUNNER_TEMP")/beeplayer-windows-amd64-media-sources.tar.gz" -C "$sources" .
+          tar -czf "$(cygpath -u "$RUNNER_TEMP")/beeplayer-windows-$TARGET_ARCH-media-sources.tar.gz" -C "$sources" .
 
-      - name: Build pinned MyGo CLI and BeePlayer Windows x64 (Store mode)
+      - name: Build pinned MyGo CLI and BeePlayer Windows ${{ matrix.store_arch }} (Store mode)
         shell: pwsh
         env:
           BEEPLAYER_VERSION: ${{ steps.meta.outputs.version }}
           BUILD_COMMIT: ${{ steps.meta.outputs.commit }}
           BUILD_DATE: ${{ steps.meta.outputs.date }}
-          PLATFORM: windows/amd64
+          TARGET_GOARCH: ${{ matrix.goarch }}
+          STORE_ARCH: ${{ matrix.store_arch }}
+          PLATFORM: windows/${{ matrix.goarch }}
         run: |
           $mygoVersion = (go list -m -f '{{.Version}}' github.com/egoist/mygo).Trim()
           $mygoBin = Join-Path $env:RUNNER_TEMP "mygo-bin"
@@ -153,29 +171,31 @@ jobs:
           # Store builds intentionally omit self-updater keys: updates are delivered by Microsoft Store.
           Remove-Item Env:BEEPLAYER_UPDATE_PUBLIC_KEY -ErrorAction SilentlyContinue
           Remove-Item Env:BEEPLAYER_UPDATE_PQ_PUBLIC_KEY -ErrorAction SilentlyContinue
-          $env:BEEPLAYER_WINDOWS_MEDIA_DIR = (Resolve-Path "deps/windows-amd64").Path
+          $mediaDir = (Resolve-Path "deps/windows-$env:TARGET_GOARCH").Path
+          $env:BEEPLAYER_WINDOWS_MEDIA_DIR = $mediaDir
           $env:GOFLAGS = "-mod=readonly -trimpath"
           $env:MYGO_LDFLAGS = "-s -w -X main.Version=$env:BEEPLAYER_VERSION -X main.Commit=$env:BUILD_COMMIT -X main.BuildDate=$env:BUILD_DATE"
 
           $outDir = Join-Path $env:RUNNER_TEMP "beeplayer-store-build"
-          & "$mygoBin\mygo.exe" build -platform windows/amd64 -version $env:BEEPLAYER_VERSION -skip-installer -o $outDir
+          & "$mygoBin\mygo.exe" build -platform "windows/$env:TARGET_GOARCH" -version $env:BEEPLAYER_VERSION -skip-installer -o $outDir
           if ($LASTEXITCODE -ne 0) { throw "mygo build failed" }
 
-          $dist = Join-Path $outDir "windows-amd64"
+          $dist = Join-Path $outDir "windows-$env:TARGET_GOARCH"
           $cliExe = Join-Path $env:RUNNER_TEMP "beeplayer-cli.exe"
           $pluginExe = Join-Path $env:RUNNER_TEMP "beeplayer-plugin.exe"
+          $env:GOOS = "windows"
+          $env:GOARCH = $env:TARGET_GOARCH
           go build -trimpath -ldflags "-s -w -X main.version=$env:BEEPLAYER_VERSION" -o $cliExe ./cmd/beeplayer-cli
           go build -trimpath -ldflags "-s -w -X github.com/nexmoe/BeePlayer/internal/plugincmd.Version=$env:BEEPLAYER_VERSION" -o $pluginExe ./cmd/beeplayer-plugin
 
-          # Smoke-test the built CLI & bundled DLLs directly on Windows.
           $cliOut = & $cliExe --version
-          Write-Host "CLI version check: $cliOut"
+          Write-Host "CLI version check ($env:STORE_ARCH): $cliOut"
           if ($cliOut -ne "beeplayer-cli $env:BEEPLAYER_VERSION") {
             throw "Unexpected beeplayer-cli version: $cliOut"
           }
 
-          New-Item -ItemType Directory -Path "store-package" -Force | Out-Null
-          $msixPath = "store-package/beeplayer-$env:BEEPLAYER_VERSION-store-x64.msix"
+          New-Item -ItemType Directory -Path "store-arch-out" -Force | Out-Null
+          $msixPath = "store-arch-out/beeplayer-$env:BEEPLAYER_VERSION-store-$env:STORE_ARCH.msix"
           & pwsh -NoProfile -File scripts/build_msix.ps1 `
             -Version $env:BEEPLAYER_VERSION `
             -DistDir $dist `
@@ -183,11 +203,92 @@ jobs:
             -IdentityName "${{ inputs.identity_name }}" `
             -Publisher "${{ inputs.publisher }}" `
             -PublisherDisplayName "${{ inputs.publisher_display_name }}" `
-            -MediaDir (Resolve-Path "deps/windows-amd64").Path `
+            -Architecture $env:STORE_ARCH `
+            -MediaDir $mediaDir `
             -CliExe $cliExe `
             -PluginExe $pluginExe
 
-          Copy-Item (Join-Path $env:RUNNER_TEMP "beeplayer-windows-amd64-media-sources.tar.gz") "store-package/" -Force
+          Copy-Item (Join-Path $env:RUNNER_TEMP "beeplayer-windows-$env:TARGET_GOARCH-media-sources.tar.gz") "store-arch-out/" -Force
+          Get-ChildItem "store-arch-out" | Format-Table Name, Length
+
+      - name: Upload per-architecture MSIX artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: microsoft-store-${{ matrix.store_arch }}
+          path: store-arch-out/
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
+  bundle-msix:
+    name: Bundle multi-arch MSIX (x64 + arm64)
+    needs: [build-msix]
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: microsoft-store-*
+          merge-multiple: true
+          path: downloaded
+
+      - name: Build multi-architecture .msixbundle and checksums
+        shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = if ($env:INPUT_VERSION -and $env:INPUT_VERSION.Trim()) {
+            $env:INPUT_VERSION.Trim() -replace "^v", ""
+          } else {
+            (Get-Content -Raw "internal/buildversion/VERSION").Trim()
+          }
+          $bundleVer = "$ver.0"
+
+          $makeAppx = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Filter "makeappx.exe" -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match "\\x64\\makeappx\.exe$" } |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1 -ExpandProperty FullName
+          if (-not $makeAppx) { throw "makeappx.exe not found" }
+
+          New-Item -ItemType Directory -Path "bundle-in" -Force | Out-Null
+          New-Item -ItemType Directory -Path "store-package" -Force | Out-Null
+
+          foreach ($arch in @("x64", "arm64")) {
+            $pkg = "downloaded/beeplayer-$ver-store-$arch.msix"
+            if (-not (Test-Path $pkg)) { throw "Missing $pkg" }
+            Copy-Item $pkg "bundle-in/" -Force
+            Copy-Item $pkg "store-package/" -Force
+          }
+          foreach ($goarch in @("amd64", "arm64")) {
+            $src = "downloaded/beeplayer-windows-$goarch-media-sources.tar.gz"
+            if (-not (Test-Path $src)) { throw "Missing $src" }
+            Copy-Item $src "store-package/" -Force
+          }
+
+          $bundlePath = "store-package/beeplayer-$ver-store.msixbundle"
+          & $makeAppx bundle /v /o /bv $bundleVer /d "bundle-in" /p $bundlePath
+          if ($LASTEXITCODE -ne 0) { throw "makeappx bundle failed with code $LASTEXITCODE" }
+
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $bundlePath).Path)
+          try {
+            $names = $zip.Entries | ForEach-Object { $_.FullName }
+            foreach ($expected in @(
+              "beeplayer-$ver-store-x64.msix",
+              "beeplayer-$ver-store-arm64.msix",
+              "AppxMetadata/AppxBundleManifest.xml"
+            )) {
+              if ($names -notcontains $expected) {
+                throw "MSIX bundle missing expected entry: $expected"
+              }
+            }
+            Write-Host "Verified multi-arch MSIX bundle ($($zip.Entries.Count) entries): $bundlePath"
+          } finally {
+            $zip.Dispose()
+          }
+
           $sums = Get-ChildItem "store-package" -File | Sort-Object Name | ForEach-Object {
             $hash = (Get-FileHash -Algorithm SHA256 -Path $_.FullName).Hash.ToLowerInvariant()
             "$hash  $($_.Name)"
@@ -195,7 +296,7 @@ jobs:
           $sums | Set-Content -Path "store-package/SHA256SUMS-store.txt" -Encoding ascii
           Get-ChildItem "store-package" | Format-Table Name, Length
 
-      - name: Upload Microsoft Store MSIX artifact
+      - name: Upload combined Microsoft Store package artifact
         uses: actions/upload-artifact@v4
         with:
           name: microsoft-store-package
@@ -209,6 +310,14 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.meta.outputs.tag }}
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          gh release upload $env:TAG "store-package/beeplayer-windows-amd64-media-sources.tar.gz" --clobber
+          $ver = if ($env:INPUT_VERSION -and $env:INPUT_VERSION.Trim()) {
+            $env:INPUT_VERSION.Trim() -replace "^v", ""
+          } else {
+            (Get-Content -Raw "internal/buildversion/VERSION").Trim()
+          }
+          gh release upload "v$ver" `
+            "store-package/beeplayer-windows-amd64-media-sources.tar.gz" `
+            "store-package/beeplayer-windows-arm64-media-sources.tar.gz" `
+            --clobber

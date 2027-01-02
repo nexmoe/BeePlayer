@@ -32,18 +32,21 @@ function Resolve-MsixVersion {
 }
 
 function Find-MakeAppx {
-    $candidates = @()
-    foreach ($root in @("${env:ProgramFiles(x86)}\Windows Kits\10\bin", "${env:ProgramFiles}\Windows Kits\10\bin")) {
-        if (Test-Path $root) {
-            $candidates += Get-ChildItem -Path $root -Filter "makeappx.exe" -Recurse -ErrorAction SilentlyContinue |
-                Where-Object { $_.FullName -match "\\x64\\makeappx\.exe$" }
+    $preferredArchs = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { @("arm64", "x64") } else { @("x64", "arm64") }
+    foreach ($hostArch in $preferredArchs) {
+        $candidates = @()
+        foreach ($root in @("${env:ProgramFiles(x86)}\Windows Kits\10\bin", "${env:ProgramFiles}\Windows Kits\10\bin")) {
+            if (Test-Path $root) {
+                $candidates += Get-ChildItem -Path $root -Filter "makeappx.exe" -Recurse -ErrorAction SilentlyContinue |
+                    Where-Object { $_.FullName -match "\\$hostArch\\makeappx\.exe$" }
+            }
+        }
+        $selected = $candidates | Sort-Object FullName -Descending | Select-Object -First 1
+        if ($selected) {
+            return $selected.FullName
         }
     }
-    $selected = $candidates | Sort-Object FullName -Descending | Select-Object -First 1
-    if (-not $selected) {
-        throw "makeappx.exe not found in Windows Kits 10"
-    }
-    return $selected.FullName
+    throw "makeappx.exe not found in Windows Kits 10"
 }
 
 function New-ResizedIcon {
